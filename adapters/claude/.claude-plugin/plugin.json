@@ -1,0 +1,9 @@
+{
+  "name": "agent-bus",
+  "version": "0.1.0",
+  "description": "Strictly local, zero-network cross-harness communication and coordination bus.",
+  "author": {
+    "name": "Local Owner"
+  },
+  "license": "MIT"
+}

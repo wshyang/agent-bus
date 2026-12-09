@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "ponytail",
+  "name": "Ponytail",
+  "description": "Smallest complete implementation and code-review guidance.",
+  "source": { "type": "npm", "package": "@dietrichgebert/ponytail", "version": "5.3.3", "subpath": "skills/ponytail" },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/DietrichGebert/ponytail", "license": "MIT", "owner": "DietrichGebert" }
+}

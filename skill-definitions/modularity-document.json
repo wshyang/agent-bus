@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "modularity-document",
+  "name": "Modularity Document",
+  "description": "Produce the review documents used by the modularity workflow.",
+  "source": { "type": "git", "repo": "https://github.com/vladikk/modularity", "ref": "bcdca9a595764b9aa88d5d8d6020f52e7f5f1f52", "subpath": "skills/document" },
+  "target_sources": {
+    "claude": { "type": "marketplace", "provider": "claude-code", "marketplace": "vladikk-modularity", "plugin": "modularity", "skill": "document", "version": "1.5.0" }
+  },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/vladikk/modularity", "owner": "Vlad Khononov" }
+}

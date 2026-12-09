@@ -1,0 +1,99 @@
+# agent-bus
+
+A **100% hand-rolled, zero-dependency, strictly local** coordination bus for independent AI coding harnesses (`pi`, `claude`, `agy`, `opencode`, and any future harness via the 5-point adapter contract), with a separate, confirmation-gated skill-distribution harness.
+
+## Why
+
+- **No cross-harness process spawning**: Run 0, 1, or N independent processes per harness; each is uniquely identified as `<harness>:<native_session_id>`.
+- **Offline coordination core**: Pure Python 3 standard library + SQLite WAL + local NDJSON spools in `/tmp/agent-bus-$UID` (`0700`). The bus core makes no network calls and spawns no harness CLI; `tests/test_audit_hygiene.py` enforces this boundary. The separate skill manager has a narrow, user-confirmed Git/npm/skills-CLI source-operation exception.
+- **Context-pollution firewall**:
+  - Strict typed envelopes (`task.assign`, `task.result`, `task.cancel`, `query`, `reply`, `handoff`, `blocker`, `decision.needed`, `notice`, `leader.changed`).
+  - Hard CLI-enforced inline byte caps (`<= 4096` bytes default, `<= 8192` bytes for `task.result` and Context Packs); oversized payloads are rejected with an `--artifact` hint.
+  - Priority-tiered delivery + 1.5s coalescing (`urgent` interrupts safely; `normal` coalesces on idle/turn-end; `low` is pull-only; live push is `normal` by default; opt out with `AGENT_BUS_LISTEN=off` or `agent-bus listen off`).
+  - Uniform `[agent-bus untrusted-message ...]` framing preserving `owner > dispatcher > agent`.
+- **Cross-harness swarm & bus coordination**:
+  - **Shared Project Board & Selective `@mentions`**: Canonical `board:<project>` posts (`agent-bus post` / `board`) readable by every Session while waking only explicitly mentioned peers.
+  - **Portable Context Packs & Stopped-Slot Resume**: `agent-bus context create` + `--fork <pack_id|@alias>` with `0400` artifacts, plus resumable `stopped` `@alias` slots across restarts.
+  - **Isolated Git Worktrees + Atomic Leases**: `agent-bus worktree create` (`share`/`branch`) bound atomically to file-glob/resource Leases, `worktree conflicts` overlap checks, and dirty/unmerged deletion guards (exit code `7`).
+  - **Model Tags, Quota Pause & Grounded Handoff**: Voluntary `--model`, `agent-bus quota pause|resume`, `--require-model` queue filtering, and `agent-bus handoff-task` transferring Worktrees, Leases, and Context Packs across Harnesses.
+  - **Sharded Fanout, Verifier Gate & Semantic Stall Monitor**: Atomic `fanout` + scoped `cancel`, `swarm` / `tasks` ledger with `tasks verify` gate, `monitor` 5-class stall detection + cooldown nudges, and full-swarm Project Master failover (`epoch`, `STALE_EPOCH`).
+  - **Cross-Harness Team Protocol**: `swarm init --request-file` anchors the original request as a Context Pack every slice and review carries (`REQUEST_PACK:`); `--independent-verify` makes the bus refuse review claims/approvals from a Session sharing the implementer's model vendor (unknown models fail closed, `human:*` always allowed) and strips implementer-authored packs from reviews.
+  - **Interactive Terminal Command Center**: Zero-dependency stdlib `curses` TUI (`agent-bus board --tui` or `--dump-frame 100x28 --view board|artifacts|locks`) with Overview, Roster, Posts, Inspector, Artifact Timeline (`a`), Locks/Epoch (`l`), and inline human compose/reply (`c`/`r`).
+
+## Install & Refresh
+
+Because macOS sandboxes block `~/Downloads`, `install.sh` syncs the runnable runtime into `~/.local/lib/agent-bus/` (stage-then-swap), links `~/.local/bin/agent-bus`, then runs each harness's own installer `adapters/<harness>/install.sh`. The closing `agent-bus status` smoke check also migrates the bus DB schema.
+
+```bash
+~/Downloads/agent-bus/install.sh                                   # auto: every harness whose CLI is on PATH
+~/Downloads/agent-bus/install.sh --harnesses all                   # all supported: agy claude opencode pi
+~/Downloads/agent-bus/install.sh --harnesses claude,agy            # a subset
+```
+
+| Harness | Installer | What it wires |
+|---|---|---|
+| `pi` | `adapters/pi/install.sh` | `pi install ~/.local/lib/agent-bus` (skill + extension from `package.json`) |
+| `claude` | `adapters/claude/install.sh` | stages `SKILL.md`, `claude plugin validate`, local marketplace `agent-bus-local`, `claude plugin install agent-bus@agent-bus-local` |
+| `agy` | `adapters/agy/install.sh` | copies bundle + `SKILL.md` to `~/.gemini/config/plugins/agent-bus` (`AGY_PLUGIN_DIR` overrides) |
+| `opencode` | `adapters/opencode/install.sh` | symlinks `plugins/agent-bus.js` and `skills/agent-bus` under `~/.config/opencode` (`OPENCODE_CONFIG_DIR` overrides) |
+
+A failing harness does not block the others; the script reports it and exits 1. Adapter installers can be re-run alone after the runtime is synced (e.g. `adapters/claude/install.sh`).
+
+Uninstall:
+```bash
+~/Downloads/agent-bus/uninstall.sh                         # every adapter + runtime + CLI link
+~/Downloads/agent-bus/uninstall.sh --harnesses opencode    # just that adapter; runtime and CLI kept
+```
+
+## Skill Manager
+
+`bin/skill-manager` is a separate skill-distribution harness; it does not create an agent-bus Harness Session or use bus state. The bus remains offline. The manager reads one data-only JSON file per skill from `skill-definitions/`; adding or removing a definition does not change manager code. Definitions identify pinned local/Git/npm/skills-CLI or locally cached marketplace sources and Agy, Claude, Pi, or OpenCode targets. JSON never supplies commands or prompt content.
+
+```bash
+bin/skill-manager                         # per-user discovery; installed pairs start checked
+bin/skill-manager --validate-catalog      # validate and list definitions without launching curses
+bin/skill-manager --project                # explicitly include the current project (must be under HOME)
+```
+
+The curses UI previews installs and updates before writing. Network fetches, allowlisted source commands, replacement of untracked/local edits, and filesystem changes each require confirmation. Project scope is opt-in; default discovery is per-user. Linked and plugin/package-owned copies are read-only. Marketplace sources currently resolve only exact versions already cached locally; full-plugin entries are labeled separately and detection-only until a version-pinned native installer is supported. Unsupported or unavailable sources fail closed. Manager state is stored in `$XDG_STATE_HOME/agent-bus/skill-manager/` (default `~/.local/state/agent-bus/skill-manager/`), independently of bus state.
+
+## Quick Commands
+
+```bash
+# Inspect all active harnesses, masters, swarms, worktrees, leases, queues, and escalations
+# (each session shows status=busy|idle from harness hooks + doing="<claimed task>"; zero model tokens)
+agent-bus status
+
+# Open the interactive terminal board (or dump a snapshot frame)
+agent-bus board --tui
+agent-bus board --dump-frame 100x28 --view board
+
+# Post on the shared project board with selective @mention wakeup
+agent-bus post --subject "Sprint Brief" --body "@worker-a own auth; @worker-b own UI"
+
+# Create an isolated worktree bound to file-glob/resource leases
+agent-bus worktree create auth-wt --mode branch --glob "src/auth/**"
+
+# Fan out sharded tasks with a shared brief and Verifier Gate
+agent-bus swarm init --title "Auth Refactor" --goal "Extract verifier" --verifier queue:any/reviewer
+agent-bus fanout --to queue:any/worker --subject "Tests" --brief-file brief.md --slice "date" --slice "currency"
+agent-bus send --to pi:<sid> --kind task.assign --subject "Fix" --body "..." --compact   # worker compacts after task.result
+agent-bus headless claude --alias hw1 --queues   # headless claude worker (defaults to bypassPermissions)
+
+# Cross-harness team: anchored request + review by a different model vendor
+agent-bus swarm init --title "CSV export" --verifier queue:any/reviewer --request-file request.md --independent-verify
+
+# Detect Coordination Stalls (WAIT_CYCLE, ALL_IDLE_OPEN_WORK, UNACKED_DELIVERY, UNSTAFFED_QUEUE, ORPHANED_ESCALATION)
+agent-bus monitor --notify
+
+# Stream live cross-harness audit events or snapshot DB
+agent-bus watch
+agent-bus archive
+agent-bus leader transfer --project <repo> --to <harness>:<native_session_id>
+```
+
+## Verification & Audit
+
+```bash
+python3 -m unittest discover -s ~/Downloads/agent-bus/tests -v
+```

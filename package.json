@@ -1,0 +1,21 @@
+{
+  "name": "agent-bus",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline cross-harness coordination bus plus a separate, confirmation-gated skill-distribution helper for pi, claude, agy, and opencode.",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "agent-bus",
+    "local-ipc",
+    "multi-harness"
+  ],
+  "pi": {
+    "skills": [
+      "./skills"
+    ],
+    "extensions": [
+      "./adapters/pi"
+    ]
+  }
+}

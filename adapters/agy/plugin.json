@@ -1,0 +1,4 @@
+{
+  "name": "agent-bus",
+  "description": "Strictly local, zero-network cross-harness communication and coordination bus."
+}

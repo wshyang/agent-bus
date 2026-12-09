@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "adversarial-review",
+  "name": "Adversarial Review",
+  "description": "Coordinate independent reviewers, verify findings, and produce one adversarial review report.",
+  "source": { "type": "git", "repo": "https://github.com/j-wang/adversarial-review-skill", "ref": "e7456f20e957c9a2a4b95e7fb4834b9eb956321b", "subpath": "." },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/j-wang/adversarial-review-skill", "owner": "j-wang" }
+}

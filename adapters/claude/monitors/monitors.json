@@ -1,0 +1,8 @@
+[
+  {
+    "name": "agent-bus-inbox",
+    "command": "${CLAUDE_PLUGIN_ROOT}/bin/bus-monitor.sh",
+    "description": "Heartbeats this Claude Code session on the local agent-bus and pushes coalesced untrusted digests when opt-in listening is enabled (silent when listen_mode=off).",
+    "when": "always"
+  }
+]

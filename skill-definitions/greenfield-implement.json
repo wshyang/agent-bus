@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "greenfield-implement",
+  "name": "Greenfield Implement",
+  "description": "Implement planned work under Greenfield's scoped change and verification rules.",
+  "source": { "type": "git", "repo": "https://github.com/wshyang/greenfield", "ref": "15a0db63ec51b9296e5a3a9012f6f228fa5aef2a", "subpath": ".claude/skills/greenfield-implement" },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/wshyang/greenfield", "owner": "wshyang" }
+}

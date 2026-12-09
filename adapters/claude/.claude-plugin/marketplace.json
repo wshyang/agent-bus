@@ -1,0 +1,14 @@
+{
+  "name": "agent-bus-local",
+  "description": "Local marketplace for the hand-rolled, zero-network agent-bus plugin.",
+  "owner": {
+    "name": "Local Owner"
+  },
+  "plugins": [
+    {
+      "name": "agent-bus",
+      "source": "./",
+      "description": "Strictly local cross-harness communication and coordination bus for Claude Code."
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "openspec-propose",
+  "name": "OpenSpec Propose",
+  "description": "Create an OpenSpec change proposal and its planning artifacts.",
+  "source": {
+    "type": "skills-cli",
+    "repository": "https://github.com/Fission-AI/OpenSpec",
+    "skill": "openspec-propose",
+    "content_sha256": "285fc9bc0d24b02354d8cd4a26c71484c32bac696c4761984423ff00fac452e3"
+  },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/Fission-AI/OpenSpec", "owner": "Fission-AI", "generated_by": "@fission-ai/openspec 2.0.0" }
+}

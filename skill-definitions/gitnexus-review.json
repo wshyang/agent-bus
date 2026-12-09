@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "gitnexus-review",
+  "name": "GitNexus Review",
+  "description": "Review local changes using graph-aware impact and regression analysis.",
+  "source": { "type": "npm", "package": "gitnexus", "version": "1.6.12", "subpath": "skills/gitnexus-review" },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/abhigyanpatwari/GitNexus", "license": "PolyForm Noncommercial", "owner": "abhigyanpatwari" }
+}

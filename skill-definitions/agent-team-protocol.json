@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "agent-team-protocol",
+  "name": "Agent Team Protocol",
+  "description": "Harness-specific authority, delegation, and handoff rules.",
+  "source": { "type": "local", "path": "~/Downloads/agent-harness-config/.pi/agent/skills/agent-team-protocol" },
+  "target_sources": {
+    "agy": { "type": "local", "path": "~/Downloads/agent-harness-config/.agy/skills/agent-team-protocol" },
+    "claude": { "type": "local", "path": "~/Downloads/agent-harness-config/.claude/skills/agent-team-protocol" },
+    "opencode": { "type": "local", "path": "~/Downloads/agent-harness-config/.opencode/skills/agent-team-protocol" }
+  },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "owner": "agent-harness-config; local variants, no Git ref" }
+}

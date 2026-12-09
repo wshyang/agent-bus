@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "rust-patterns",
+  "name": "ECC Rust Patterns",
+  "description": "Idiomatic Rust patterns from Everything Claude Code; offered as a skill-only install.",
+  "source": { "type": "git", "repo": "https://github.com/affaan-m/ECC", "ref": "d2ef2680594f9a17526a6e1a2e18b3d242c5d17b", "subpath": "skills/rust-patterns" },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/affaan-m/ECC", "license": "MIT", "owner": "Affaan Mustafa" }
+}

@@ -1,0 +1,100 @@
+# agent-bus
+
+Local cross-harness coordination bus enabling independent AI coding Harnesses to collaborate on shared repositories without spawning harness subprocesses or polluting context windows. Its separate skill-distribution helper is user-confirmed and does not register a bus Session.
+
+## Language
+
+**Skill-Distribution Harness**:
+The standalone `skill-manager` utility that discovers and maintains skill content across Harnesses from data-only JSON definitions. It is separate from the offline coordination bus and never registers an agent-bus **Session**; its explicitly confirmed source adapters are the only network-capable exception.
+_Avoid_: agent-bus Session, bus daemon, plugin manager
+
+**Harness**:
+An independent AI coding runtime (such as `pi`, `claude`, `agy`, or `opencode`) hosting interactive or background coding conversations.
+_Avoid_: client, IDE, provider, tool wrapper
+
+**Session**:
+A single conversation instance within a Harness (`<harness>:<native_session_id>`) registered on the bus as an orchestrator, peer, or subagent-host.
+_Avoid_: worker node, agent process, connection
+
+**Tombstoned Session**:
+A Session with no heartbeat whose harness session file (or opencode row) no longer exists. It is offline for good: alias freed, queued direct mail orphaned, direct sends rejected with `SESSION_TOMBSTONED`, until the same id registers again.
+
+**Project Master**:
+The single Session currently elected to coordinate work for a repository under a monotonic fencing **Epoch**.
+_Avoid_: primary server, queen, singleton coordinator
+
+**Epoch**:
+A monotonically increasing integer incremented on every Project Master takeover to fence stale commands from a deposed master.
+_Avoid_: term, generation, version number
+
+**Board Post**:
+A canonical project-wide message readable by every Session in the project that wakes only its explicitly **Mentioned** recipients.
+_Avoid_: broadcast blast, global chat, channel message
+
+**Mention**:
+An explicit `@alias` or `@<harness>:<id>` reference on a Board Post that selectively wakes the named Session while leaving unmentioned peers asleep.
+_Avoid_: tag, ping, cc
+
+**Role Queue**:
+A named work pool (`queue:<harness|any>/<role>`) holding unassigned tasks until atomically claimed by an eligible Session.
+_Avoid_: topic, pubsub channel, thread pool
+
+**Fanout**:
+An atomic batch dispatch pairing one shared brief with multiple sharded task slices across Role Queues or named Sessions.
+_Avoid_: scatter-gather, bulk send, spawn group
+
+**Swarm Ledger**:
+The per-project record of the active swarm title, goal, and named **Workstream Slices** across lifecycle states (`pending`, `working`, `in_review`, `waiting_on_peer`, `blocked`, `done`, `failed`, `cancelled`).
+_Avoid_: sprint backlog, todo file, issue tracker
+
+**Coordination Stall**:
+A condition where live Sessions stop making progress—such as circular peer waits, unacknowledged deliveries, or unstaffed Role Queues—without any OS process crash.
+_Avoid_: liveness failure, crash, socket timeout
+
+**Worktree Workspace**:
+An isolated Git working directory (`share` detached worktree or `branch` worktree) bound to a Session while sharing the repository's project identity and object store.
+_Avoid_: sandbox clone, container, virtual repo
+
+**Quota Pause**:
+A Session state (`paused_quota`) indicating its Harness hit model usage or rate capacity limits and must not claim new queue work until resumed or switched to another model.
+_Avoid_: offline, crashed, dead
+
+**Lease**:
+A time-bounded exclusive claim over a file glob, task identifier, or named local resource within a project.
+_Avoid_: mutex, OS file lock, reservation
+
+**Context Pack**:
+A portable, firewall-bounded bundle of discovered repository facts, architectural decisions, and linked local artifacts allowing a new or resumed Session to start warm without raw transcript bloat.
+_Avoid_: chat dump, prompt cache, KV-cache clone
+
+**Stopped Slot**:
+A named `@alias` Session state (`stopped`) entered when its Harness process exits without explicit purge, preserving its alias reservation, Worktree Workspace pointer, Swarm Ledger ownership, and queued Mentions for seamless resumption.
+_Avoid_: dead node, zombie process, permanently offline session
+
+**Verifier Gate**:
+A review checkpoint where a completed Workstream Slice and its artifacts or Worktree Workspace are inspected by an independent Session before the slice is marked done.
+_Avoid_: CI webhook, auto-merger, pre-commit hook
+
+**Model Vendor**:
+The company behind a Session's self-reported `--model` (`bedrock.claude-opus-5-5` and `opus` → `anthropic`; `gpt-5.4` and `o3` → `openai`), resolved from a fixed alias table; unrecognised or missing models have no vendor.
+_Avoid_: model family, provider, harness
+
+**Independent Verification**:
+A Swarm Ledger run mode (`swarm init --independent-verify`) in which only a Session with a known Model Vendor different from the implementer's, or a human, may claim and rule on a slice's review.
+_Avoid_: second opinion, peer review by any agent
+
+**Original Request**:
+The user's request stored once per run as the `original-request` Context Pack (`REQUEST_PACK: <id>`); it is ground truth for every member and outranks any task brief that contradicts it.
+_Avoid_: goal string, task prompt, brief
+
+**Peer Trust**:
+A recipient Session's recorded decision (trust or deny) about a sender Session. It only applies to messages that pass both PID attestation (the sender's registered owner process is the caller or its ancestor) and the sender's per-recipient passcode. A passcode reset voids the trust.
+_Avoid_: allowlist, whitelist, auth
+
+**Passcode**:
+A secret of 16 or more characters that a sender chooses for one recipient (or `@trust` for its own grant commands). It is passed in `AGENT_BUS_PASSCODE`, stored only as a salted HMAC, and never shown to the recipient.
+_Avoid_: password, token, key
+
+**Wave**:
+A recorded round of work in a project's swarm run: slices fanned out into one worktree each, merged `--no-ff` into an integration branch, optionally reviewed through the Verifier Gate (implementer vendor set = every slice's vendor), then fast-forwarded into the base branch. The bus does git plumbing only and never runs build or test commands.
+_Avoid_: pipeline, playbook, release train

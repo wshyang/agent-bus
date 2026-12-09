@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "ecc-rust-reviewer-plugin",
+  "name": "ECC full plugin (includes rust-reviewer agent)",
+  "description": "Full ECC Claude Code plugin bundle, including the rust-reviewer agent. This is not a standalone skill and may install hooks, commands, and other plugin content.",
+  "source": { "type": "marketplace", "provider": "claude-code", "marketplace": "ecc", "plugin": "ecc", "skill": "rust-reviewer", "version": "2.2.3" },
+  "targets": ["claude"],
+  "install_mode": "full-plugin",
+  "provenance": { "url": "https://github.com/affaan-m/ECC", "license": "MIT", "owner": "Affaan Mustafa" }
+}

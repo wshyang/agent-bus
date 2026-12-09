@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "greenfield-verify",
+  "name": "Greenfield Verify",
+  "description": "Run and audit Greenfield verification gates and report the exact validation rung.",
+  "source": { "type": "git", "repo": "https://github.com/wshyang/greenfield", "ref": "15a0db63ec51b9296e5a3a9012f6f228fa5aef2a", "subpath": ".claude/skills/greenfield-verify" },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/wshyang/greenfield", "owner": "wshyang" }
+}

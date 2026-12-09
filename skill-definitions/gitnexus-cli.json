@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "gitnexus-cli",
+  "name": "GitNexus CLI",
+  "description": "GitNexus indexing and repository exploration CLI guidance.",
+  "source": { "type": "npm", "package": "gitnexus", "version": "1.6.12", "subpath": "skills/gitnexus-cli.md" },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/abhigyanpatwari/GitNexus", "license": "PolyForm Noncommercial", "owner": "abhigyanpatwari" }
+}

@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "agent-bus",
+  "name": "Agent Bus",
+  "description": "Local coordination and handoff skills for agents.",
+  "source": { "type": "local", "path": "./skills/agent-bus" },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "owner": "agent-bus repository" }
+}

@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "improve-codebase-architecture",
+  "name": "Improve Codebase Architecture",
+  "description": "Find deepening opportunities that make modules easier to change and test.",
+  "source": { "type": "git", "repo": "https://github.com/mattpocock/skills", "ref": "abeeaf95660ba9e8b7c753eb38f441ca707a8823", "subpath": "skills/engineering/improve-codebase-architecture" },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/mattpocock/skills", "owner": "Matt Pocock" }
+}

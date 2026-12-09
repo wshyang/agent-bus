@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "openspec-apply-change",
+  "name": "OpenSpec Apply Change",
+  "description": "Implement an approved OpenSpec change one task at a time.",
+  "source": {
+    "type": "skills-cli",
+    "repository": "https://github.com/Fission-AI/OpenSpec",
+    "skill": "openspec-apply-change",
+    "content_sha256": "807c86b9dd30944103ce7bbaaeb426241540fc465fd890c9ada3e8d6cbc384ff"
+  },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/Fission-AI/OpenSpec", "owner": "Fission-AI", "generated_by": "@fission-ai/openspec 2.0.0" }
+}
