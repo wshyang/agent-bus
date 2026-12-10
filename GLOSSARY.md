@@ -19,6 +19,10 @@ _Avoid_: worker node, agent process, connection
 **Tombstoned Session**:
 A Session with no heartbeat whose harness session file (or opencode row) no longer exists. It is offline for good: alias freed, queued direct mail orphaned, direct sends rejected with `SESSION_TOMBSTONED`, until the same id registers again.
 
+**Handoff Artifact**:
+A file passed between Sessions via `<main-repo-root>/.agent-bus/handoff/` (staged with `stage-artifact` or reserved with `handoff-path`), never arbitrary `/tmp` paths. `.agent-bus/` is kept git-ignored in the main repo `.gitignore` (or `<git-common-dir>/info/exclude` with `--local-exclude`).
+_Avoid_: /tmp file, temp attachment, scratch path
+
 **Project Master**:
 The single Session currently elected to coordinate work for a repository under a monotonic fencing **Epoch**.
 _Avoid_: primary server, queen, singleton coordinator

@@ -101,7 +101,7 @@ class StageArtifactTests(_Case):
     def test_from_file_defaults_name_to_basename(self) -> None:
         src = Path(self.tmp.name) / "review-report.md"
         src.write_text("# report\n", encoding="utf-8")
-        code, out, err = self._cli("stage-artifact", "--from-file", str(src))
+        code, out, err = self._cli("stage-artifact", "--tmp", "--from-file", str(src))
         self.assertEqual(code, 0, err)
         dest = Path(out.strip())
         self.assertTrue(dest.exists(), out)
@@ -110,13 +110,13 @@ class StageArtifactTests(_Case):
 
     def test_stdin_without_name_is_usage_error(self) -> None:
         with self.assertRaises(SystemExit) as cm:
-            self._cli("stage-artifact")
+            self._cli("stage-artifact", "--tmp")
         self.assertEqual(cm.exception.code, 2)
 
     def test_stdin_with_name_still_works(self) -> None:
         fake_stdin = types.SimpleNamespace(buffer=io.BytesIO(b"payload"))
         with mock.patch.object(sys, "stdin", fake_stdin):
-            code, out, err = self._cli("stage-artifact", "--name", "note.txt")
+            code, out, err = self._cli("stage-artifact", "--tmp", "--name", "note.txt")
         self.assertEqual(code, 0, err)
         self.assertEqual(Path(out.strip()).read_bytes(), b"payload")
 

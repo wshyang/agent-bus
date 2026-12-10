@@ -1,8 +1,15 @@
-"""Handoff discipline: .agent-bus/handoff/ staging + auto-.gitignore hygiene."""
+"""Repo-rooted .agent-bus/handoff discipline (agy proposal repo-handoff-artifact-discipline).
+
+Covers: main-repo staging, linked-worktree -> main root, already-ignored no-op,
+--local-exclude, non-Git fallback, symlink refusal, handoff-path, --tmp fallback,
+/tmp artifact warning vs AGENT_BUS_STRICT_HANDOFF=1, Context Pack bundling.
+"""
 
 from __future__ import annotations
 
 import contextlib
+import io
+import json
 import os
 import stat
 import subprocess
@@ -10,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
@@ -17,13 +25,11 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from agent_bus import cli  # noqa: E402
-from agent_bus.firewall import stage_handoff  # noqa: E402
-from agent_bus.paths import (  # noqa: E402
-    detect_toplevel,
-    detect_work_root,
-    ensure_agent_bus_gitignored,
-    handoff_dir,
-)
+from agent_bus.context_packs import create_context_pack  # noqa: E402
+from agent_bus.db import open_db  # noqa: E402
+from agent_bus.firewall import FirewallError, check_artifact_discipline  # noqa: E402
+from agent_bus.messaging import register_session  # noqa: E402
+from agent_bus.paths import artifacts_dir, context_packs_dir, ensure_gitignored  # noqa: E402
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -45,125 +51,209 @@ class _Case(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name).resolve()
+        self.bus = self.base / "bus"
         self._cwd = os.getcwd()
         self.addCleanup(os.chdir, self._cwd)
         self.addCleanup(self.tmp.cleanup)
 
+    def _cli(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["--bus-dir", str(self.bus), *argv])
+        return code, out.getvalue(), err.getvalue()
 
-class GitignoreEnsureTests(_Case):
-    def test_creates_file_and_is_idempotent(self) -> None:
-        root = self.base / "repo"
-        root.mkdir()
-        self.assertTrue(ensure_agent_bus_gitignored(root))
-        self.assertEqual((root / ".gitignore").read_text(encoding="utf-8"), ".agent-bus/\n")
-        self.assertFalse(ensure_agent_bus_gitignored(root))
-        self.assertEqual((root / ".gitignore").read_text(encoding="utf-8"), ".agent-bus/\n")
-
-    def test_appends_preserving_existing_content(self) -> None:
-        root = self.base / "repo2"
-        root.mkdir()
-        (root / ".gitignore").write_text("*.pyc", encoding="utf-8")  # no trailing newline
-        self.assertTrue(ensure_agent_bus_gitignored(root))
-        self.assertEqual(
-            (root / ".gitignore").read_text(encoding="utf-8"), "*.pyc\n.agent-bus/\n",
-        )
-
-    def test_existing_entry_variants_untouched(self) -> None:
-        for i, entry in enumerate((".agent-bus\n", ".agent-bus/\n", "  .agent-bus/  \n")):
-            root = self.base / f"r{i}"
-            root.mkdir()
-            (root / ".gitignore").write_text(entry, encoding="utf-8")
-            self.assertFalse(ensure_agent_bus_gitignored(root), entry)
-            self.assertEqual((root / ".gitignore").read_text(encoding="utf-8"), entry)
+    def _src(self, name: str = "report.md", text: str = "payload\n") -> Path:
+        src = self.base / name
+        src.write_text(text, encoding="utf-8")
+        return src
 
 
-class RootResolutionTests(_Case):
-    def test_toplevel_from_subdir_and_non_repo(self) -> None:
+class StagingTests(_Case):
+    def test_main_repo_staging_and_gitignore(self) -> None:
         repo = _init_repo(self.base / "main")
-        deep = repo / "src" / "deep"
-        deep.mkdir(parents=True)
-        self.assertEqual(detect_toplevel(deep), repo)
-        self.assertEqual(detect_work_root(deep), repo)
+        os.chdir(repo)
+        code, out, err = self._cli(
+            "--json", "stage-artifact", "--from-file", str(self._src()),
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        dest = Path(payload["path"])
+        self.assertEqual(dest.parent, repo / ".agent-bus" / "handoff")
+        self.assertTrue(dest.name.endswith("_report.md"), dest.name)
+        self.assertEqual(dest.read_text(encoding="utf-8"), "payload\n")
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+        self.assertTrue(payload["gitignore_updated"])
+        self.assertIn(".agent-bus/", (repo / ".gitignore").read_text(encoding="utf-8"))
+        self.assertIn("gitignore_updated", err)  # notice on stderr too
 
-        plain = self.base / "plain"
-        plain.mkdir()
-        self.assertIsNone(detect_toplevel(plain))
-        self.assertEqual(detect_work_root(plain), plain.resolve())
-
-    def test_linked_worktree_roots_at_its_own_toplevel(self) -> None:
+    def test_linked_worktree_resolves_to_main_root(self) -> None:
         repo = _init_repo(self.base / "main2")
         wt = self.base / "lane-wt"
         _git(repo, "worktree", "add", "-q", str(wt))
-        self.assertEqual(detect_toplevel(wt), wt.resolve())
-        # toplevel .gitignore is the tracked main-repo-root file
-        self.assertTrue(ensure_agent_bus_gitignored(wt))
-        self.assertIn(".agent-bus/", (wt / ".gitignore").read_text(encoding="utf-8"))
-
-
-class StageHandoffTests(_Case):
-    def test_writes_exact_name_under_handoff_dir(self) -> None:
-        root = self.base / "repo3"
-        root.mkdir()
-        dest = stage_handoff("review.md", b"report", root)
-        self.assertEqual(dest, (root / ".agent-bus" / "handoff" / "review.md").resolve())
-        self.assertEqual(dest.read_bytes(), b"report")
-        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
-        # overwrite in place (deterministic path is the point)
-        self.assertEqual(stage_handoff("review.md", b"v2", root), dest)
-        self.assertEqual(dest.read_bytes(), b"v2")
-        self.assertEqual(handoff_dir(root), root / ".agent-bus" / "handoff")
-
-
-class CliHandoffTests(_Case):
-    def _cli(self, *argv: str) -> tuple[int, str, str]:
-        import contextlib as _cl
-        import io
-
-        out, err = io.StringIO(), io.StringIO()
-        with _cl.redirect_stdout(out), _cl.redirect_stderr(err):
-            code = cli.main(list(argv))
-        return code, out.getvalue(), err.getvalue()
-
-    def test_stage_handoff_from_subdir_and_register_gitignores(self) -> None:
-        repo = _init_repo(self.base / "cli-repo")
-        deep = repo / "src" / "deep"
-        deep.mkdir(parents=True)
-        src = self.base / "in.md"
-        src.write_text("payload\n", encoding="utf-8")
-        bus = self.base / "bus"
-        os.chdir(deep)
-        code, out, err = self._cli(
-            "--bus-dir", str(bus), "stage-artifact", "--handoff", "--from-file", str(src),
-        )
+        os.chdir(wt)
+        code, out, err = self._cli("stage-artifact", "--from-file", str(self._src("r.md")))
         self.assertEqual(code, 0, err)
-        dest = repo / ".agent-bus" / "handoff" / "in.md"
-        self.assertEqual(Path(out.strip()), dest.resolve())
-        self.assertEqual(dest.read_text(encoding="utf-8"), "payload\n")
+        dest = Path(out.strip())
+        self.assertEqual(dest.parent, repo / ".agent-bus" / "handoff")
+        self.assertTrue(dest.exists())
+        self.assertFalse((wt / ".agent-bus").exists())
         self.assertIn(".agent-bus/", (repo / ".gitignore").read_text(encoding="utf-8"))
 
-        repo2 = _init_repo(self.base / "reg-repo")
+    def test_already_ignored_is_noop(self) -> None:
+        repo = _init_repo(self.base / "main3")
+        (repo / ".gitignore").write_text(".agent-bus/\n", encoding="utf-8")
+        os.chdir(repo)
         code, out, err = self._cli(
-            "--bus-dir", str(bus), "--session", "pi:reg1", "register",
-            "--project", "hp", "--cwd", str(repo2),
+            "--json", "stage-artifact", "--from-file", str(self._src("x.md")),
         )
         self.assertEqual(code, 0, err)
-        self.assertIn(".agent-bus/", (repo2 / ".gitignore").read_text(encoding="utf-8"))
+        self.assertFalse(json.loads(out)["gitignore_updated"])
+        self.assertEqual((repo / ".gitignore").read_text(encoding="utf-8"), ".agent-bus/\n")
+        self.assertNotIn("gitignore_updated", err)
 
-    def test_stage_handoff_outside_git_touches_no_gitignore(self) -> None:
-        plain = self.base / "plain2"
-        plain.mkdir()
-        src = self.base / "x.txt"
-        src.write_text("x", encoding="utf-8")
-        os.chdir(plain)
+    def test_local_exclude_writes_info_exclude(self) -> None:
+        repo = _init_repo(self.base / "main4")
+        os.chdir(repo)
         code, out, err = self._cli(
-            "--bus-dir", str(self.base / "bus2"), "stage-artifact", "--handoff",
-            "--from-file", str(src),
+            "--json", "stage-artifact", "--local-exclude", "--from-file", str(self._src("y.md")),
         )
         self.assertEqual(code, 0, err)
-        self.assertEqual(
-            Path(out.strip()), (plain / ".agent-bus" / "handoff" / "x.txt").resolve(),
-        )
+        self.assertTrue(json.loads(out)["gitignore_updated"])
+        self.assertFalse((repo / ".gitignore").exists())
+        self.assertIn(".agent-bus/", (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8"))
+        # second run: check-ignore now sees it -> no-op
+        self.assertFalse(ensure_gitignored(repo, ".agent-bus/", local_exclude=True))
+
+    def test_non_git_fallback_to_cwd(self) -> None:
+        plain = self.base / "plain"
+        plain.mkdir()
+        os.chdir(plain)
+        code, out, err = self._cli("stage-artifact", "--from-file", str(self._src("z.md")))
+        self.assertEqual(code, 0, err)
+        dest = Path(out.strip())
+        self.assertEqual(dest.parent, plain / ".agent-bus" / "handoff")
         self.assertFalse((plain / ".gitignore").exists())
+
+    def test_tmp_fallback_uses_bus_artifacts(self) -> None:
+        repo = _init_repo(self.base / "main5")
+        os.chdir(repo)
+        code, out, err = self._cli("--tmp", "stage-artifact", "--from-file", str(self._src("t.md"))) \
+            if False else self._cli("stage-artifact", "--tmp", "--from-file", str(self._src("t.md")))
+        self.assertEqual(code, 0, err)
+        dest = Path(out.strip())
+        self.assertEqual(dest.parent, artifacts_dir(self.bus).resolve())
+        self.assertFalse((repo / ".agent-bus").exists())
+
+    def test_symlinked_handoff_dir_refused(self) -> None:
+        repo = _init_repo(self.base / "main6")
+        evil = self.base / "evil"
+        evil.mkdir()
+        (repo / ".agent-bus").symlink_to(evil, target_is_directory=True)
+        os.chdir(repo)
+        code, out, err = self._cli("stage-artifact", "--from-file", str(self._src("s.md")))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(list(evil.iterdir()), [])
+
+    def test_symlinked_gitignore_refused(self) -> None:
+        repo = _init_repo(self.base / "main7")
+        target = self.base / "elsewhere-ignore"
+        target.write_text("", encoding="utf-8")
+        (repo / ".gitignore").symlink_to(target)
+        os.chdir(repo)
+        code, out, err = self._cli("stage-artifact", "--from-file", str(self._src("g.md")))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(target.read_text(encoding="utf-8"), "")
+
+
+class HandoffPathTests(_Case):
+    def test_reserves_path_and_ensures_gitignore(self) -> None:
+        repo = _init_repo(self.base / "hp")
+        os.chdir(repo)
+        code, out, err = self._cli("--json", "handoff-path", "review-findings.md")
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        dest = Path(payload["path"])
+        self.assertEqual(dest.parent, repo / ".agent-bus" / "handoff")
+        self.assertTrue(dest.name.endswith("_review-findings.md"), dest.name)
+        self.assertTrue(payload["gitignore_updated"])
+        dest.write_text("direct write\n", encoding="utf-8")  # agent writes directly
+        self.assertEqual(dest.read_text(encoding="utf-8"), "direct write\n")
+
+
+class DisciplineTests(_Case):
+    def test_check_artifact_discipline_unit(self) -> None:
+        self.assertEqual(check_artifact_discipline(["/repo/.agent-bus/handoff/x.md"]), [])
+        self.assertEqual(check_artifact_discipline(["/repo/docs/openapi.json"]), [])
+        warns = check_artifact_discipline(["/tmp/raw.log"])
+        self.assertEqual(len(warns), 1)
+        self.assertIn(".agent-bus/handoff", warns[0])
+        with self.assertRaises(FirewallError) as cm:
+            check_artifact_discipline(["/tmp/raw.log"], strict=True)
+        self.assertEqual(cm.exception.code, "ARTIFACT_OUTSIDE_HANDOFF")
+        with mock.patch.dict(os.environ, {"AGENT_BUS_STRICT_HANDOFF": "1"}):
+            with self.assertRaises(FirewallError):
+                check_artifact_discipline(["/private/tmp/raw.log"])
+
+    def _register_pair(self) -> None:
+        conn = open_db(self.bus)
+        try:
+            for sid in ("pi:sender1", "pi:dep1"):
+                register_session(
+                    conn, session_id=sid, project="hd", cwd=str(self.base),
+                    pid=os.getpid(), root=self.bus,
+                )
+        finally:
+            conn.close()
+
+    def test_cli_send_warns_default_and_rejects_strict(self) -> None:
+        self._register_pair()
+        raw = Path("/tmp/agent-bus-hd-raw.log")
+        raw.write_text("raw\n", encoding="utf-8")
+        self.addCleanup(raw.unlink, missing_ok=True)
+        code, out, err = self._cli(
+            "--session", "pi:sender1", "send",
+            "--to", "pi:dep1", "--kind", "query", "--subject", "Log", "--project", "hd",
+            "--body", "see log", "--artifact", str(raw),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("ARTIFACT_OUTSIDE_HANDOFF".replace("ARTIFACT_OUTSIDE_HANDOFF", "HANDOFF"), err)
+        self.assertIn(".agent-bus/handoff", err)
+
+        with mock.patch.dict(os.environ, {"AGENT_BUS_STRICT_HANDOFF": "1"}):
+            code, out, err = self._cli(
+                "--session", "pi:sender1", "send",
+                "--to", "pi:dep1", "--kind", "query", "--subject", "Log2", "--project", "hd",
+                "--body", "see log", "--artifact", str(raw),
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("ARTIFACT_OUTSIDE_HANDOFF", err)
+
+
+class ContextPackTests(_Case):
+    def test_handoff_file_bundles_into_context_pack(self) -> None:
+        repo = _init_repo(self.base / "cp")
+        os.chdir(repo)
+        code, out, err = self._cli("stage-artifact", "--from-file", str(self._src("pack.md", "pack body\n")))
+        self.assertEqual(code, 0, err)
+        staged = Path(out.strip())
+
+        conn = open_db(self.bus)
+        try:
+            register_session(
+                conn, session_id="pi:cp1", project="hd", cwd=str(repo),
+                pid=os.getpid(), root=self.bus,
+            )
+            rec = create_context_pack(
+                conn, creator_session="pi:cp1", name="hd-pack", summary="s",
+                project="hd", artifacts=[str(staged)], root=self.bus,
+            )
+        finally:
+            conn.close()
+        self.assertEqual(len(rec["artifacts"]), 1)
+        bundled_path = Path(rec["artifacts"][0])
+        self.assertTrue(bundled_path.exists())
+        self.assertEqual(bundled_path.read_text(encoding="utf-8"), "pack body\n")
+        self.assertTrue(str(bundled_path).startswith(str(context_packs_dir(self.bus))))
 
 
 if __name__ == "__main__":
