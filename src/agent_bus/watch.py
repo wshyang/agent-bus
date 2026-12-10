@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .db import immediate_tx, open_db, row_to_dict
+from .filters import REPEAT_WINDOW_SECONDS, recent_blocked_senders
 from .leader import get_leader_status
 from .leases import list_leases
 from .ledger import get_swarm_status
@@ -161,6 +162,10 @@ def build_status(
         else:
             project_trust = []
 
+        blocked_senders = recent_blocked_senders(
+            conn, since=ts - REPEAT_WINDOW_SECONDS, project=proj_filter
+        )
+
     leaders: dict[str, dict[str, Any] | None] = {}
     swarms: dict[str, dict[str, Any]] = {}
     for p in projects:
@@ -183,6 +188,7 @@ def build_status(
         "worktrees": worktrees,
         "queues": queues,
         "project_trust": project_trust,
+        "blocked_senders": blocked_senders,
         "escalations": escalations,
         "skill_drift": find_skill_drift(),
     }
@@ -282,10 +288,15 @@ def format_status_text(status: dict[str, Any]) -> str:
             )
 
     drift = status.get("skill_drift") or []
-    if drift:
+    blocked_senders = status.get("blocked_senders") or []
+    if drift or blocked_senders:
         lines.append("\n## Warnings")
         for path in drift:
             lines.append(f"  SKILL_DRIFT: {path} differs from runtime SKILL.md; run ./install.sh")
+        for b in blocked_senders:
+            lines.append(
+                f"  BLOCKED_SENDER: {b['sender']} -> {b['target']} x{b['count']} in 5m [{b['project']}]"
+            )
 
     return "\n".join(lines)
 

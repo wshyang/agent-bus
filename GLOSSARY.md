@@ -95,6 +95,10 @@ _Avoid_: allowlist, whitelist, auth
 A secret of 16 or more characters that a sender chooses for one recipient (or `@trust` for its own grant commands). It is passed in `AGENT_BUS_PASSCODE`, stored only as a salted HMAC, and never shown to the recipient.
 _Avoid_: password, token, key
 
+**Sender Filter**:
+A per-Session rule deciding whether a sender may reach that Session at all: a **Blocklist** pattern (`<harness>:<sid>`, `@alias`, or `role:<role>`) rejects direct sends synchronously with `RECIPIENT_BLOCKED`, and an **Allow-list** in reject or mute mode admits only PID-attested senders (mute stores the message at low priority without waking). `human:*` senders bypass filters, a block beats an allow, and multi-recipient wakes skip filtered recipients silently. Repeated blocked attempts are audited and surface as a `BLOCKED_SENDER` status warning.
+_Avoid_: firewall rule, blacklist, whitelist, mute list
+
 **Wave**:
 A recorded round of work in a project's swarm run: slices fanned out into one worktree each, merged `--no-ff` into an integration branch, optionally reviewed through the Verifier Gate (implementer vendor set = every slice's vendor), then fast-forwarded into the base branch. The bus does git plumbing only and never runs build or test commands.
 _Avoid_: pipeline, playbook, release train

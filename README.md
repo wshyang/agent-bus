@@ -86,11 +86,21 @@ agent-bus swarm init --title "CSV export" --verifier queue:any/reviewer --reques
 # Detect Coordination Stalls (WAIT_CYCLE, ALL_IDLE_OPEN_WORK, UNACKED_DELIVERY, UNSTAFFED_QUEUE, ORPHANED_ESCALATION)
 agent-bus monitor --notify
 
+# Per-session sender filters: blocklist + PID-attested allow-list (schema v8)
+agent-bus block add claude:<sid> --reason "past this point, read-only"
+agent-bus block list
+agent-bus allowlist set @orchestrator --mode reject   # or --mode mute (stored low, no wake)
+agent-bus trust deny --from <sender> --block          # deny + block in one step
+
 # Stream live cross-harness audit events or snapshot DB
 agent-bus watch
 agent-bus archive
 agent-bus leader transfer --project <repo> --to <harness>:<native_session_id>
 ```
+
+## Sender Filters
+
+Each session can block senders (`agent-bus block add|remove|list`) or switch to an allow-list (`agent-bus allowlist set|add|remove|off|list`, `--mode reject|mute`). Patterns are `<harness>:<sid>`, `@alias`, or `role:<role>`. A blocked direct send fails immediately with `RECIPIENT_BLOCKED` (exit 2 — stop retrying); attempts are audited, a 3rd within 5 minutes escalates (`REPEATED_BLOCKED_SEND`) and shows as `BLOCKED_SENDER` in `agent-bus status`. Allow-list patterns only match PID-attested senders; `human:*` senders are never filtered, a block beats an allow (even urgent), and broadcasts/board mentions/queue wakes silently skip filtered recipients. A human terminal may edit another session's filters with `--for <session>`.
 
 ## Verification & Audit
 

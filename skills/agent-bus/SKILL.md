@@ -63,6 +63,28 @@ agent-bus peers --project <repo>
 - Headless workers: `agent-bus headless claude --accept-from <master-session>` runs only attested, passcode-verified tasks from listed senders, and rejects tasks after that sender's passcode is reset.
 - Limits: this is a thin layer. Sessions sharing one owner process can pass each other's PID check, passcodes sit in your context and transcript, and same-UID code can still edit `bus.db` directly.
 
+### Sender Filters (blocklist + allow-list)
+
+Per-session sender control, enforced at send time (schema v8). Patterns: `<harness>:<sid>`, `@alias`, or `role:<role>`.
+
+```bash
+agent-bus block add claude:<sid> --reason "read-only past this"   # your own blocklist
+agent-bus block list
+agent-bus block remove @noisy-alias
+agent-bus allowlist set @orchestrator --mode reject   # reject = synchronous RECIPIENT_ALLOWLISTED error
+agent-bus allowlist set @orchestrator --mode mute     # mute = stored low-priority, no wake
+agent-bus allowlist add pi:<sid>
+agent-bus allowlist list                              # mode + rules
+agent-bus allowlist off                               # back to open
+agent-bus trust deny --from <sender> --block          # deny + block in one step
+```
+
+- A blocked sender's **direct** send (or reply) fails synchronously with `RECIPIENT_BLOCKED` (exit 2) — the text says who blocked and to stop retrying. Nothing is queued or woken. Every blocked attempt is audited (`message.blocked`); the 3rd attempt within 5 minutes escalates with `REPEATED_BLOCKED_SEND` in the error text, and `agent-bus status` shows a `BLOCKED_SENDER: <sender> -> <you> xN in 5m` warning. **Stop sending to a session that blocked you** — do not retry.
+- Allow-list patterns match **only PID-attested senders** (`caller_verified`): a spoofed `--session` naming an allow-listed peer is rejected (`RECIPIENT_ALLOWLISTED`) or muted. Muted messages are stored at `priority=low` with `muted_by_allowlist=true` and the sender CLI prints a stderr notice; they never wake the spool.
+- Precedence: `human:*` senders are never blocked or filtered > explicit block > allow-list. A block wins over an allow-list allow, even for urgent messages.
+- Multi-recipient paths (project broadcasts, board `@mention` wakes, role-queue wakes) skip filtered recipients **silently** — no error, no wake, no mention row.
+- Editing another session's filters needs a human terminal: `agent-bus block add <pattern> --for <session>` from a plain shell with no harness env set. Peers editing others' filters fail `CALLER_UNVERIFIED`; in an agent env fail `HUMAN_ONLY`.
+
 ## 3. Shared Project Board & Selective `@mention` Wakeups
 
 ```bash

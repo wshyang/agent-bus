@@ -29,7 +29,7 @@ from . import (
     __version__,
 )
 from .context_packs import create_context_pack, get_context_pack, list_context_packs
-from . import trust
+from . import filters, trust
 from .db import immediate_tx, open_db
 from .firewall import (
     FirewallError,
@@ -634,10 +634,41 @@ def _build_parser() -> argparse.ArgumentParser:
     for name in ("add", "deny", "revoke"):
         sp = tsub.add_parser(name)
         sp.add_argument("--from", dest="from_session", required=True, help="Sender session id")
+        if name == "deny":
+            sp.add_argument("--block", action="store_true", help="Also block the sender on this session (sender_filters)")
     sp = tsub.add_parser("project", help="Human-only: grant/revoke project-wide trust for a slug")
     sp.add_argument("project", help="Project slug to trust")
     sp.add_argument("--revoke", action="store_true", help="Revoke the project trust grant")
     tsub.add_parser("list")
+
+    bp = sub.add_parser("block", help="Manage this session's sender blocklist (pattern: <harness>:<sid>, @alias, or role:<role>)")
+    bsub = bp.add_subparsers(dest="block_cmd", required=True)
+    sp = bsub.add_parser("add", help="Block a sender pattern; direct sends get synchronous stop feedback")
+    sp.add_argument("pattern")
+    sp.add_argument("--reason")
+    sp.add_argument("--for", dest="for_recipient", help="Recipient session to edit (default: your own; human terminal may override)")
+    sp = bsub.add_parser("remove", help="Remove a blocklist pattern")
+    sp.add_argument("pattern")
+    sp.add_argument("--for", dest="for_recipient")
+    sp = bsub.add_parser("list", help="List blocklist patterns")
+    sp.add_argument("--for", dest="for_recipient")
+
+    ap = sub.add_parser("allowlist", help="Manage this session's PID-attested sender allow-list")
+    asub = ap.add_subparsers(dest="allowlist_cmd", required=True)
+    sp = asub.add_parser("set", help="Replace the allow-list patterns and set mode (reject|mute)")
+    sp.add_argument("patterns", nargs="+")
+    sp.add_argument("--mode", choices=("reject", "mute"), default="reject")
+    sp.add_argument("--for", dest="for_recipient")
+    sp = asub.add_parser("add", help="Add one allow-list pattern (activates reject mode when open)")
+    sp.add_argument("pattern")
+    sp.add_argument("--mode", choices=("reject", "mute"), default=None)
+    sp.add_argument("--for", dest="for_recipient")
+    sp = asub.add_parser("remove", help="Remove one allow-list pattern")
+    sp.add_argument("pattern")
+    sp.add_argument("--for", dest="for_recipient")
+    asub.add_parser("off", help="Disable the allow-list and clear its patterns").add_argument("--for", dest="for_recipient")
+    sp = asub.add_parser("list", help="Show filter mode and rules")
+    sp.add_argument("--for", dest="for_recipient")
 
     sp = sub.add_parser("archive", help="Snapshot bus DB and audit log to ~/.local/state/agent-bus/archive")
     sp.add_argument("--dest", help="Override archive base directory")
@@ -899,6 +930,12 @@ def main(argv: list[str] | None = None) -> int:
                     text = f"broadcast {len(res['message_ids'])} message(s) thread={res['thread_id']}"
                 else:
                     text = f"sent {res['id']} thread={res['thread_id']} to={res['to_target']} priority={res['priority']}"
+                if res.get("muted_by_allowlist"):
+                    print(
+                        f"agent-bus: {res['to_target']} is in allow-list mute mode; "
+                        "message stored at low priority (no wake sent)",
+                        file=sys.stderr,
+                    )
                 _emit(res, args.as_json, text)
                 return 0
 
@@ -920,6 +957,7 @@ def main(argv: list[str] | None = None) -> int:
                     fork_ref=args.fork_ref,
                     leader_epoch=args.epoch,
                     idempotency_key=args.idempotency_key,
+                    caller_verified=trust.verify_caller(conn, sid),
                     root=root,
                 )
                 _emit(
@@ -976,6 +1014,12 @@ def main(argv: list[str] | None = None) -> int:
                     caller_verified=trust.verify_caller(conn, sid),
                     root=root,
                 )
+                if res.get("muted_by_allowlist"):
+                    print(
+                        f"agent-bus: {res.get('to_target')} is in allow-list mute mode; "
+                        "message stored at low priority (no wake sent)",
+                        file=sys.stderr,
+                    )
                 _emit(
                     res,
                     args.as_json,
@@ -1598,7 +1642,70 @@ def main(argv: list[str] | None = None) -> int:
                     trust_passcode=os.environ.get(trust.PASSCODE_ENV),
                     caller_verified=trust.verify_caller(conn, sid),
                 )
+                if args.trust_cmd == "deny" and getattr(args, "block", False):
+                    filters.block_add(
+                        conn, actor_session=sid, recipient_session=sid,
+                        pattern=args.from_session,
+                    )
                 _emit(res, args.as_json, f"{args.trust_cmd} {args.from_session}: ok")
+                return 0
+
+            if args.cmd == "block":
+                actor = _session_arg(args, allow_human_fallback=True)
+                target = args.for_recipient or actor
+                if args.block_cmd == "add":
+                    res = filters.block_add(
+                        conn, actor_session=actor, recipient_session=target,
+                        pattern=args.pattern, reason=args.reason,
+                    )
+                    _emit(res, args.as_json, f"blocked {res['pattern']} from {target}")
+                elif args.block_cmd == "remove":
+                    res = filters.block_remove(
+                        conn, actor_session=actor, recipient_session=target, pattern=args.pattern,
+                    )
+                    _emit(res, args.as_json, f"unblocked {res['pattern']} from {target}")
+                else:
+                    rows = filters.block_list(conn, actor_session=actor, recipient_session=target)
+                    lines = [
+                        f"{r['pattern']}" + (f" ({r['reason']})" if r.get("reason") else "") for r in rows
+                    ]
+                    _emit(rows, args.as_json, "\n".join(lines) if lines else "(blocklist empty)")
+                return 0
+
+            if args.cmd == "allowlist":
+                actor = _session_arg(args, allow_human_fallback=True)
+                target = args.for_recipient or actor
+                if args.allowlist_cmd == "set":
+                    res = filters.allowlist_set(
+                        conn, actor_session=actor, recipient_session=target,
+                        patterns=args.patterns, mode=args.mode,
+                    )
+                    _emit(res, args.as_json, f"allowlist ({res['mode']}) for {target}: {', '.join(res['patterns'])}")
+                elif args.allowlist_cmd == "add":
+                    res = filters.allowlist_add(
+                        conn, actor_session=actor, recipient_session=target,
+                        pattern=args.pattern, mode=args.mode,
+                    )
+                    _emit(res, args.as_json, f"allowlisted {res['pattern']} for {target} ({res['mode']})")
+                elif args.allowlist_cmd == "remove":
+                    res = filters.allowlist_remove(
+                        conn, actor_session=actor, recipient_session=target, pattern=args.pattern,
+                    )
+                    _emit(res, args.as_json, f"removed {res['pattern']} from allowlist of {target}")
+                elif args.allowlist_cmd == "off":
+                    res = filters.allowlist_off(
+                        conn, actor_session=actor, recipient_session=target,
+                    )
+                    _emit(res, args.as_json, f"allowlist off for {target}")
+                else:
+                    res = filters.allowlist_list(conn, actor_session=actor, recipient_session=target)
+                    lines = [f"mode={res['mode']}"]
+                    lines += [f"allow {r['pattern']}" for r in res["allow"]]
+                    lines += [
+                        f"block {r['pattern']}" + (f" ({r['reason']})" if r.get("reason") else "")
+                        for r in res["block"]
+                    ]
+                    _emit(res, args.as_json, "\n".join(lines))
                 return 0
 
             if args.cmd == "gc":

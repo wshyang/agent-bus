@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
 import time
@@ -20,6 +21,7 @@ from . import (
 )
 from .context_packs import get_context_pack, resolve_fork_pack
 from .db import gen_id, immediate_tx, open_db, record_audit, row_to_dict
+from .filters import REPEAT_THRESHOLD, audit_blocked_send, evaluate_sender_filter
 from .firewall import (
     COMPACT_HARNESSES,
     FirewallError,
@@ -55,6 +57,43 @@ from .spool import (
 from .tombstone import SessionStores, tombstone_dead_sessions
 from .trust import annotate_trust, audit_mismatch, check_passcode_tx, owns_caller
 from .worktrees import remove_worktree_tx
+
+
+class _BlockedSend(FirewallError):
+    """Carries a sender-filter rejection out of the rolled-back send tx for audit."""
+
+    def __init__(
+        self, code: str, message: str, *, project: str, sender: str, recipient: str,
+        mode: str, reason: str | None, pattern: str | None, attempt: int, ts: int,
+    ) -> None:
+        super().__init__(code, message)
+        self.project = project
+        self.sender = sender
+        self.recipient = recipient
+        self.mode = mode
+        self.reason = reason
+        self.pattern = pattern
+        self.attempt = attempt
+        self.ts = ts
+
+
+def _audit_blocked_send(fn):
+    """Record `message.blocked` in its own tx after the send tx rolled back (cf. trust.audit_mismatch)."""
+
+    @functools.wraps(fn)
+    def wrapper(conn, *args, **kwargs):
+        try:
+            return fn(conn, *args, **kwargs)
+        except _BlockedSend as exc:
+            if not conn.in_transaction:
+                audit_blocked_send(
+                    conn, project=exc.project, sender_session=exc.sender,
+                    recipient_session=exc.recipient, mode=exc.mode, reason=exc.reason,
+                    pattern=exc.pattern, attempt=exc.attempt, now=exc.ts,
+                )
+            raise FirewallError(exc.code, str(exc)) from exc
+
+    return wrapper
 
 
 def _reject_unavailable_recipient(
@@ -793,6 +832,7 @@ def post_board_message(
     fork_ref: str | None = None,
     leader_epoch: int | None = None,
     idempotency_key: str | None = None,
+    caller_verified: bool | None = None,
     now: int | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
@@ -898,6 +938,12 @@ def post_board_message(
         for sid in recipient_ids:
             if sid == from_session:
                 continue
+            decision = evaluate_sender_filter(
+                conn, recipient_session=sid, sender_session=from_session,
+                sender_verified=caller_verified is True, project=eff_project, now=ts,
+            )
+            if decision.action != "allow":
+                continue
             conn.execute(
                 "INSERT INTO board_mentions(message_id, session_id, state) VALUES (?, ?, 'queued')",
                 (msg_id, sid),
@@ -998,6 +1044,7 @@ def list_board_posts(
     }
 
 
+@_audit_blocked_send
 @audit_mismatch
 def send_message(
     conn: sqlite3.Connection,
@@ -1058,6 +1105,7 @@ def send_message(
             fork_ref=fork_ref,
             leader_epoch=leader_epoch,
             idempotency_key=idempotency_key,
+            caller_verified=caller_verified,
             now=now,
             root=root,
         )
@@ -1134,6 +1182,12 @@ def send_message(
             notified: list[str] = []
             for p in peers:
                 peer_sid = p["session_id"]
+                decision = evaluate_sender_filter(
+                    conn, recipient_session=peer_sid, sender_session=from_session,
+                    sender_verified=caller_verified is True, project=eff_project, now=ts,
+                )
+                if decision.action != "allow":
+                    continue
                 mid = gen_id("msg")
                 conn.execute(
                     "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
@@ -1225,6 +1279,42 @@ def send_message(
                     kind=kind, target_type="alias", harness=parse_session_id(resolved_to)[0]
                 )
 
+        # Sender filters bind sender -> the one resolved recipient; queue targets
+        # are filtered silently at spool-wake time (spool.emit_spool_notifications).
+        eff_priority = env["priority"]
+        muted_by_allowlist = False
+        if resolved_to:
+            decision = evaluate_sender_filter(
+                conn, recipient_session=resolved_to, sender_session=from_session,
+                sender_verified=caller_verified is True, project=eff_project, now=ts,
+            )
+            if decision.action in ("block", "allowlist-reject"):
+                attempt = decision.repeated_count + 1
+                if decision.action == "block":
+                    reason_bit = f" ({decision.reason})" if decision.reason else ""
+                    text = (
+                        f"Blocked by {resolved_to}{reason_bit}. "
+                        "Stop sending messages to this session; do not retry."
+                    )
+                    code, mode = "RECIPIENT_BLOCKED", "block"
+                else:
+                    text = (
+                        f"{resolved_to} only accepts messages from allow-listed senders "
+                        "and you are not on its allow-list. "
+                        "Stop sending messages to this session; do not retry."
+                    )
+                    code, mode = "RECIPIENT_ALLOWLISTED", "allowlist"
+                if attempt >= REPEAT_THRESHOLD:
+                    text = f"REPEATED_BLOCKED_SEND (attempt {attempt} in 5m): {text}"
+                raise _BlockedSend(
+                    code, text, project=eff_project, sender=from_session,
+                    recipient=resolved_to, mode=mode, reason=decision.reason,
+                    pattern=decision.pattern, attempt=attempt, ts=ts,
+                )
+            if decision.action == "allowlist-mute":
+                eff_priority = "low"
+                muted_by_allowlist = True
+
         # Passcodes bind sender -> one resolved recipient; queue targets stay unverified.
         passcode_ok = (
             check_passcode_tx(
@@ -1249,7 +1339,7 @@ def send_message(
                 reply_to,
                 eff_project,
                 env["kind"],
-                env["priority"],
+                eff_priority,
                 from_session,
                 env["to_target"],
                 resolved_to,
@@ -1279,7 +1369,7 @@ def send_message(
             eff_project,
             "message.sent",
             from_session,
-            f"[{env['kind']}/{env['priority']}] {from_session} -> {env['to_target']}: {env['subject']}",
+            f"[{env['kind']}/{eff_priority}] {from_session} -> {env['to_target']}: {env['subject']}",
             {
                 "id": msg_id,
                 "thread_id": eff_thread,
@@ -1290,6 +1380,8 @@ def send_message(
             ts,
         )
         msg_dict["notified"] = notified
+        if muted_by_allowlist:
+            msg_dict["muted_by_allowlist"] = True
         _save_idempotency_tx(conn, eff_project, idempotency_key, idem_hash, msg_dict, ts)
         return msg_dict
 
@@ -1357,6 +1449,7 @@ def reply_message(
             allow_unregistered_mentions=True,
             artifacts=artifacts,
             leader_epoch=leader_epoch,
+            caller_verified=caller_verified,
             now=ts,
             root=root,
         )
