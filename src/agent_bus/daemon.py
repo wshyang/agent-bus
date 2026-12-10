@@ -27,6 +27,9 @@ from .health import (
     DEFAULT_WORKTREE_IDLE_TTL,
     probe_worker_health,
 )
+from .housekeeping import HousekeepingError, advance_pending_kills as _advance_kills
+from .housekeeping import prune_targets_request, prune_worktree as _prune_worktree
+from .housekeeping import start_reap_peer as _start_reap_peer
 from .identity import pid_start_time
 from .liveness import is_pid_alive, reap_stale
 from .paths import bus_root, daemon_lock_path, ensure_root
@@ -142,6 +145,10 @@ def start_daemon(
     worktree_idle_ttl: int = DEFAULT_WORKTREE_IDLE_TTL,
     transcript_idle_ttl: int = DEFAULT_TRANSCRIPT_IDLE_TTL,
     probe_logs: bool = True,
+    allow_leader_reap: bool = False,
+    allow_leader_cleanup: bool = False,
+    reap_grace_seconds: int = 10,
+    stale_target_hours: int = 24,
     now: int | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
@@ -167,6 +174,11 @@ def start_daemon(
         ]
         if not probe_logs:
             argv.append("--no-probe-logs")
+        if allow_leader_reap:
+            argv.append("--allow-leader-reap")
+        if allow_leader_cleanup:
+            argv.append("--allow-leader-cleanup")
+        argv += ["--reap-grace-seconds", str(int(reap_grace_seconds)), "--stale-target-hours", str(int(stale_target_hours))]
         env = dict(os.environ)
         if root is not None:
             env["AGENT_BUS_DIR"] = str(root)
@@ -194,6 +206,10 @@ def start_daemon(
         "worktree_idle_ttl": int(worktree_idle_ttl),
         "transcript_idle_ttl": int(transcript_idle_ttl),
         "probe_logs": bool(probe_logs),
+        "allow_leader_reap": bool(allow_leader_reap),
+        "allow_leader_cleanup": bool(allow_leader_cleanup),
+        "reap_grace_seconds": int(reap_grace_seconds),
+        "stale_target_hours": int(stale_target_hours),
     }
     if not acquire_lock(root, flags):
         st = daemon_status(root)
@@ -204,6 +220,10 @@ def start_daemon(
             worktree_idle_ttl=int(worktree_idle_ttl),
             transcript_idle_ttl=int(transcript_idle_ttl),
             probe_logs=bool(probe_logs),
+            allow_leader_reap=bool(allow_leader_reap),
+            allow_leader_cleanup=bool(allow_leader_cleanup),
+            reap_grace_seconds=int(reap_grace_seconds),
+            stale_target_hours=int(stale_target_hours),
             root=root,
         )
     finally:
@@ -369,15 +389,79 @@ def _notify_requester(
         )
 
 
+def _req_with_payload(req: dict[str, Any]) -> dict[str, Any]:
+    try:
+        payload = json.loads(str(req.get("payload_json") or "{}"))
+    except ValueError:
+        payload = {}
+    return {**req, "payload": payload if isinstance(payload, dict) else {}}
+
+
+def _finish_and_notify(
+    conn: sqlite3.Connection,
+    *,
+    req: dict[str, Any],
+    status: str,
+    result: dict[str, Any],
+    error_code: str | None,
+    error_message: str | None,
+    ts: int,
+    root: Path | None,
+) -> None:
+    with immediate_tx(conn):
+        _finish_request(
+            conn, request_id=str(req["id"]), status=status, result=result,
+            error_code=error_code, error_message=error_message, ts=ts,
+        )
+        record_audit(
+            conn, str(req["project"]), "daemon.request_finished", DAEMON_ACTOR,
+            f"daemon request {req['id']} action={req['action']} -> {status}",
+            {"request_id": req["id"], "status": status}, ts,
+        )
+    try:
+        _notify_requester(conn, req=req, status=status, result=result, ts=ts, root=root)
+    except Exception:
+        pass
+
+
+def advance_pending_kills(
+    conn: sqlite3.Connection,
+    pending_kills: list[dict[str, Any]],
+    *,
+    now: int | None = None,
+    root: Path | None = None,
+    **seams: Any,
+) -> list[dict[str, Any]]:
+    """Due SIGKILL decisions; each outcome finishes + notifies its reap_peer request."""
+    ts = int(time.time()) if now is None else now
+    outcomes = _advance_kills(conn, pending_kills, now=ts, **seams)
+    for out in outcomes:
+        _finish_and_notify(
+            conn, req=out["req"], status=str(out["status"]), result=out["result"],
+            error_code=out.get("error_code"), error_message=out.get("error_message"), ts=ts, root=root,
+        )
+    return outcomes
+
+
 def drain_requests(
     conn: sqlite3.Connection,
     *,
     now: int | None = None,
     root: Path | None = None,
     sweep_fn=None,
+    allow_leader_reap: bool = False,
+    allow_leader_cleanup: bool = False,
+    reap_grace_seconds: int = 10,
+    stale_target_hours: int = 24,
+    pending_kills: list[dict[str, Any]] | None = None,
+    signal_fn=None,
+    pid_start_fn=None,
+    comm_fn=None,
+    rmtree_fn=None,
 ) -> dict[str, Any]:
-    """Atomically claim queued daemon_requests and execute action='sweep' (core)."""
+    """Atomically claim queued daemon_requests and execute them (sweep + housekeeping)."""
     ts = int(time.time()) if now is None else now
+    seams = {k: v for k, v in (("signal_fn", signal_fn), ("pid_start_fn", pid_start_fn), ("comm_fn", comm_fn)) if v is not None}
     handled = 0
     while True:
         with immediate_tx(conn):
@@ -389,33 +473,44 @@ def drain_requests(
         status = "done"
         error_code: str | None = None
         error_message: str | None = None
+        pending = False
         try:
             action = str(req["action"])
+            full_req = _req_with_payload(req)
             if action == "sweep":
                 result = sweep_once(conn, now=ts, root=root) if sweep_fn is None else sweep_fn(conn, ts, root)
+            elif action == "reap_peer":
+                result = _start_reap_peer(
+                    conn, full_req, pending_kills=pending_kills if pending_kills is not None else [],
+                    policy_ok=allow_leader_reap, grace_seconds=int(reap_grace_seconds), now=ts, **seams,
+                )
+                pending = bool(result.get("pending_kill"))
+            elif action == "prune_worktree":
+                result = _prune_worktree(conn, full_req, policy_ok=allow_leader_cleanup, now=ts)
+            elif action == "prune_targets":
+                kw = {"rmtree_fn": rmtree_fn} if rmtree_fn is not None else {}
+                result = prune_targets_request(
+                    conn, full_req, policy_ok=allow_leader_cleanup,
+                    stale_hours=int(stale_target_hours), now=ts, **kw,
+                )
             else:
                 status = "rejected"
                 error_code = "UNSUPPORTED_ACTION"
-                error_message = f"action {action!r} is not supported by daemon core"
+                error_message = f"action {action!r} is not supported by daemon"
+        except HousekeepingError as exc:
+            status, error_code, error_message, result = "rejected", exc.code, str(exc)[:512], {}
         except Exception as exc:  # keep the loop alive; failure is recorded, not raised
             status = "failed"
             error_code = type(exc).__name__
             error_message = str(exc)[:512]
             result = {}
-        with immediate_tx(conn):
-            _finish_request(
-                conn, request_id=str(req["id"]), status=status, result=result,
-                error_code=error_code, error_message=error_message, ts=ts,
-            )
-            record_audit(
-                conn, str(req["project"]), "daemon.request_finished", DAEMON_ACTOR,
-                f"daemon request {req['id']} action={req['action']} -> {status}",
-                {"request_id": req["id"], "status": status}, ts,
-            )
-        try:
-            _notify_requester(conn, req=req, status=status, result=result, ts=ts, root=root)
-        except Exception:
-            pass
+        if pending:
+            # SIGTERM sent; request stays 'running' until advance_pending_kills decides SIGKILL.
+            continue
+        _finish_and_notify(
+            conn, req=req, status=status, result=result,
+            error_code=error_code, error_message=error_message, ts=ts, root=root,
+        )
     return {"handled": handled}
 
 
@@ -487,13 +582,19 @@ def run_sweep_loop(
     worktree_idle_ttl: int = DEFAULT_WORKTREE_IDLE_TTL,
     transcript_idle_ttl: int = DEFAULT_TRANSCRIPT_IDLE_TTL,
     probe_logs: bool = True,
+    allow_leader_reap: bool = False,
+    allow_leader_cleanup: bool = False,
+    reap_grace_seconds: int = 10,
+    stale_target_hours: int = 24,
     now: int | None = None,
     root: Path | None = None,
 ) -> None:
     conn = open_db(root)
+    pending_kills: list[dict[str, Any]] = []
     try:
         while True:
             ts = int(time.time())
+            advance_pending_kills(conn, pending_kills, now=ts, root=root)
             sweep_once(
                 conn,
                 worktree_idle_ttl=worktree_idle_ttl,
@@ -502,7 +603,14 @@ def run_sweep_loop(
                 now=ts,
                 root=root,
             )
-            drain_requests(conn, now=ts, root=root)
+            drain_requests(
+                conn, now=ts, root=root,
+                allow_leader_reap=allow_leader_reap,
+                allow_leader_cleanup=allow_leader_cleanup,
+                reap_grace_seconds=reap_grace_seconds,
+                stale_target_hours=stale_target_hours,
+                pending_kills=pending_kills,
+            )
             prune_completed_requests(conn, now=ts)
             time.sleep(max(1, int(sweep_interval)))
     except KeyboardInterrupt:
