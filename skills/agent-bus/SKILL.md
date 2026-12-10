@@ -28,6 +28,7 @@ agent-bus peers --project <repo>
 ## 2. Context-Pollution Firewall & Portable Context Packs
 
 - **Hard inline cap**: `<= 4096` bytes for all message kinds (`<= 8192` bytes for `task.result` and Context Pack summaries); subject `<= 160` bytes single-line.
+- **Handoff files live in `<git-toplevel>/.agent-bus/handoff/`** (your cwd when not in a git repo) — never arbitrary `/tmp` paths. Stage with `agent-bus stage-artifact --handoff --from-file <path>` (name defaults to the file basename) or write the file there directly, then pass it by path: `--artifact <repo>/.agent-bus/handoff/<name>`. `register` and `--handoff` staging auto-append `.agent-bus/` to the repo `.gitignore` when missing, so handoff files never enter git history.
 - Never paste raw logs, stack traces, or long diffs into message bodies. Stage them or bundle a **Context Pack** (`--fork`):
   ```bash
   agent-bus context create --name auth-findings --summary "Use BEGIN IMMEDIATE" --artifact /tmp/report.md

@@ -27,7 +27,7 @@ from .identity import (
     validate_model,
     validate_role,
 )
-from .paths import artifacts_dir, normalize_project
+from .paths import artifacts_dir, handoff_dir, normalize_project
 
 _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _FENCED_CODE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
@@ -292,6 +292,20 @@ def stage_artifact(name: str, data: bytes, root: Path | None = None) -> Path:
     ts = int(time.time() * 1000)
     dest = artifacts_dir(root) / f"{ts}_{slug}"
     fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    return dest.resolve()
+
+
+def stage_handoff(name: str, data: bytes, work_root: Path) -> Path:
+    """Write data to <work_root>/.agent-bus/handoff/<slug> (exact name, overwrite)."""
+    slug = _SAFE_SLUG_RE.sub("_", name.strip()).strip("_.") or "handoff"
+    dest_dir = handoff_dir(work_root)
+    dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dest = dest_dir / slug
+    fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.write(fd, data)
     finally:

@@ -36,6 +36,7 @@ from .firewall import (
     format_coalesced_digest,
     format_untrusted_message,
     stage_artifact,
+    stage_handoff,
 )
 from .identity import detect_identity, resolve_owner_pid
 from .leader import (
@@ -88,7 +89,7 @@ from .messaging import (
     wait_for_messages,
 )
 from .monitor import analyze_stalls, emit_stall_nudges
-from .paths import detect_project
+from .paths import detect_project, detect_toplevel, detect_work_root, ensure_agent_bus_gitignored
 from .spool import is_waiter_active
 from .tui import ALLOWED_TUI_VIEWS, dump_board_frame, run_board_tui
 from .watch import (
@@ -272,6 +273,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("stage-artifact", help="Write stdin or file into /tmp/agent-bus-$UID/artifacts/")
     sp.add_argument("--name", default=None, help="Short artifact filename/slug (e.g. test-log.txt); defaults to --from-file basename")
     sp.add_argument("--from-file", help="Copy from file path instead of stdin")
+    sp.add_argument("--handoff", action="store_true", help="Stage into <git-toplevel>/.agent-bus/handoff/ instead of the bus artifacts dir")
 
     # send
     sp = sub.add_parser("send", help="Send a strict typed message envelope")
@@ -660,7 +662,16 @@ def main(argv: list[str] | None = None) -> int:
                 if args.from_file
                 else sys.stdin.buffer.read()
             )
-            dest = stage_artifact(name, data, root)
+            if args.handoff:
+                work_root = detect_work_root()
+                if detect_toplevel() is not None:
+                    try:
+                        ensure_agent_bus_gitignored(work_root)
+                    except OSError:
+                        pass
+                dest = stage_handoff(name, data, work_root)
+            else:
+                dest = stage_artifact(name, data, root)
             _emit({"artifact": str(dest), "bytes": len(data)}, args.as_json, str(dest))
             return 0
 
@@ -754,6 +765,12 @@ def main(argv: list[str] | None = None) -> int:
                     auto_compact=args.auto_compact,
                     root=root,
                 )
+                top = detect_toplevel(args.cwd)
+                if top is not None:
+                    try:
+                        ensure_agent_bus_gitignored(top)
+                    except OSError:
+                        pass
                 extra = f" reclaimed_slot={rec['resume_brief']['reclaimed_from']}" if rec.get("resume_brief") else ""
                 _emit(
                     rec,
