@@ -30,6 +30,7 @@ from . import (
 )
 from .context_packs import create_context_pack, get_context_pack, list_context_packs
 from . import filters, trust
+from . import daemon as _daemon
 from .db import immediate_tx, open_db
 from .firewall import (
     FirewallError,
@@ -222,6 +223,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--model", help="Optional model capability slug")
     sp.add_argument("--resume-ttl", type=int, default=DEFAULT_RESUME_TTL, help="Stopped-slot retention seconds")
     sp.add_argument("--pid", type=int, help="Owning harness process PID")
+    sp.add_argument("--worktree", help="Explicit worktree path to bind for stall probing (default: auto-detect linked worktree at register)")
     sp.add_argument("--auto-compact", action=argparse.BooleanOptionalAction, default=None, help="Compact after each task.result (pi/opencode/claude-headless only)")
 
     # deregister
@@ -233,6 +235,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # heartbeat
     sp = sub.add_parser("heartbeat", help="Refresh session last_seen and any held master lease")
     sp.add_argument("--status", choices=["online", "idle", "busy"])
+    sp.add_argument("--worktree", help="Explicit worktree path to (re)bind for stall probing")
     sp.add_argument("--leader-ttl", type=int, default=DEFAULT_LEADER_TTL)
 
     # listen
@@ -253,6 +256,19 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--requeue-claimed", action="store_true", help="Return in-flight claimed tasks to queued")
     sp = qsub.add_parser("resume")
     sp.add_argument("--model", help="Optional updated model slug on resume")
+
+    # daemon (optional sidecar: human-only start/stop, lockfile status, stdout-only plist)
+    dp = sub.add_parser("daemon", help="Optional sidecar daemon: flock lockfile + sweep loop (no socket); CLI works serverless when off")
+    dsub = dp.add_subparsers(dest="daemon_cmd", required=True)
+    sp = dsub.add_parser("start", help="Start daemon (human terminal only); spawns background child unless --foreground")
+    sp.add_argument("--foreground", action="store_true", help="Run sweep loop in this process (used by the background child)")
+    sp.add_argument("--sweep-interval", type=int, default=15, help="Seconds between sweeps (default 15)")
+    sp.add_argument("--worktree-idle-ttl", type=int, default=1800, help="Worktree inactivity seconds before WORKER_STALLED (default 1800)")
+    sp.add_argument("--transcript-idle-ttl", type=int, default=600, help="Transcript inactivity seconds before WORKER_STALLED (default 600)")
+    sp.add_argument("--no-probe-logs", action="store_true", help="Disable pi/claude JSONL error tailing")
+    dsub.add_parser("stop", help="Stop daemon recorded in daemon.lock (human terminal only)")
+    dsub.add_parser("status", help="Show daemon lockfile status + version drift")
+    dsub.add_parser("launchd-plist", help="Print macOS launchd plist to stdout only (never installs)")
 
     # whoami
     sub.add_parser("whoami", help="Show resolved <harness>:<session_id> and registration state")
@@ -782,6 +798,7 @@ def main(argv: list[str] | None = None) -> int:
                     model=args.model,
                     resume_ttl=args.resume_ttl,
                     pid=args.pid,
+                    worktree_path=args.worktree,
                     auto_compact=args.auto_compact,
                     root=root,
                 )
@@ -810,7 +827,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.cmd == "heartbeat":
                 sid = _session_arg(args)
                 rec = heartbeat_session(
-                    conn, session_id=sid, status=args.status, leader_ttl=args.leader_ttl
+                    conn, session_id=sid, status=args.status,
+                    worktree_path=args.worktree, leader_ttl=args.leader_ttl
                 )
                 _emit(
                     rec,
@@ -859,6 +877,35 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 rec = resume_quota(conn, session_id=sid, model=args.model)
                 _emit(rec, args.as_json, f"resumed {rec['session_id']} status={rec['status']}")
+                return 0
+
+            if args.cmd == "daemon":
+                if args.daemon_cmd == "launchd-plist":
+                    print(_daemon.launchd_plist(root), end="")
+                    return 0
+                if args.daemon_cmd == "status":
+                    st = _daemon.daemon_status(root)
+                    _emit(
+                        st, args.as_json,
+                        f"daemon running={st.get('running')} reason={st.get('reason', '')} "
+                        f"version_drift={st.get('version_drift', False)}",
+                    )
+                    return 0
+                actor = _session_arg(args, allow_human_fallback=True)
+                if args.daemon_cmd == "start":
+                    res = _daemon.start_daemon(
+                        actor_session=actor,
+                        foreground=args.foreground,
+                        sweep_interval=args.sweep_interval,
+                        worktree_idle_ttl=args.worktree_idle_ttl,
+                        transcript_idle_ttl=args.transcript_idle_ttl,
+                        probe_logs=not args.no_probe_logs,
+                        root=root,
+                    )
+                    _emit(res, args.as_json, f"daemon start started={res.get('started')} pid={res.get('pid')}")
+                    return 0
+                res = _daemon.stop_daemon(actor_session=actor, root=root)
+                _emit(res, args.as_json, f"daemon stop stopped={res.get('stopped')} pid={res.get('pid')}")
                 return 0
 
             if args.cmd == "whoami":

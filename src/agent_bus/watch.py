@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .db import immediate_tx, open_db, row_to_dict
+from .daemon import daemon_status as _daemon_status
 from .filters import REPEAT_WINDOW_SECONDS, recent_blocked_senders
 from .leader import get_leader_status
 from .leases import list_leases
@@ -166,6 +167,22 @@ def build_status(
             conn, since=ts - REPEAT_WINDOW_SECONDS, project=proj_filter
         )
 
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_health'").fetchone():
+            wh_sql = (
+                "SELECT session_id, project, transcript_path, transcript_offset, "
+                "transcript_last_chg, stalled_since, stall_alerted, error_category, "
+                "error_count, consecutive_retries, error_alerted, updated_at "
+                "FROM session_health"
+            )
+            wh_params: list[Any] = []
+            if proj_filter:
+                wh_sql += " WHERE project = ?"
+                wh_params.append(proj_filter)
+            wh_sql += " ORDER BY project, session_id"
+            worker_health = [row_to_dict(r) or {} for r in conn.execute(wh_sql, wh_params).fetchall()]
+        else:
+            worker_health = []
+
     leaders: dict[str, dict[str, Any] | None] = {}
     swarms: dict[str, dict[str, Any]] = {}
     for p in projects:
@@ -191,6 +208,8 @@ def build_status(
         "blocked_senders": blocked_senders,
         "escalations": escalations,
         "skill_drift": find_skill_drift(),
+        "daemon": _daemon_status(),
+        "worker_health": worker_health,
     }
 
 
@@ -289,7 +308,11 @@ def format_status_text(status: dict[str, Any]) -> str:
 
     drift = status.get("skill_drift") or []
     blocked_senders = status.get("blocked_senders") or []
-    if drift or blocked_senders:
+    daemon_info = status.get("daemon") or {}
+    asof_now = int(status.get("timestamp") or 0)
+    version_drift = bool(daemon_info.get("running") and daemon_info.get("version_drift"))
+    worker_health = status.get("worker_health") or []
+    if drift or blocked_senders or version_drift or worker_health or daemon_info.get("running"):
         lines.append("\n## Warnings")
         for path in drift:
             lines.append(f"  SKILL_DRIFT: {path} differs from runtime SKILL.md; run ./install.sh")
@@ -297,6 +320,28 @@ def format_status_text(status: dict[str, Any]) -> str:
             lines.append(
                 f"  BLOCKED_SENDER: {b['sender']} -> {b['target']} x{b['count']} in 5m [{b['project']}]"
             )
+        lock = daemon_info.get("lock") or {}
+        if daemon_info.get("running"):
+            lines.append(
+                f"  DAEMON: running pid={lock.get('pid')} version={lock.get('version')} "
+                f"started_at={lock.get('started_at')}"
+            )
+        if version_drift:
+            lines.append(
+                "  DAEMON_VERSION_DRIFT: daemon runtime_hash differs from current "
+                "src/agent_bus sources; restart with `agent-bus daemon start`"
+            )
+        for h in worker_health:
+            if h.get("stalled_since") is not None:
+                ago = asof_now - int(h["stalled_since"]) if asof_now else 0
+                lines.append(
+                    f"  WORKER_STALLED: {h['session_id']} stalled {ago}s [{h['project']}]"
+                )
+            if h.get("error_category") or int(h.get("error_count") or 0) > 0:
+                lines.append(
+                    f"  WORKER_LOG_ERROR: {h['session_id']} category={h.get('error_category')} "
+                    f"errors={h.get('error_count')} retries={h.get('consecutive_retries')} [{h['project']}]"
+                )
 
     return "\n".join(lines)
 

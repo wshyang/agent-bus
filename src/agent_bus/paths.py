@@ -93,6 +93,10 @@ def waiter_lock_path(session_id: str, root: Path | None = None) -> Path:
     return waiters_dir(root) / f"{cleaned}.lock"
 
 
+def daemon_lock_path(root: Path | None = None) -> Path:
+    return ensure_root(root) / "daemon.lock"
+
+
 def normalize_project(project: str) -> str:
     cleaned = project.strip()
     if not cleaned or not _PROJECT_RE.match(cleaned):

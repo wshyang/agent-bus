@@ -92,6 +92,10 @@ agent-bus block list
 agent-bus allowlist set @orchestrator --mode reject   # or --mode mute (stored low, no wake)
 agent-bus trust deny --from <sender> --block          # deny + block in one step
 
+# Optional sidecar daemon (schema v9): periodic reaping, stall nudges, worker-health probes
+agent-bus daemon start   # human terminal only; bus stays fully serverless when off
+agent-bus daemon status  # lockfile + DAEMON_VERSION_DRIFT; no socket involved
+
 # Stream live cross-harness audit events or snapshot DB
 agent-bus watch
 agent-bus archive
@@ -101,6 +105,12 @@ agent-bus leader transfer --project <repo> --to <harness>:<native_session_id>
 ## Sender Filters
 
 Each session can block senders (`agent-bus block add|remove|list`) or switch to an allow-list (`agent-bus allowlist set|add|remove|off|list`, `--mode reject|mute`). Patterns are `<harness>:<sid>`, `@alias`, or `role:<role>`. A blocked direct send fails immediately with `RECIPIENT_BLOCKED` (exit 2 — stop retrying); attempts are audited, a 3rd within 5 minutes escalates (`REPEATED_BLOCKED_SEND`) and shows as `BLOCKED_SENDER` in `agent-bus status`. Allow-list patterns only match PID-attested senders; `human:*` senders are never filtered, a block beats an allow (even urgent), and broadcasts/board mentions/queue wakes silently skip filtered recipients. A human terminal may edit another session's filters with `--for <session>`.
+
+## Optional Sidecar Daemon
+
+`agent-bus daemon start|stop|status|launchd-plist` runs an optional host-side companion guarded by an `flock` on `<bus_root>/daemon.lock` (JSON with pid, start time, version, and a SHA-256 `runtime_hash` over `src/agent_bus/*.py` + `bin/agent-bus`). There is no socket transport: sandboxed callers enqueue bounded requests in the `daemon_requests` table (schema v9) and the daemon drains them atomically, replying with a `notice` from `system:daemon`. Sweeps run stale-session reaping, tombstone retirement, stall nudges, and 7-day completed-request pruning. `daemon start`/`stop` are human-terminal only (`HUMAN_ONLY`, exit 2 from agents); `launchd-plist` prints to stdout only and never installs. When the daemon is off or unreachable, every other command behaves identically via direct SQLite + spool access. `agent-bus status` surfaces `DAEMON_VERSION_DRIFT` when the running daemon's runtime hash differs from the installed sources.
+
+Worker health is flag-and-notify only: sessions bind a worktree at `register`/`heartbeat --worktree <path>` (or via linked-worktree `cwd` auto-detection), and probes combine a bounded worktree mtime scan with a read-only 64 KB tail of pi/claude JSONL transcripts (offset cursor; shrink resets to EOF; partial lines held). Only structured error records are classified (`quota_429`, `out_of_credits`, `network_timeout`, `api_5xx`, `harness_error`) — raw transcript text is never stored. Edge-triggered `WORKER_STALLED` / `WORKER_LOG_ERROR` alerts go once to the live project leader; nothing is killed automatically. Disable log tailing with `agent-bus daemon start --no-probe-logs`.
 
 ## Verification & Audit
 
