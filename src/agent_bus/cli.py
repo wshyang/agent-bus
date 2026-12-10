@@ -31,6 +31,7 @@ from . import (
 from .context_packs import create_context_pack, get_context_pack, list_context_packs
 from . import filters, trust
 from . import daemon as _daemon
+from . import housekeeping as _housekeeping
 from .db import immediate_tx, open_db
 from .firewall import (
     FirewallError,
@@ -266,9 +267,27 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--worktree-idle-ttl", type=int, default=1800, help="Worktree inactivity seconds before WORKER_STALLED (default 1800)")
     sp.add_argument("--transcript-idle-ttl", type=int, default=600, help="Transcript inactivity seconds before WORKER_STALLED (default 600)")
     sp.add_argument("--no-probe-logs", action="store_true", help="Disable pi/claude JSONL error tailing")
+    sp.add_argument("--allow-leader-reap", action="store_true", help="Opt in: daemon may SIGTERM/SIGKILL a leader-requested peer (3-lock gated)")
+    sp.add_argument("--allow-leader-cleanup", action="store_true", help="Opt in: daemon may prune clean/merged worktrees and stale target/ dirs on leader request")
+    sp.add_argument("--reap-grace-seconds", type=int, default=10, help="Seconds between reap SIGTERM and SIGKILL decision tick (default 10)")
+    sp.add_argument("--stale-target-hours", type=int, default=24, help="Age threshold in hours for prune-targets (default 24)")
     dsub.add_parser("stop", help="Stop daemon recorded in daemon.lock (human terminal only)")
     dsub.add_parser("status", help="Show daemon lockfile status + version drift")
     dsub.add_parser("launchd-plist", help="Print macOS launchd plist to stdout only (never installs)")
+    sp = dsub.add_parser("reap-peer", help="Enqueue a 3-lock-gated reap of a peer session (daemon must run with --allow-leader-reap)")
+    sp.add_argument("session_id", help="Target session_id to reap")
+    sp.add_argument("--epoch", type=int, required=True, help="Your live leader epoch for the project")
+    sp.add_argument("--project", help="Project slug (default: detected from cwd)")
+    sp.add_argument("--reason", help="Optional reason recorded in the request payload")
+    sp = dsub.add_parser("prune-worktree", help="Enqueue removal of a clean, merged linked worktree (daemon must run with --allow-leader-cleanup)")
+    sp.add_argument("name", help="Worktree name")
+    sp.add_argument("--merged-into", required=True, help="Ref the worktree branch must already be merged into")
+    sp.add_argument("--epoch", type=int, required=True, help="Your live leader epoch for the project")
+    sp.add_argument("--project", help="Project slug (default: detected from cwd)")
+    sp = dsub.add_parser("prune-targets", help="Enqueue pruning of stale target/ dirs in linked worktrees (daemon must run with --allow-leader-cleanup)")
+    sp.add_argument("--project", required=True, help="Project slug")
+    sp.add_argument("--epoch", type=int, required=True, help="Your live leader epoch for the project")
+    sp.add_argument("--dry-run", action="store_true", help="Report stale target/ dirs without deleting")
 
     # whoami
     sub.add_parser("whoami", help="Show resolved <harness>:<session_id> and registration state")
@@ -637,7 +656,12 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--poll-ms", type=int, default=500)
     sp.add_argument("--since", type=int, default=0)
 
-    sub.add_parser("gc", help="Reap dead PIDs, expired leases, and stale queue claims")
+    gcp = sub.add_parser("gc", help="Reap dead PIDs, expired leases, and stale queue claims")
+    gcp.add_argument("--reap-hung", action="store_true", help="Human-only: SIGTERM peers flagged WORKER_STALLED (probe runs inline)")
+    gcp.add_argument("--prune-targets", action="store_true", help="Human-only: delete stale target/ dirs in linked worktrees of --project")
+    gcp.add_argument("--project", help="Project slug (required for --prune-targets)")
+    gcp.add_argument("--older-than-hours", type=int, default=24, help="Age threshold in hours for --prune-targets (default 24)")
+    gcp.add_argument("--dry-run", action="store_true", help="Report only; send no signal and delete nothing")
 
     pcp = sub.add_parser("passcode", help=f"Manage this session's per-recipient passcodes (secret via ${trust.PASSCODE_ENV})")
     pcsub = pcp.add_subparsers(dest="passcode_cmd", required=True)
@@ -900,9 +924,37 @@ def main(argv: list[str] | None = None) -> int:
                         worktree_idle_ttl=args.worktree_idle_ttl,
                         transcript_idle_ttl=args.transcript_idle_ttl,
                         probe_logs=not args.no_probe_logs,
+                        allow_leader_reap=args.allow_leader_reap,
+                        allow_leader_cleanup=args.allow_leader_cleanup,
+                        reap_grace_seconds=args.reap_grace_seconds,
+                        stale_target_hours=args.stale_target_hours,
                         root=root,
                     )
                     _emit(res, args.as_json, f"daemon start started={res.get('started')} pid={res.get('pid')}")
+                    return 0
+                if args.daemon_cmd == "reap-peer":
+                    res = _daemon.enqueue_request(
+                        conn, project=args.project or detect_project(), requester_session=actor,
+                        action="reap_peer", leader_epoch=args.epoch,
+                        payload={"target_session": args.session_id, "reason": args.reason},
+                    )
+                    _emit(res, args.as_json, f"queued {res['request_id']}")
+                    return 0
+                if args.daemon_cmd == "prune-worktree":
+                    res = _daemon.enqueue_request(
+                        conn, project=args.project or detect_project(), requester_session=actor,
+                        action="prune_worktree", leader_epoch=args.epoch,
+                        payload={"name": args.name, "merged_into": args.merged_into},
+                    )
+                    _emit(res, args.as_json, f"queued {res['request_id']}")
+                    return 0
+                if args.daemon_cmd == "prune-targets":
+                    res = _daemon.enqueue_request(
+                        conn, project=args.project, requester_session=actor,
+                        action="prune_targets", leader_epoch=args.epoch,
+                        payload={"dry_run": bool(args.dry_run)},
+                    )
+                    _emit(res, args.as_json, f"queued {res['request_id']}")
                     return 0
                 res = _daemon.stop_daemon(actor_session=actor, root=root)
                 _emit(res, args.as_json, f"daemon stop stopped={res.get('stopped')} pid={res.get('pid')}")
@@ -1756,6 +1808,21 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.cmd == "gc":
+                if args.reap_hung or args.prune_targets:
+                    actor = _session_arg(args, allow_human_fallback=True)
+                    trust._require_human_only(actor)
+                    out: dict[str, Any] = {}
+                    if args.reap_hung:
+                        out["reap_hung"] = _housekeeping.reap_hung(conn, project=args.project, dry_run=args.dry_run, root=root)
+                    if args.prune_targets:
+                        if not args.project:
+                            print("agent-bus [USAGE]: gc --prune-targets requires --project <slug>", file=sys.stderr)
+                            return 2
+                        out["prune_targets"] = _housekeeping.prune_targets(
+                            conn, args.project, stale_hours=args.older_than_hours, dry_run=args.dry_run,
+                        )
+                    _emit(out, args.as_json, json.dumps(out))
+                    return 0
                 with immediate_tx(conn):
                     reaped = reap_stale(conn)
                 _emit(reaped, args.as_json, json.dumps(reaped))
