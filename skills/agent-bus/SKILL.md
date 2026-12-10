@@ -207,3 +207,19 @@ agent-bus --session agy:<conversationId> wait --once --heartbeat --coalesce-ms 1
 - `wait` holds a per-session `flock` lockfile (exposed as `waiter_active` in `agent-bus --json whoami`), wakes immediately on `urgent` mail and coalesces `normal` mail over `1.5s`, then exits with the digest to wake the idle `agy` session automatically.
 - After handling an incoming message batch, re-arm the exact same `agent-bus wait` command before ending your turn (the `Stop` hook also guards against accidental drop on clean `NO_TOOL_CALL` stops while `listen_mode != 'off'`). Subagent sessions (`role=subagent`, `listen=off`, or a subagent hook payload) are never trapped by `Stop` — it returns `{}` so they can terminate.
 - Running `agent-bus listen off` wakes and stops any active waiter cleanly; set `AGENT_BUS_AGY_AUTO_WAIT=0` to disable automatic `Stop` re-arm prompts.
+
+## 9. Optional Sidecar Daemon & Worker Health (flag-and-notify only)
+
+`agent-bus daemon` is an optional host-side companion. The bus is fully serverless (SQLite WAL + `/tmp` spools) with the daemon off, including inside sandboxed `agy` sessions; the daemon only adds periodic housekeeping and proactive worker-health probes. There is no socket: single-instance state is `<bus_root>/daemon.lock` (`flock`, JSON `{pid, pid_start, version, runtime_hash, started_at, flags}`) and sandboxed callers enqueue bounded work through the `daemon_requests` table (core action: `sweep`; completed rows are pruned after 7 days).
+
+```bash
+agent-bus daemon start   # human terminal only; background child unless --foreground
+agent-bus daemon status  # lockfile + pid liveness; DAEMON_VERSION_DRIFT if runtime changed
+agent-bus daemon stop    # human terminal only; SIGTERM to lockfile pid (pid+start verified)
+agent-bus daemon launchd-plist  # stdout only; never installs, never embeds leader flags
+```
+
+- `daemon start` tuning flags live on start only: `--sweep-interval 15`, `--worktree-idle-ttl 1800`, `--transcript-idle-ttl 600`, `--no-probe-logs` (disable JSONL tailing).
+- Each sweep runs `reap_stale`, tombstone retirement, `monitor --notify` stall nudges, worker-health probes, and drains `daemon_requests` (atomic claim; result `notice` from `system:daemon` back to the requester).
+- Worktree binding is resolved at `register`/`heartbeat` (`--worktree <path>`, or auto-detected linked-worktree `cwd`); probes use the bound worktree (active `worktrees` row wins, else `sessions.worktree_path`) with a bounded mtime scan (depth <= 3, <= 500 entries).
+- `WORKER_STALLED` fires edge-triggered only: busy/open work + no worktree changes for `--worktree-idle-ttl` + no transcript growth for `--transcript-idle-ttl`. `WORKER_LOG_ERROR` tails at most the last 64 KB of pi/claude JSONL transcripts (read-only, offset cursor, shrink resets to EOF) and classifies only structured error records (`quota_429`, `out_of_credits`, `network_timeout`, `api_5xx`, `harness_error`); raw transcript text is never stored or alerted. Both send one `urgent` alert from `system:daemon` to the live project leader (health-only in `session_health`/`status` when no leader is live) and never kill a worker.

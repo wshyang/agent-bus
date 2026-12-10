@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterator
 from .firewall import FirewallError
 from .paths import db_path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     auto_compact         INTEGER NOT NULL DEFAULT 0,
     filter_mode          TEXT NOT NULL DEFAULT 'open'
                          CHECK (filter_mode IN ('open','allowlist','allowlist-mute')),
+    worktree_path        TEXT,
     last_seen            INTEGER NOT NULL,
     registered_at        INTEGER NOT NULL,
     meta_json            TEXT NOT NULL DEFAULT '{}',
@@ -308,6 +309,38 @@ CREATE TABLE IF NOT EXISTS session_filters (
 
 CREATE INDEX IF NOT EXISTS idx_session_filters_recipient
     ON session_filters(recipient_session, rule_type);
+
+CREATE TABLE IF NOT EXISTS daemon_requests (
+    id                TEXT PRIMARY KEY,
+    project           TEXT NOT NULL,
+    requester_session TEXT NOT NULL,
+    leader_epoch      INTEGER,
+    action            TEXT NOT NULL,
+    payload_json      TEXT NOT NULL DEFAULT '{}',
+    status            TEXT NOT NULL DEFAULT 'queued'
+                      CHECK (status IN ('queued','running','done','rejected','failed')),
+    result_json       TEXT,
+    error_code        TEXT,
+    error_message     TEXT,
+    created_at        INTEGER NOT NULL,
+    completed_at      INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_daemon_requests_status ON daemon_requests(status, created_at);
+
+CREATE TABLE IF NOT EXISTS session_health (
+    session_id          TEXT PRIMARY KEY,
+    project             TEXT NOT NULL,
+    transcript_path     TEXT,
+    transcript_offset   INTEGER NOT NULL DEFAULT 0,
+    transcript_last_chg INTEGER,
+    stalled_since       INTEGER,
+    stall_alerted       INTEGER NOT NULL DEFAULT 0,
+    error_category      TEXT,
+    error_count         INTEGER NOT NULL DEFAULT 0,
+    consecutive_retries INTEGER NOT NULL DEFAULT 0,
+    error_alerted       INTEGER NOT NULL DEFAULT 0,
+    updated_at          INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS swarm_waves (
     id                   TEXT PRIMARY KEY,
@@ -604,6 +637,34 @@ def _migrate_v7_to_v8(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
+    # Guarded: earlier migrations replay SCHEMA_SQL, which already carries these.
+    if "worktree_path" not in _table_columns(conn, "sessions"):
+        conn.execute("ALTER TABLE sessions ADD COLUMN worktree_path TEXT")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS daemon_requests ("
+        "id TEXT PRIMARY KEY, project TEXT NOT NULL, requester_session TEXT NOT NULL, "
+        "leader_epoch INTEGER, action TEXT NOT NULL, payload_json TEXT NOT NULL DEFAULT '{}', "
+        "status TEXT NOT NULL DEFAULT 'queued' "
+        "CHECK (status IN ('queued','running','done','rejected','failed')), "
+        "result_json TEXT, error_code TEXT, error_message TEXT, "
+        "created_at INTEGER NOT NULL, completed_at INTEGER)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_daemon_requests_status "
+        "ON daemon_requests(status, created_at)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS session_health ("
+        "session_id TEXT PRIMARY KEY, project TEXT NOT NULL, transcript_path TEXT, "
+        "transcript_offset INTEGER NOT NULL DEFAULT 0, transcript_last_chg INTEGER, "
+        "stalled_since INTEGER, stall_alerted INTEGER NOT NULL DEFAULT 0, "
+        "error_category TEXT, error_count INTEGER NOT NULL DEFAULT 0, "
+        "consecutive_retries INTEGER NOT NULL DEFAULT 0, "
+        "error_alerted INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)"
+    )
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (2, _migrate_v1_to_v2),
     (3, _migrate_v2_to_v3),
@@ -612,6 +673,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (6, _migrate_v5_to_v6),
     (7, _migrate_v6_to_v7),
     (8, _migrate_v7_to_v8),
+    (9, _migrate_v8_to_v9),
 )
 
 

@@ -99,6 +99,14 @@ _Avoid_: password, token, key
 A per-Session rule deciding whether a sender may reach that Session at all: a **Blocklist** pattern (`<harness>:<sid>`, `@alias`, or `role:<role>`) rejects direct sends synchronously with `RECIPIENT_BLOCKED`, and an **Allow-list** in reject or mute mode admits only PID-attested senders (mute stores the message at low priority without waking). `human:*` senders bypass filters, a block beats an allow, and multi-recipient wakes skip filtered recipients silently. Repeated blocked attempts are audited and surface as a `BLOCKED_SENDER` status warning.
 _Avoid_: firewall rule, blacklist, whitelist, mute list
 
+**Sidecar Daemon**:
+An optional, single-instance host companion started explicitly from a human terminal (`agent-bus daemon start`), guarded by `flock` on `<bus_root>/daemon.lock` and coordinating through the `daemon_requests` table — never a socket. It periodically reaps stale sessions, retires tombstones, emits stall nudges, drains bounded requests, and probes worker health. The bus remains fully serverless with the daemon off; `DAEMON_VERSION_DRIFT` warns when its recorded runtime hash no longer matches the installed sources.
+_Avoid_: server, background service, supervisor
+
+**Worker Health**:
+Flag-and-notify probe results recorded per session in `session_health` and surfaced by `agent-bus status`: `WORKER_STALLED` (busy/open work with no worktree changes and no transcript growth past their idle TTLs) and `WORKER_LOG_ERROR` (structured harness error records tailed read-only from the last 64 KB of a pi/claude JSONL transcript). Alerts are edge-triggered `urgent` notices to the live project leader; workers are never killed automatically and raw transcript text is never stored.
+_Avoid_: watchdog, health check kill, supervisor
+
 **Wave**:
 A recorded round of work in a project's swarm run: slices fanned out into one worktree each, merged `--no-ff` into an integration branch, optionally reviewed through the Verifier Gate (implementer vendor set = every slice's vendor), then fast-forwarded into the base branch. The bus does git plumbing only and never runs build or test commands.
 _Avoid_: pipeline, playbook, release train

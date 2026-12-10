@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -44,7 +45,7 @@ from .identity import (
 )
 from .leader import get_leader_status, renew_leader_if_held, verify_leader_epoch
 from .liveness import is_pid_alive, reap_stale
-from .paths import detect_project, normalize_project, spool_path
+from .paths import _git_stdout, detect_project, normalize_project, spool_path
 from .spool import (
     SpoolWatcher,
     acquire_waiter_lock,
@@ -216,12 +217,46 @@ def _save_idempotency_tx(
     )
 
 
+def _linked_worktree_path(cwd: str) -> str | None:
+    """Return cwd when it is inside a linked Git worktree (once-only check at register)."""
+    # Fast path: no .git marker at or above cwd means not a (linked) worktree;
+    # avoids two git subprocess spawns for the common non-repo register case.
+    probe = Path(cwd)
+    has_marker = any((parent / ".git").exists() for parent in (probe, *probe.parents))
+    if not has_marker:
+        return None
+    git_dir = _git_stdout(cwd, "rev-parse", "--git-dir")
+    if not git_dir:
+        return None
+    common = _git_stdout(cwd, "rev-parse", "--git-common-dir")
+    if not common:
+        return None
+    gd = Path(git_dir)
+    if not gd.is_absolute():
+        gd = Path(cwd) / gd
+    cd = Path(common)
+    if not cd.is_absolute():
+        cd = Path(cwd) / cd
+    return cwd if gd.resolve() != cd.resolve() else None
+
+
+def _resolve_worktree_binding(explicit: str | None, cwd: str) -> str | None:
+    if explicit is not None:
+        p = Path(explicit).expanduser()
+        if p.exists():
+            return str(p.resolve())
+        print(f"agent-bus: --worktree {explicit!r} does not exist; storing as given", file=sys.stderr)
+        return explicit
+    return _linked_worktree_path(cwd)
+
+
 def register_session(
     conn: sqlite3.Connection,
     *,
     session_id: str,
     project: str | None = None,
     cwd: str | None = None,
+    worktree_path: str | None = None,
     alias: str | None = None,
     role: str = "peer",
     mode: str = "peer",
@@ -253,6 +288,7 @@ def register_session(
         )
 
     eff_cwd = str(Path(cwd).expanduser().resolve()) if cwd else str(Path.cwd().resolve())
+    eff_worktree_path = _resolve_worktree_binding(worktree_path, eff_cwd)
     eff_project = normalize_project(project) if project else detect_project(eff_cwd)
     owner_pid, owner_start = resolve_owner_pid(pid, harness=harness)
     ts = int(time.time()) if now is None else now
@@ -305,13 +341,14 @@ def register_session(
         )
         conn.execute(
             "INSERT INTO sessions(session_id, harness, native_session_id, alias, role, mode, "
-            "project, cwd, pid, pid_start, listen_mode, status, model, stopped_at, resume_ttl, "
+            "project, cwd, worktree_path, pid, pid_start, listen_mode, status, model, stopped_at, resume_ttl, "
             "last_context_pack_id, auto_compact, last_seen, registered_at, meta_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, NULL, ?, ?, ?, ?, ?, ?) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, NULL, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(session_id) DO UPDATE SET "
             "alias = COALESCE(excluded.alias, sessions.alias), "
             "role = excluded.role, mode = excluded.mode, project = excluded.project, "
-            "cwd = excluded.cwd, pid = excluded.pid, pid_start = excluded.pid_start, "
+            "cwd = excluded.cwd, worktree_path = COALESCE(excluded.worktree_path, sessions.worktree_path), "
+            "pid = excluded.pid, pid_start = excluded.pid_start, "
             "listen_mode = excluded.listen_mode, status = 'online', auto_compact = excluded.auto_compact, "
             "model = COALESCE(excluded.model, sessions.model), "
             "quota_reason = NULL, paused_at = NULL, resume_after = NULL, "
@@ -327,6 +364,7 @@ def register_session(
                 mode,
                 eff_project,
                 eff_cwd,
+                eff_worktree_path,
                 owner_pid,
                 owner_start,
                 listen_mode,
@@ -529,6 +567,7 @@ def heartbeat_session(
     *,
     session_id: str,
     status: str | None = None,
+    worktree_path: str | None = None,
     leader_ttl: int = DEFAULT_LEADER_TTL,
     now: int | None = None,
 ) -> dict[str, Any]:
@@ -574,9 +613,14 @@ def heartbeat_session(
         else:
             new_status = cur_status
 
+        eff_wt: str | None = None
+        if worktree_path is not None:
+            p = Path(worktree_path).expanduser()
+            eff_wt = str(p.resolve()) if p.exists() else worktree_path
         conn.execute(
-            "UPDATE sessions SET last_seen = ?, status = ?, stopped_at = NULL WHERE session_id = ?",
-            (ts, new_status, session_id),
+            "UPDATE sessions SET last_seen = ?, status = ?, stopped_at = NULL, "
+            "worktree_path = COALESCE(?, worktree_path) WHERE session_id = ?",
+            (ts, new_status, eff_wt, session_id),
         )
         leaders_renewed = renew_leader_if_held(
             conn, session_id=session_id, ttl=leader_ttl, now=ts

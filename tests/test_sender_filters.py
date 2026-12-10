@@ -386,7 +386,7 @@ class CliTests(_FilterCase):
 
 
 class SchemaMigrationTests(unittest.TestCase):
-    def test_fresh_db_is_v8_with_filter_schema(self) -> None:
+    def test_fresh_db_is_v9_with_filter_schema(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             conn = open_db(Path(tmp) / "bus")
             ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -395,8 +395,8 @@ class SchemaMigrationTests(unittest.TestCase):
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_filters'"
             ).fetchone() is not None
             conn.close()
-        self.assertEqual(SCHEMA_VERSION, 8)
-        self.assertEqual(ver, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(ver, 9)
         self.assertIn("filter_mode", cols)
         self.assertTrue(has_table)
 
