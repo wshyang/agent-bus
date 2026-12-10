@@ -35,10 +35,11 @@ from . import housekeeping as _housekeeping
 from .db import immediate_tx, open_db
 from .firewall import (
     FirewallError,
+    check_artifact_discipline,
     format_coalesced_digest,
     format_untrusted_message,
     stage_artifact,
-    stage_handoff,
+    staged_filename,
 )
 from .identity import detect_identity, resolve_owner_pid
 from .leader import (
@@ -97,7 +98,7 @@ from .messaging import (
     wait_for_messages,
 )
 from .monitor import analyze_stalls, emit_stall_nudges
-from .paths import detect_project, detect_toplevel, detect_work_root, ensure_agent_bus_gitignored
+from .paths import detect_project, ensure_handoff_dir
 from .spool import is_waiter_active
 from .tui import ALLOWED_TUI_VIEWS, dump_board_frame, run_board_tui
 from .watch import (
@@ -319,10 +320,20 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     # stage-artifact
-    sp = sub.add_parser("stage-artifact", help="Write stdin or file into /tmp/agent-bus-$UID/artifacts/")
+    sp = sub.add_parser("stage-artifact", help="Write stdin or file into <repo-root>/.agent-bus/handoff/ (or /tmp/agent-bus-$UID/artifacts/ with --tmp)")
     sp.add_argument("--name", default=None, help="Short artifact filename/slug (e.g. test-log.txt); defaults to --from-file basename")
     sp.add_argument("--from-file", help="Copy from file path instead of stdin")
-    sp.add_argument("--handoff", action="store_true", help="Stage into <git-toplevel>/.agent-bus/handoff/ instead of the bus artifacts dir")
+    sp.add_argument("--dir", help="Override handoff base dir (default: main git repo root, else cwd)")
+    sp.add_argument("--tmp", action="store_true", help="Stage into the legacy bus artifacts dir (/tmp fallback, e.g. sandboxed harnesses)")
+    sp.add_argument("--local-exclude", action="store_true", help="Gitignore via <git-common-dir>/info/exclude instead of tracked .gitignore")
+    sp.add_argument("--no-gitignore", action="store_true", help="Skip .gitignore ensure for .agent-bus/")
+
+    # handoff-path
+    sp = sub.add_parser("handoff-path", help="Print a reserved <repo-root>/.agent-bus/handoff/ path for direct file writes")
+    sp.add_argument("name", help="Artifact filename/slug to reserve")
+    sp.add_argument("--dir", help="Override handoff base dir (default: main git repo root, else cwd)")
+    sp.add_argument("--local-exclude", action="store_true", help="Gitignore via <git-common-dir>/info/exclude instead of tracked .gitignore")
+    sp.add_argument("--no-gitignore", action="store_true", help="Skip .gitignore ensure for .agent-bus/")
 
     # send
     sp = sub.add_parser("send", help="Send a strict typed message envelope")
@@ -793,17 +804,53 @@ def main(argv: list[str] | None = None) -> int:
                 if args.from_file
                 else sys.stdin.buffer.read()
             )
-            if args.handoff:
-                work_root = detect_work_root()
-                if detect_toplevel() is not None:
-                    try:
-                        ensure_agent_bus_gitignored(work_root)
-                    except OSError:
-                        pass
-                dest = stage_handoff(name, data, work_root)
-            else:
-                dest = stage_artifact(name, data, root)
-            _emit({"artifact": str(dest), "bytes": len(data)}, args.as_json, str(dest))
+            gitignore_updated = False
+            try:
+                if args.tmp:
+                    dest = stage_artifact(name, data, root)
+                else:
+                    dest_dir, gitignore_updated = ensure_handoff_dir(
+                        override_dir=args.dir,
+                        update_gitignore=not args.no_gitignore,
+                        local_exclude=args.local_exclude,
+                    )
+                    dest = stage_artifact(name, data, dest_dir=dest_dir)
+            except PermissionError:
+                print(
+                    "agent-bus [HANDOFF_PERM]: cannot write .agent-bus/handoff/ "
+                    "(sandboxed harness?); retry with --tmp or from an unsandboxed shell",
+                    file=sys.stderr,
+                )
+                return 2
+            except OSError as exc:
+                print(f"agent-bus [HANDOFF]: {exc}", file=sys.stderr)
+                return 2
+            if gitignore_updated:
+                print("note: added .agent-bus/ to .gitignore (gitignore_updated)", file=sys.stderr)
+            _emit({"artifact": str(dest), "path": str(dest), "bytes": len(data), "gitignore_updated": gitignore_updated}, args.as_json, str(dest))
+            return 0
+
+        if args.cmd == "handoff-path":
+            try:
+                dest_dir, gitignore_updated = ensure_handoff_dir(
+                    override_dir=args.dir,
+                    update_gitignore=not args.no_gitignore,
+                    local_exclude=args.local_exclude,
+                )
+            except PermissionError:
+                print(
+                    "agent-bus [HANDOFF_PERM]: cannot write .agent-bus/handoff/ "
+                    "(sandboxed harness?); retry with stage-artifact --tmp or from an unsandboxed shell",
+                    file=sys.stderr,
+                )
+                return 2
+            except OSError as exc:
+                print(f"agent-bus [HANDOFF]: {exc}", file=sys.stderr)
+                return 2
+            if gitignore_updated:
+                print("note: added .agent-bus/ to .gitignore (gitignore_updated)", file=sys.stderr)
+            dest = dest_dir / staged_filename(args.name)
+            _emit({"path": str(dest), "gitignore_updated": gitignore_updated}, args.as_json, str(dest))
             return 0
 
         if args.cmd == "watch":
@@ -904,12 +951,6 @@ def main(argv: list[str] | None = None) -> int:
                     auto_compact=args.auto_compact,
                     root=root,
                 )
-                top = detect_toplevel(args.cwd)
-                if top is not None:
-                    try:
-                        ensure_agent_bus_gitignored(top)
-                    except OSError:
-                        pass
                 extra = f" reclaimed_slot={rec['resume_brief']['reclaimed_from']}" if rec.get("resume_brief") else ""
                 _emit(
                     rec,
@@ -1088,6 +1129,8 @@ def main(argv: list[str] | None = None) -> int:
                 if getattr(args, "attest_stdin", False) and args.body is None and not args.body_file:
                     raise ValueError("--attest-stdin needs --body or --body-file (stdin carries the token)")
                 body = _read_body(args.body, args.body_file)
+                for _w in check_artifact_discipline(args.artifacts):
+                    print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
                 res = send_message(
                     conn,
                     from_session=sid,
@@ -1129,6 +1172,8 @@ def main(argv: list[str] | None = None) -> int:
                 if getattr(args, "attest_stdin", False) and args.body is None and not args.body_file:
                     raise ValueError("--attest-stdin needs --body or --body-file (stdin carries the token)")
                 body = _read_body(args.body, args.body_file)
+                for _w in check_artifact_discipline(args.artifacts):
+                    print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
                 res = post_board_message(
                     conn,
                     from_session=sid,
@@ -1186,6 +1231,8 @@ def main(argv: list[str] | None = None) -> int:
                 if getattr(args, "attest_stdin", False) and args.body is None and not args.body_file:
                     raise ValueError("--attest-stdin needs --body or --body-file (stdin carries the token)")
                 body = _read_body(args.body, args.body_file)
+                for _w in check_artifact_discipline(args.artifacts):
+                    print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
                 res = reply_message(
                     conn,
                     from_session=sid,

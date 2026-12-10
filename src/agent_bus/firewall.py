@@ -27,7 +27,7 @@ from .identity import (
     validate_model,
     validate_role,
 )
-from .paths import artifacts_dir, handoff_dir, normalize_project
+from .paths import artifacts_dir, normalize_project
 
 _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _FENCED_CODE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
@@ -323,10 +323,20 @@ def validate_envelope(
     }
 
 
-def stage_artifact(name: str, data: bytes, root: Path | None = None) -> Path:
+def staged_filename(name: str) -> str:
     slug = _SAFE_SLUG_RE.sub("_", name.strip()).strip("_") or "artifact"
-    ts = int(time.time() * 1000)
-    dest = artifacts_dir(root) / f"{ts}_{slug}"
+    return f"{int(time.time() * 1000)}_{slug}"
+
+
+def stage_artifact(name: str, data: bytes, root: Path | None = None, *, dest_dir: Path | None = None) -> Path:
+    if dest_dir is not None:
+        dest_dir = Path(dest_dir)
+        if dest_dir.is_symlink():
+            raise OSError(f"refusing symlinked handoff dir: {dest_dir}")
+        dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dest = dest_dir / staged_filename(name)
+    else:
+        dest = artifacts_dir(root) / staged_filename(name)
     fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.write(fd, data)
@@ -335,18 +345,30 @@ def stage_artifact(name: str, data: bytes, root: Path | None = None) -> Path:
     return dest.resolve()
 
 
-def stage_handoff(name: str, data: bytes, work_root: Path) -> Path:
-    """Write data to <work_root>/.agent-bus/handoff/<slug> (exact name, overwrite)."""
-    slug = _SAFE_SLUG_RE.sub("_", name.strip()).strip("_.") or "handoff"
-    dest_dir = handoff_dir(work_root)
-    dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    dest = dest_dir / slug
-    fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
-    return dest.resolve()
+def check_artifact_discipline(artifacts: list[str], *, strict: bool = False) -> list[str]:
+    """Warn on /tmp artifacts outside `.agent-bus/handoff/`.
+
+    Returns warning strings; with strict=True (or env
+    AGENT_BUS_STRICT_HANDOFF=1) raises FirewallError instead.
+    """
+    if os.environ.get("AGENT_BUS_STRICT_HANDOFF") == "1":
+        strict = True
+    warnings: list[str] = []
+    for a in artifacts or []:
+        try:
+            parts = Path(a).expanduser().resolve().parts
+        except (OSError, RuntimeError):
+            continue
+        in_tmp = parts[1:2] == ("tmp",) or parts[1:3] == ("private", "tmp")
+        in_handoff = any(parts[i:i + 2] == (".agent-bus", "handoff") for i in range(len(parts) - 1))
+        if in_tmp and not in_handoff:
+            warnings.append(
+                f"artifact {a} is under /tmp outside .agent-bus/handoff/; "
+                "prefer `agent-bus stage-artifact` (repo-rooted .agent-bus/handoff/)"
+            )
+    if strict and warnings:
+        raise FirewallError("ARTIFACT_OUTSIDE_HANDOFF", warnings[0])
+    return warnings
 
 
 def quote_body(body: str) -> str:
