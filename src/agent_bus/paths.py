@@ -145,6 +145,39 @@ def detect_repo_root(cwd: str | Path | None = None) -> Path | None:
     return None
 
 
+def detect_toplevel(cwd: str | Path | None = None) -> Path | None:
+    """Git toplevel of cwd (a linked worktree's own root); None outside a repo."""
+    target = str(Path(cwd).expanduser().resolve()) if cwd else os.getcwd()
+    top = _git_stdout(target, "rev-parse", "--show-toplevel")
+    return Path(top).resolve() if top else None
+
+
+def detect_work_root(cwd: str | Path | None = None) -> Path:
+    """Where agent-local `.agent-bus/` files live: git toplevel, else cwd itself."""
+    return detect_toplevel(cwd) or (Path(cwd).expanduser().resolve() if cwd else Path(os.getcwd()).resolve())
+
+
+def handoff_dir(work_root: str | Path) -> Path:
+    return Path(work_root) / ".agent-bus" / "handoff"
+
+
+def ensure_agent_bus_gitignored(work_root: str | Path) -> bool:
+    """Append `.agent-bus/` to <work_root>/.gitignore if no entry covers it.
+
+    In a linked worktree the toplevel .gitignore is the same tracked file as
+    the main repo root .gitignore. Returns True when the file was changed.
+    """
+    gi = Path(work_root) / ".gitignore"
+    existing = gi.read_text(encoding="utf-8") if gi.exists() else ""
+    for line in existing.splitlines():
+        if line.strip() in (".agent-bus", ".agent-bus/"):
+            return False
+    prefix = "" if not existing or existing.endswith("\n") else "\n"
+    with gi.open("a", encoding="utf-8") as fh:
+        fh.write(f"{prefix}.agent-bus/\n")
+    return True
+
+
 def detect_project(cwd: str | Path | None = None) -> str:
     target = str(Path(cwd).expanduser().resolve()) if cwd else os.getcwd()
     common = _resolve_git_common_dir(target)
