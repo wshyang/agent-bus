@@ -251,6 +251,37 @@ class MultiRecipientTests(_FilterCase):
         rows = self.conn.execute("SELECT session_id FROM board_mentions").fetchall()
         self.assertNotIn(X, {r[0] for r in rows})
 
+    def test_board_mention_attested_allowlisted_sender_wakes_recipient(self) -> None:
+        # Regression: board INSERT must persist sender_verified, else the spool
+        # re-check silently drops wakes for attested allowlisted senders.
+        filters.allowlist_set(
+            self.conn, actor_session=X, recipient_session=X, patterns=["@sender-a"], mode="reject",
+        )
+        res = send_message(
+            self.conn, from_session=A, to_target=f"board:{PROJ}", kind="query",
+            subject="ALLOW-WAKE-1", body="hi @recipient-x", project=PROJ,
+            caller_verified=True, root=self.root,
+        )
+        self.assertIn(X, res["mentioned_sessions"])
+        row = dict(self.conn.execute(
+            "SELECT sender_verified FROM messages WHERE id = ?", (res["id"],)
+        ).fetchone())
+        self.assertEqual(row["sender_verified"], 1)
+        bm = self.conn.execute(
+            "SELECT COUNT(*) FROM board_mentions WHERE message_id = ? AND session_id = ?",
+            (res["id"], X),
+        ).fetchone()[0]
+        self.assertEqual(bm, 1)
+        self.assertIn(X, res["notified"])
+        self.assertIn("ALLOW-WAKE-1", self._spool(X))
+
+    def test_project_broadcast_stores_sender_verified(self) -> None:
+        res = self._send(to=f"project:{PROJ}", kind="notice", subject="BCAST-SV-1")
+        self.assertTrue(res["broadcast"])
+        rows = self.conn.execute("SELECT sender_verified FROM messages").fetchall()
+        self.assertTrue(rows)
+        self.assertTrue(all(r[0] == 1 for r in rows))
+
     def test_queue_wake_skips_blocked_worker(self) -> None:
         self._block(A, recipient=W)
         res = self._send(to="queue:any/worker", kind="task.assign", subject="Q-1")
@@ -332,6 +363,17 @@ class CliTests(_FilterCase):
         with self.assertRaises(FirewallError) as ctx:
             self._send(frm=A)
         self.assertEqual(ctx.exception.code, "RECIPIENT_BLOCKED")
+
+    def test_cli_post_attested_allowlisted_wakes_recipient(self) -> None:
+        filters.allowlist_set(
+            self.conn, actor_session=X, recipient_session=X, patterns=["@sender-a"], mode="reject",
+        )
+        code, _, err = self._cli(
+            "--session", A, "post", "--subject", "CLI-WAKE-1",
+            "--body", "hi @recipient-x", "--project", PROJ,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("CLI-WAKE-1", self._spool(X))
 
     def test_cli_human_for_override(self) -> None:
         with mock.patch.dict(os.environ):

@@ -912,8 +912,8 @@ def post_board_message(
         conn.execute(
             "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
             "from_session, to_target, resolved_to, mentions_json, leader_epoch, context_pack_id, "
-            "subject, body, body_bytes, artifacts_json, state, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'board', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+            "subject, body, body_bytes, artifacts_json, state, created_at, sender_verified) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'board', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
             (
                 msg_id,
                 eff_thread,
@@ -931,6 +931,7 @@ def post_board_message(
                 env["body_bytes"],
                 artifacts_json,
                 ts,
+                None if caller_verified is None else int(bool(caller_verified)),
             ),
         )
 
@@ -1192,8 +1193,8 @@ def send_message(
                 conn.execute(
                     "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
                     "from_session, to_target, resolved_to, leader_epoch, required_model, "
-                    "context_pack_id, verifier_target, subject, body, body_bytes, artifacts_json, state, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'direct', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+                    "context_pack_id, verifier_target, subject, body, body_bytes, artifacts_json, state, created_at, sender_verified) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'direct', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
                     (
                         mid,
                         eff_thread,
@@ -1213,6 +1214,7 @@ def send_message(
                         env["body_bytes"],
                         artifacts_json,
                         ts,
+                        None if caller_verified is None else int(bool(caller_verified)),
                     ),
                 )
                 created_ids.append(mid)
