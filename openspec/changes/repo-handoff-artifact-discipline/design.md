@@ -30,7 +30,7 @@
 | Alternative | Pros | Cons | Verdict |
 |---|---|---|---|
 | **Always write `.git/info/exclude` instead of `.gitignore`** | Never dirties `git status` or tracked `.gitignore`; applies to all worktrees | Invisible to teammates/CI; diverges from explicit owner requirement to maintain `.gitignore` | Offer as `--local-exclude` opt-in; default to main-repo `.gitignore` per owner requirement |
-| **Hard-reject all `--artifact` paths outside `.agent-bus/handoff/`** | Strongest enforcement | Breaks attaching real repo files (`docs/openapi.json`), existing tests, and sandboxed `--tmp` fallback | Soft warning on `/tmp` artifacts by default; opt-in `AGENT_BUS_STRICT_HANDOFF=1` for hard enforcement |
+| **Reject `--artifact` paths outside `.agent-bus/handoff/` by default** (owner amendment: enforcement default-on, `AGENT_BUS_STRICT_HANDOFF=0` opts out to warnings; bus `--tmp` artifacts exempt) | Strongest enforcement | Breaks attaching real repo files (`docs/openapi.json`) — no: only `/tmp` paths outside handoff/bus-artifacts are rejected; repo files unaffected | **Adopted by owner decision** (originally soft-warning proposal) |
 | **Keep `/tmp/agent-bus-$UID/artifacts/` and symlink `.agent-bus/handoff` to it** | Zero repo disk usage | Breaks symlink-refusal security invariant, fails across reboots, violates repo locality | Rejected |
 
 ---
@@ -59,9 +59,8 @@
 ### 2. Staging & Soft Warning in `src/agent_bus/firewall.py`
 - Extend `stage_artifact(name: str, data: bytes, root: Path | None = None, *, dest_dir: Path | None = None) -> Path`:
   - If `dest_dir is not None`, write into `dest_dir / f"{ts}_{slug}"` (`O_CREAT | O_EXCL`, `0o600`), keeping existing `root` / `artifacts_dir(root)` path 100% backwards-compatible for direct Python callers.
-- Add `check_artifact_discipline(artifacts: list[str], *, strict: bool = False) -> list[str]`:
-  - Returns warning strings for any resolved artifact path under `/tmp` or `/private/tmp` whose parts do not contain `(".agent-bus", "handoff")`.
-  - If `strict` (or `AGENT_BUS_STRICT_HANDOFF=1`) and warnings are non-empty, raise `FirewallError("ARTIFACT_OUTSIDE_HANDOFF", ...)`.
+- Add `check_artifact_discipline(artifacts: list[str], *, strict: bool | None = None) -> list[str]`:
+  - Returns warning strings for any resolved artifact path under `/tmp` or `/private/tmp` whose parts do not contain `(".agent-bus", "handoff")` (bus-staged `/tmp/agent-bus-$UID/artifacts/` files exempt). Enforcement is default-on: with `strict` resolved True (default, or `AGENT_BUS_STRICT_HANDOFF=1`) and warnings non-empty, raise `FirewallError("ARTIFACT_OUTSIDE_HANDOFF", ...)`; `AGENT_BUS_STRICT_HANDOFF=0` opts out to warnings.
 
 ### 3. CLI (`src/agent_bus/cli.py`)
 - `stage-artifact`:

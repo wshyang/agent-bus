@@ -2,7 +2,7 @@
 
 Covers: main-repo staging, linked-worktree -> main root, already-ignored no-op,
 --local-exclude, non-Git fallback, symlink refusal, handoff-path, --tmp fallback,
-/tmp artifact warning vs AGENT_BUS_STRICT_HANDOFF=1, Context Pack bundling.
+/tmp rejection by default vs AGENT_BUS_STRICT_HANDOFF=0 opt-out, Context Pack bundling.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from agent_bus.context_packs import create_context_pack  # noqa: E402
 from agent_bus.db import open_db  # noqa: E402
 from agent_bus.firewall import FirewallError, check_artifact_discipline  # noqa: E402
 from agent_bus.messaging import register_session  # noqa: E402
-from agent_bus.paths import artifacts_dir, context_packs_dir, ensure_gitignored  # noqa: E402
+from agent_bus.paths import artifacts_dir, bus_root, context_packs_dir, ensure_gitignored  # noqa: E402
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -184,15 +184,22 @@ class DisciplineTests(_Case):
     def test_check_artifact_discipline_unit(self) -> None:
         self.assertEqual(check_artifact_discipline(["/repo/.agent-bus/handoff/x.md"]), [])
         self.assertEqual(check_artifact_discipline(["/repo/docs/openapi.json"]), [])
-        warns = check_artifact_discipline(["/tmp/raw.log"])
+        # bus-staged --tmp fallback artifacts stay attachable
+        self.assertEqual(
+            check_artifact_discipline([str(bus_root() / "artifacts" / "1_a.log")]), [],
+        )
+        # enforcement is the DEFAULT: /tmp outside handoff raises without any env
+        with self.assertRaises(FirewallError) as cm:
+            check_artifact_discipline(["/tmp/raw.log"])
+        self.assertEqual(cm.exception.code, "ARTIFACT_OUTSIDE_HANDOFF")
+        with self.assertRaises(FirewallError):
+            check_artifact_discipline(["/private/tmp/raw.log"], strict=True)
+        # opt-out: AGENT_BUS_STRICT_HANDOFF=0 (or strict=False) warns instead
+        with mock.patch.dict(os.environ, {"AGENT_BUS_STRICT_HANDOFF": "0"}):
+            warns = check_artifact_discipline(["/tmp/raw.log"])
         self.assertEqual(len(warns), 1)
         self.assertIn(".agent-bus/handoff", warns[0])
-        with self.assertRaises(FirewallError) as cm:
-            check_artifact_discipline(["/tmp/raw.log"], strict=True)
-        self.assertEqual(cm.exception.code, "ARTIFACT_OUTSIDE_HANDOFF")
-        with mock.patch.dict(os.environ, {"AGENT_BUS_STRICT_HANDOFF": "1"}):
-            with self.assertRaises(FirewallError):
-                check_artifact_discipline(["/private/tmp/raw.log"])
+        self.assertEqual(len(check_artifact_discipline(["/tmp/raw.log"], strict=False)), 1)
 
     def _register_pair(self) -> None:
         conn = open_db(self.bus)
@@ -205,28 +212,27 @@ class DisciplineTests(_Case):
         finally:
             conn.close()
 
-    def test_cli_send_warns_default_and_rejects_strict(self) -> None:
+    def test_cli_send_rejects_tmp_by_default_and_warns_when_opted_out(self) -> None:
         self._register_pair()
         raw = Path("/tmp/agent-bus-hd-raw.log")
         raw.write_text("raw\n", encoding="utf-8")
         self.addCleanup(raw.unlink, missing_ok=True)
-        code, out, err = self._cli(
+        send_argv = (
             "--session", "pi:sender1", "send",
             "--to", "pi:dep1", "--kind", "query", "--subject", "Log", "--project", "hd",
             "--body", "see log", "--artifact", str(raw),
         )
-        self.assertEqual(code, 0, err)
-        self.assertIn("ARTIFACT_OUTSIDE_HANDOFF".replace("ARTIFACT_OUTSIDE_HANDOFF", "HANDOFF"), err)
-        self.assertIn(".agent-bus/handoff", err)
-
-        with mock.patch.dict(os.environ, {"AGENT_BUS_STRICT_HANDOFF": "1"}):
-            code, out, err = self._cli(
-                "--session", "pi:sender1", "send",
-                "--to", "pi:dep1", "--kind", "query", "--subject", "Log2", "--project", "hd",
-                "--body", "see log", "--artifact", str(raw),
-            )
+        # default: enforcement on -> exit 2, nothing stored
+        code, out, err = self._cli(*send_argv)
         self.assertEqual(code, 2)
         self.assertIn("ARTIFACT_OUTSIDE_HANDOFF", err)
+
+        # opt-out: env=0 downgrades to a stderr warning and delivers
+        with mock.patch.dict(os.environ, {"AGENT_BUS_STRICT_HANDOFF": "0"}):
+            code, out, err = self._cli(*send_argv)
+        self.assertEqual(code, 0, err)
+        self.assertIn("[HANDOFF]", err)
+        self.assertIn(".agent-bus/handoff", err)
 
 
 class ContextPackTests(_Case):

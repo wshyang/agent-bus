@@ -47,13 +47,13 @@ Before creating `<root>/.agent-bus/handoff/` in a non-bare Git repo, the bus SHA
 - **WHEN** an agent runs `agent-bus handoff-path review-findings.md` inside `/work/repo`
 - **THEN** `/work/repo/.agent-bus/handoff/` exists, `.agent-bus/` is gitignored, and stdout contains `/work/repo/.agent-bus/handoff/<ts>_review-findings.md`
 
-### Requirement: Soft Discipline Warning for Arbitrary `/tmp` Artifacts
-When `send`, `reply`, `post`, or `handoff-task` attaches `--artifact <path>` pointing inside `/tmp` (or `/private/tmp`) outside `.agent-bus/handoff/`, the bus SHALL emit a non-fatal stderr warning recommending `stage-artifact` / `.agent-bus/handoff/` while still delivering the message. When `AGENT_BUS_STRICT_HANDOFF=1` is set, such attachments SHALL fail with `FirewallError("ARTIFACT_OUTSIDE_HANDOFF")` (exit 2).
+### Requirement: Default Enforcement Against Arbitrary `/tmp` Artifacts
+When `send`, `reply`, or `post` attaches `--artifact <path>` pointing inside `/tmp` (or `/private/tmp`) outside `.agent-bus/handoff/` (bus-staged `--tmp` artifacts under `/tmp/agent-bus-$UID/artifacts/` are exempt), the bus SHALL fail with `FirewallError("ARTIFACT_OUTSIDE_HANDOFF")` (exit 2, nothing stored). Enforcement is the default; `AGENT_BUS_STRICT_HANDOFF=0` opts out to a non-fatal stderr warning while still delivering the message.
 
-#### Scenario: Default mode warns without breaking existing callers
+#### Scenario: Default enforcement rejects `/tmp` artifact
 - **WHEN** a peer runs `agent-bus send --to pi:x --kind query --subject "Log" --body "See log" --artifact /tmp/raw.log`
-- **THEN** the message is sent (exit 0) and stderr emits a discipline warning recommending `.agent-bus/handoff/`
-
-#### Scenario: Strict mode rejects `/tmp` artifact
-- **WHEN** `AGENT_BUS_STRICT_HANDOFF=1` is set and a peer attaches `/tmp/raw.log`
 - **THEN** the command fails with `ARTIFACT_OUTSIDE_HANDOFF` (exit 2) and stores nothing
+
+#### Scenario: Opt-out warns without breaking existing callers
+- **WHEN** `AGENT_BUS_STRICT_HANDOFF=0` is set and a peer runs the same send with `--artifact /tmp/raw.log`
+- **THEN** the message is sent (exit 0) and stderr emits a discipline warning recommending `.agent-bus/handoff/`

@@ -6,12 +6,12 @@
 
 ## 2. Firewall & Staging
 - [x] 2.1 Extend `stage_artifact` in `src/agent_bus/firewall.py` with optional `dest_dir: Path | None = None` while keeping `root`-based legacy behavior intact.
-- [x] 2.2 Add `check_artifact_discipline(artifacts, strict=False)` in `src/agent_bus/firewall.py` to warn on `/tmp` paths outside `.agent-bus/handoff/` and raise `FirewallError("ARTIFACT_OUTSIDE_HANDOFF")` when `strict=True` / `AGENT_BUS_STRICT_HANDOFF=1`.
+- [x] 2.2 Add `check_artifact_discipline(artifacts, strict=None)` in `src/agent_bus/firewall.py` to reject `/tmp` paths outside `.agent-bus/handoff/` by default (`FirewallError("ARTIFACT_OUTSIDE_HANDOFF")`; bus `--tmp` artifacts exempt), with `AGENT_BUS_STRICT_HANDOFF=0` opting out to warnings. (Owner amendment: enforcement default-on.)
 
 ## 3. CLI Helpers & Plumbing
 - [x] 3.1 Update `stage-artifact` in `src/agent_bus/cli.py` to default to `<repo_root>/.agent-bus/handoff/`, add `--dir`, `--tmp`, `--local-exclude`, `--no-gitignore`, include `gitignore_updated` in `--json` output, and emit `.gitignore` update notices to stderr only (keeping stdout clean for path capture).
 - [x] 3.2 Add `agent-bus handoff-path <name> [--dir ...] [--local-exclude] [--no-gitignore]` in `src/agent_bus/cli.py`.
-- [x] 3.3 Wire `check_artifact_discipline` warnings (to stderr) into `send`, `reply`, `post`, and `handoff-task` in `src/agent_bus/cli.py`.
+- [x] 3.3 Wire `check_artifact_discipline` into `send`, `reply`, and `post` in `src/agent_bus/cli.py` (default enforcement raises before storing; opt-out warnings to stderr). `handoff-task` carries no `--artifact` surface.
 
 ## 4. Docs, Invariants & Tests
 - [x] 4.1 Update `openspec/config.yaml`, `skills/agent-bus/SKILL.md`, `README.md`, and `GLOSSARY.md` with `.agent-bus/handoff/` discipline, `.gitignore` behavior, `--local-exclude`, and sandbox `--tmp` fallback guidance.
