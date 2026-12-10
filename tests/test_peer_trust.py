@@ -518,8 +518,8 @@ class ProjectTrustTests(_TrustCase):
         self.assertIn("HUMAN_ONLY", err)
 
 
-class SchemaV7Tests(unittest.TestCase):
-    def test_v6_db_migrates_to_v7(self) -> None:
+class SchemaV8Tests(unittest.TestCase):
+    def test_v6_db_migrates_to_latest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "bus"
             conn = open_db(root)
@@ -533,8 +533,10 @@ class SchemaV7Tests(unittest.TestCase):
             ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
             conn.close()
         self.assertIn("auto_compact", cols)
+        self.assertIn("filter_mode", cols)
         self.assertIn("project_trust", tables)
-        self.assertEqual(ver, 7)
+        self.assertIn("session_filters", tables)
+        self.assertEqual(ver, SCHEMA_VERSION)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
 from .db import after_commit
+from .filters import evaluate_sender_filter
 from .firewall import compact_claimable
 from .identity import model_matches
 from .paths import spool_path, waiter_lock_path
@@ -315,7 +316,11 @@ def emit_spool_notifications(
     if target_type == "board":
         recipients = list(target_info.get("recipients") or [])
         for sid in recipients:
-            if sid != msg["from_session"]:
+            if sid != msg["from_session"] and evaluate_sender_filter(
+                conn, recipient_session=sid, sender_session=msg["from_session"],
+                sender_verified=msg.get("sender_verified") == 1,
+                project=msg.get("project"), now=int(msg.get("created_at") or 0),
+            ).action == "allow":
                 append_spool(sid, rec, root, conn=conn)
                 notified.append(sid)
         return notified
@@ -340,6 +345,12 @@ def emit_spool_notifications(
             if not compact_claimable(msg.get("compact_after"), str(row["harness"])):
                 continue
             if row["mode"] == "subagent-host" or row["listen_mode"] != "off":
+                if evaluate_sender_filter(
+                    conn, recipient_session=row["session_id"], sender_session=msg["from_session"],
+                    sender_verified=msg.get("sender_verified") == 1,
+                    project=msg.get("project"), now=int(msg.get("created_at") or 0),
+                ).action != "allow":
+                    continue
                 append_spool(row["session_id"], rec, root, conn=conn)
                 notified.append(row["session_id"])
         return notified
@@ -351,6 +362,12 @@ def emit_spool_notifications(
             (msg["project"], msg["from_session"]),
         ).fetchall()
         for row in rows:
+            if evaluate_sender_filter(
+                conn, recipient_session=row["session_id"], sender_session=msg["from_session"],
+                sender_verified=msg.get("sender_verified") == 1,
+                project=msg.get("project"), now=int(msg.get("created_at") or 0),
+            ).action != "allow":
+                continue
             append_spool(row["session_id"], rec, root, conn=conn)
             notified.append(row["session_id"])
         return notified

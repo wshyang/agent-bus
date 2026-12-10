@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterator
 from .firewall import FirewallError
 from .paths import db_path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     resume_ttl           INTEGER NOT NULL DEFAULT 86400,
     last_context_pack_id TEXT,
     auto_compact         INTEGER NOT NULL DEFAULT 0,
+    filter_mode          TEXT NOT NULL DEFAULT 'open'
+                         CHECK (filter_mode IN ('open','allowlist','allowlist-mute')),
     last_seen            INTEGER NOT NULL,
     registered_at        INTEGER NOT NULL,
     meta_json            TEXT NOT NULL DEFAULT '{}',
@@ -294,6 +296,18 @@ CREATE TABLE IF NOT EXISTS project_trust (
     granted_by  TEXT NOT NULL,
     granted_at  INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS session_filters (
+    recipient_session TEXT NOT NULL,
+    rule_type         TEXT NOT NULL CHECK (rule_type IN ('block','allow')),
+    pattern           TEXT NOT NULL,
+    reason            TEXT,
+    created_at        INTEGER NOT NULL,
+    PRIMARY KEY (recipient_session, rule_type, pattern)
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_filters_recipient
+    ON session_filters(recipient_session, rule_type);
 
 CREATE TABLE IF NOT EXISTS swarm_waves (
     id                   TEXT PRIMARY KEY,
@@ -570,6 +584,26 @@ def _migrate_v6_to_v7(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v7_to_v8(conn: sqlite3.Connection) -> None:
+    # Guarded: earlier migrations replay SCHEMA_SQL, which already carries these.
+    if "filter_mode" not in _table_columns(conn, "sessions"):
+        conn.execute(
+            "ALTER TABLE sessions ADD COLUMN filter_mode TEXT NOT NULL DEFAULT 'open' "
+            "CHECK (filter_mode IN ('open','allowlist','allowlist-mute'))"
+        )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS session_filters ("
+        "recipient_session TEXT NOT NULL, "
+        "rule_type TEXT NOT NULL CHECK (rule_type IN ('block','allow')), "
+        "pattern TEXT NOT NULL, reason TEXT, created_at INTEGER NOT NULL, "
+        "PRIMARY KEY (recipient_session, rule_type, pattern))"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_session_filters_recipient "
+        "ON session_filters(recipient_session, rule_type)"
+    )
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (2, _migrate_v1_to_v2),
     (3, _migrate_v2_to_v3),
@@ -577,6 +611,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (5, _migrate_v4_to_v5),
     (6, _migrate_v5_to_v6),
     (7, _migrate_v6_to_v7),
+    (8, _migrate_v7_to_v8),
 )
 
 
