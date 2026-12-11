@@ -30,11 +30,19 @@ SELECT 1 FROM messages m
 JOIN sessions a ON a.session_id = ?recipient          -- A
 WHERE m.from_session = ?recipient AND m.resolved_to = ?sender
   AND m.visibility = 'direct' AND m.sender_verified = 1
+  AND m.to_target NOT LIKE 'project:%' AND m.to_target NOT LIKE 'queue:%'
+  AND m.kind != 'leader.changed'
+  AND (m.handoff_meta_json IS NULL OR m.handoff_meta_json = ''
+       OR m.handoff_meta_json = '{}')
   AND m.created_at >= a.registered_at
 LIMIT 1
 ```
 
-Plus on R itself: `sender_verified == 1` (already gated at line 336), sender not tombstoned (same), `handoff_meta_json` empty/NULL, and R is direct (`resolved_to == A` is implied by `trust_state`'s recipient semantics).
+Plus on R itself (M2/B1 hardening): `sender_verified == 1` (already gated at line 336), sender not tombstoned (same), `handoff_meta_json` empty/NULL, `msg.visibility == 'direct'`, and `to_target` not starting with `project:`/`queue:` — claimed queue tasks and broadcast rows can never become solicited. `resolved_to == A` is implied by `trust_state`'s recipient semantics.
+
+Why the prior-contact exclusions matter: `project:*` fanout inserts one **direct** row per peer with `to_target='project:<slug>'` (`messaging.py:1219ff`), and `leader.takeover` blasts direct `kind='leader.changed'` rows to every peer (`leader.py:164`). Without the `to_target`/`kind` exclusions, a broadcast or takeover blast would count as "A contacted B" and unlock solicitation. Queue tasks (`to_target='queue:<h>/<role>'`, claimed by whoever claims them) were never directed at B either.
+
+Passcode integrity gates (M1): solicited additionally requires `msg.passcode_ok != 0` (an explicit wrong-passcode presentation is an auth failure, never upgraded to trusted framing) and **no passcode-reset condition** (`grant.passcode_generation >= current_generation` or no grant) — on reset, `first-contact` + `reset=True` (RESET_NOTE hijack warning) wins over solicited.
 
 Notes:
 
@@ -59,9 +67,9 @@ Add `"solicited"` to the trusted-framing branch in `firewall.py` with a `trust=s
 - **Prompt-suppression surprise**: users may not expect replies to be trusted without passcode. Mitigated by framing bit `trust=solicited` (visible in head) + SKILL/GLOSSARY docs; deny remains one command away and wins instantly.
 - **Anchor lifetime**: reused session_id keeps its original `registered_at`, so solicitation can span dormancy. Accepted v1 semantics (session-id-scoped), listed as Open Question.
 
-## Open Questions
+## Open Questions (Round 1 — resolved by reviewer)
 
-- Q1: Should an explicit board `@mention` of B by A count as initiated contact? (Proposal: no, v1.)
-- Q2: Should subagent senders be excluded like project trust? (Proposal: no — direct attested contact with that exact id.)
-- Q3: Should solicitation expire (e.g. only within N hours of last A→B contact)? (Proposal: no expiry in v1; anchor-scoped only.)
-- Q4: Index for the reverse probe — accept unindexed `LIMIT 1` EXISTS, or is a schema change justified later?
+- Q1: Board `@mention` counts as initiated contact? **Resolved: NO for v1** (direct outreach only).
+- Q2: Exclude subagent senders like project trust? **Resolved: NO exclusion** (A explicitly contacted that exact id).
+- Q3: Solicitation expiry window? **Resolved: NO expiry in v1** (session-id `registered_at` anchor; `deny` wins immediately).
+- Q4: Index for the reverse probe? **Resolved: accept unindexed `LIMIT 1` EXISTS** (zero schema bump).
