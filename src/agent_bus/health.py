@@ -367,6 +367,9 @@ def _send_leader_alert(
                 project=project,
                 caller_verified=None,
                 allow_offline=True,
+                # Edge-triggered alerts intentionally re-fire after re-arm;
+                # a per-episode key keeps keyless dedupe from swallowing them.
+                idempotency_key=f"daemon-alert:{ts}:{subject[:80]}",
                 now=ts,
                 root=root,
             )
