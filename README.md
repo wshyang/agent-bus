@@ -116,6 +116,10 @@ Worker health is flag-and-notify only: sessions bind a worktree at `register`/`h
 
 Bounded housekeeping (opt-in, off by default) lets a live project leader enqueue `daemon reap-peer <session_id> --epoch <n>`, `daemon prune-worktree <name> --merged-into <ref> --epoch <n>`, and `daemon prune-targets --project <slug> --epoch <n> [--dry-run]`; enqueueing prints a request id and executes nothing. The human enables execution at `daemon start` with `--allow-leader-reap` / `--allow-leader-cleanup` (plus `--reap-grace-seconds`, `--stale-target-hours`). Because `daemon_requests` rows are unauthenticated same-uid DB writes, the daemon re-verifies at execution time: live leader holder + exact epoch + non-subagent role, same-project `pi`/`claude`/`opencode` target (never `agy`, never a pid shared with another live session), positive `pid_start` equality and allowlisted `comm`. Reap is two-tick (`SIGTERM`, re-verify on a later tick, then single-PID `SIGKILL`; pid reuse aborts), worktree pruning only removes clean merged linked worktrees (never the primary checkout), and target pruning only deletes stale non-symlink `target/` dirs in linked worktrees. Outcomes return as `system:daemon` notices. Human terminals can also run `gc --reap-hung [--project <slug>] [--dry-run]` and `gc --prune-targets --project <slug> [--older-than-hours 24] [--dry-run]` directly (agents get `HUMAN_ONLY`).
 
+## Optional Local Web UI
+
+`python3 tools/agent-bus-ui/server.py` launches an optional loopback-only web mission control & configurator (peer cards, swarm canvas, inspector, listen/filter/trust/daemon/GC controls) from `tools/agent-bus-ui/` — outside the core package, zero schema changes, human-terminal only (it refuses to start under an agent environment). See `tools/agent-bus-ui/README.md` for launch, threat-model notes, and tests.
+
 ## Verification & Audit
 
 ```bash

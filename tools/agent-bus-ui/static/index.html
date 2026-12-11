@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-bus mission control</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>agent-bus mission control</h1>
+  <label>Project
+    <select id="project-select"></select>
+  </label>
+  <span id="conn-status" class="muted">connecting…</span>
+</header>
+
+<section id="attention" aria-label="Needs attention"></section>
+
+<div id="global-controls">
+  <button id="daemon-start" type="button">Start daemon</button>
+  <button id="daemon-stop" type="button">Stop daemon</button>
+  <button id="gc-dry" type="button">GC dry-run</button>
+  <button id="gc-run" type="button">Run GC…</button>
+  <span id="trust-controls">
+    <button id="trust-grant" type="button">Trust this project</button>
+    <button id="trust-revoke" type="button">Revoke trust</button>
+  </span>
+</div>
+<pre id="gc-output" class="output" hidden></pre>
+
+<main>
+  <section aria-label="Peers">
+    <h2>Peers</h2>
+    <div id="peers"></div>
+  </section>
+  <section aria-label="Swarm canvas">
+    <h2>Swarm canvas</h2>
+    <div id="canvas"></div>
+  </section>
+  <section aria-label="Meta">
+    <h2>Bus</h2>
+    <pre id="meta" class="output">loading…</pre>
+  </section>
+</main>
+
+<aside id="inspector" hidden>
+  <button id="inspector-close" type="button">Close inspector</button>
+  <div id="inspector-body"></div>
+</aside>
+
+<div id="status" role="status"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
