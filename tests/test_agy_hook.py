@@ -41,7 +41,9 @@ with open(calls_path, "a") as fh:
     fh.write(" ".join(argv) + "\\n")
 cmd = next((a for a in argv if a in ("whoami", "register", "heartbeat", "inbox")), "")
 if cmd == "whoami":
-    if scenario.get("whoami_sleep"):
+    if scenario.get("whoami_sleep") and not (
+        scenario.get("whoami_sleep_after_register") and " register " not in (" " + prior)
+    ):
         time.sleep(float(scenario["whoami_sleep"]))
     rc = int(scenario.get("whoami_rc", 0))
     if rc:
@@ -64,8 +66,12 @@ if cmd == "heartbeat":
         print("stub heartbeat fail", file=sys.stderr)
     sys.exit(rc)
 if cmd == "inbox":
-    print(json.dumps(scenario.get("inbox", {"count": 0})))
-    sys.exit(0)
+    rc = int(scenario.get("inbox_rc", 0))
+    if rc:
+        print("stub inbox fail", file=sys.stderr)
+    else:
+        print(json.dumps(scenario.get("inbox", {"count": 0})))
+    sys.exit(rc)
 sys.exit(0)
 '''
 
@@ -89,7 +95,9 @@ class AgyHookTest(unittest.TestCase):
         bindir = self.home / ".local/bin"
         bindir.mkdir(parents=True)
         self.local_bin = bindir / "agent-bus"
-        self.local_bin.write_text(STUB_SCRIPT)
+        # Shebang the running interpreter directly: /usr/bin/env python3 is the slow
+        # macOS CLT shim and would eat the shared-deadline test's timing margins.
+        self.local_bin.write_text(STUB_SCRIPT.replace("#!/usr/bin/env python3", "#!" + sys.executable))
         self.local_bin.chmod(0o755)
         self.env = {
             "HOME": str(self.home),
@@ -151,7 +159,7 @@ class AgyHookTest(unittest.TestCase):
     def test_bus_bin_skips_non_executable(self) -> None:
         runtime_bin = self.home / ".local/lib/agent-bus/bin/agent-bus"
         runtime_bin.parent.mkdir(parents=True)
-        runtime_bin.write_text(STUB_SCRIPT)
+        runtime_bin.write_text(STUB_SCRIPT.replace("#!/usr/bin/env python3", "#!" + sys.executable))
         runtime_bin.chmod(0o755)
         self.local_bin.chmod(0o644)
         _out, calls, _ = self.run_hook(self.payload("SessionStart"), {})
@@ -240,6 +248,7 @@ class AgyHookTest(unittest.TestCase):
 
     def test_log_rotation(self) -> None:
         self.bus_dir.mkdir(parents=True)
+        self.bus_dir.chmod(0o700)
         self.log_path().write_text("x" * (300 * 1024) + "\n")
         self.run_hook(self.payload("SessionStart"), {})
         self.assertTrue((self.bus_dir / "agy-hook.log.1").is_file())
@@ -264,6 +273,167 @@ class AgyHookTest(unittest.TestCase):
         self.assertEqual(out, {})
         self.assertLess(elapsed, 3.0)
         self.assertNotIn("heartbeat", calls)
+
+
+    def test_timeout_logs_timeout_without_argv(self) -> None:
+        scenario = {"whoami_sleep": 3}
+        out, _calls, _elapsed = self.run_hook(
+            self.payload("PreInvocation"),
+            scenario,
+            extra_env={"AGENT_BUS_AGY_HOOK_DEADLINE": "1", "AGENT_BUS_ALIAS": "SECRETALIAS"},
+            timeout=10.0,
+        )
+        self.assertEqual(out, {})
+        log = self.log_text()
+        self.assertIn("err=timeout", log)
+        self.assertNotIn("--cwd", log)
+        self.assertNotIn("--alias", log)
+        self.assertNotIn("SECRETALIAS", log)
+        self.assertNotIn(str(self.home), log)
+
+    def test_top_level_guard_nul_byte_in_cwd(self) -> None:
+        out, _calls, _elapsed = self.run_hook(
+            self.payload("SessionStart", cwd="/tmp/\x00proj"), {}
+        )
+        self.assertEqual(out, {})
+        log = self.log_text()
+        self.assertIn("error:exception", log)
+        self.assertIn("ValueError", log)
+
+    def test_log_symlinked_root_refused(self) -> None:
+        real = self.tmp / "real-bus"
+        real.mkdir()
+        link = self.tmp / "bus-link"
+        link.symlink_to(real, target_is_directory=True)
+        out, _calls, _elapsed = self.run_hook(
+            self.payload("SessionStart"), {}, extra_env={"AGENT_BUS_DIR": str(link)}
+        )
+        self.assertEqual(out, {})
+        self.assertFalse((real / "agy-hook.log").exists())
+
+    def test_log_group_writable_root_refused(self) -> None:
+        self.bus_dir.mkdir(parents=True)
+        self.bus_dir.chmod(0o777)
+        out, _calls, _elapsed = self.run_hook(self.payload("SessionStart"), {})
+        self.assertEqual(out, {})
+        self.assertFalse(self.log_path().exists())
+
+    def test_log_sanitizes_control_chars(self) -> None:
+        scenario = {"whoami_rc": 1, "whoami_stderr": "boom\nINJECTED\r\x01line"}
+        self.run_hook(self.payload("PreInvocation"), scenario)
+        log = self.log_text()
+        lines = [ln for ln in log.splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("\x01", log)
+        self.assertIn("INJECTED", log)
+
+    def test_stderr_tail_bounded(self) -> None:
+        scenario = {"whoami_rc": 1, "whoami_stderr": "x" * 500 + "TAILEND"}
+        self.run_hook(self.payload("PreInvocation"), scenario)
+        log = self.log_text()
+        self.assertIn("TAILEND", log)
+        err = log.split("err=", 1)[1].strip()
+        self.assertLessEqual(len(err), 200)
+
+    def test_preinv_inbox_failure_logs_error(self) -> None:
+        scenario = {"whoami": _row("busy", "normal"), "inbox_rc": 3}
+        out, calls, _elapsed = self.run_hook(self.payload("PreInvocation"), scenario)
+        self.assertEqual(out, {})
+        self.assertIn("inbox", calls)
+        self.assertIn("outcome=error:inbox", self.log_text())
+
+    def test_preinv_offline_normal_reregister_honors_listen_off(self) -> None:
+        scenario = {
+            "whoami": _row("offline", "normal"),
+            "whoami_after_register": _row("busy", "off"),
+        }
+        out, calls, _elapsed = self.run_hook(self.payload("PreInvocation"), scenario)
+        self.assertEqual(out, {})
+        self.assertIn("register", calls)
+        self.assertIn("heartbeat --status busy", calls)
+        self.assertNotIn("inbox", calls)
+        self.assertIn("outcome=deaf-live", self.log_text())
+
+    def test_preinv_subagent_registers_off(self) -> None:
+        scenario = {
+            "whoami": {"registered": False, "session": None},
+            "whoami_after_register": _row("busy", "off"),
+        }
+        out, calls, _elapsed = self.run_hook(
+            self.payload("PreInvocation", isSubagent=True, invocationNum=1), scenario
+        )
+        self.assertEqual(out, {})
+        self.assertIn("--listen off", calls)
+        self.assertIn("--role subagent", calls)
+        self.assertNotIn("inbox", calls)
+        self.assertIn("outcome=deaf-live", self.log_text())
+
+    def test_stop_live_normal_heartbeats_idle(self) -> None:
+        scenario = {"whoami": _row("busy", "normal"), "inbox": {"count": 0}}
+        out, calls, _elapsed = self.run_hook(
+            self.payload("Stop", terminationReason="ERROR"), scenario
+        )
+        self.assertEqual(out, {})
+        self.assertIn("heartbeat --status idle", calls)
+        self.assertIn("outcome=ok", self.log_text())
+
+    def test_stop_offline_off_no_heartbeat(self) -> None:
+        scenario = {"whoami": _row("offline", "off")}
+        out, calls, _elapsed = self.run_hook(self.payload("Stop"), scenario)
+        self.assertEqual(out, {})
+        self.assertNotIn("heartbeat", calls)
+        self.assertIn("bail:off-or-subagent", self.log_text())
+
+    def test_stop_live_off_no_heartbeat(self) -> None:
+        scenario = {"whoami": _row("busy", "off")}
+        out, calls, _elapsed = self.run_hook(self.payload("Stop"), scenario)
+        self.assertEqual(out, {})
+        self.assertNotIn("heartbeat", calls)
+        self.assertIn("bail:off-or-subagent", self.log_text())
+
+    def test_stop_subagent_payload_bails_without_calls(self) -> None:
+        out, calls, _elapsed = self.run_hook(
+            self.payload("Stop", isSubagent=True), {}
+        )
+        self.assertEqual(out, {})
+        self.assertEqual(calls, "")
+        self.assertIn("bail:continuation-or-subagent", self.log_text())
+
+    def test_shared_deadline_across_calls(self) -> None:
+        # First whoami is fast (missing) and register is fast, but the SECOND whoami
+        # (after register) sleeps 5s. With ONE shared 3.5s deadline for the whole
+        # invocation it is cut at ~3.5s total; a fresh per-call deadline would let it
+        # run the full 3.5s on its own (~5.8s total). Process-spawn overhead varies
+        # widely on this machine, so the design relies on the absolute deadline, not
+        # on sleep arithmetic: fast calls have seconds of margin either way.
+        scenario = {
+            "whoami_sleep": 5,
+            "whoami_sleep_after_register": True,
+            "whoami": {"registered": False, "session": None},
+        }
+        out, calls, elapsed = self.run_hook(
+            self.payload("PreInvocation"),
+            scenario,
+            extra_env={"AGENT_BUS_AGY_HOOK_DEADLINE": "3.5"},
+            timeout=15.0,
+        )
+        self.assertEqual(out, {})
+        self.assertIn("register", calls)
+        self.assertLess(elapsed, 4.4)
+        log = self.log_text()
+        self.assertIn("error:state", log)
+        self.assertIn("timeout", log)
+
+    def test_bus_bin_skips_directory(self) -> None:
+        runtime_bin = self.home / ".local/lib/agent-bus/bin/agent-bus"
+        runtime_bin.parent.mkdir(parents=True)
+        runtime_bin.write_text(STUB_SCRIPT.replace("#!/usr/bin/env python3", "#!" + sys.executable))
+        runtime_bin.chmod(0o755)
+        self.local_bin.unlink()
+        self.local_bin.mkdir()
+        self.local_bin.chmod(0o755)
+        _out, calls, _elapsed = self.run_hook(self.payload("SessionStart"), {})
+        self.assertIn("register", calls)
 
 
 if __name__ == "__main__":

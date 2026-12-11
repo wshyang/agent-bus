@@ -51,7 +51,7 @@ agy payloads are camelCase protojson (`conversationId`, `hookEventName`, `contin
 6. `error` -> bail `{}` (logged; next invocation retries — no state mutation on uncertainty).
 7. Otherwise (listening) -> `heartbeat --status busy` -> inbox, as today.
 
-`Stop` is unchanged in Phase 1 (no re-register). Registration stays idempotent server-side, so the missing-row path is safe to re-run.
+`Stop` keeps its Phase-1 behavior except ordering (Claude review-fix pass): it now reads state FIRST and only heartbeats `idle` for a live listening row, so a reaped `offline+off` row is never flipped to `idle+off`; no re-register on Stop. Registration stays idempotent server-side, so the missing-row path is safe to re-run.
 
 ## Known limitations (explicit, Phase 1)
 

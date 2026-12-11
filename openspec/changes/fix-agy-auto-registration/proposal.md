@@ -31,4 +31,4 @@ DB evidence: 166 `session.registered` events / 162 distinct agy sessions, cwd sp
 
 - Modules: `adapters/agy/install.sh` (python-json rewrite of installed hooks.json), `adapters/agy/hooks/bus-hook.py` (shared-deadline `_run_bus`, tri-state `_session_state`, PreInvocation reorder/rules, hardened outcome log, `_bus_bin` X_OK). Repo `adapters/agy/hooks.json` unchanged. Installed copy refreshed by reinstalling.
 - No core `src/agent_bus/*` changes; bus CLI contract unchanged. No new dependencies (stdlib only).
-- Out of scope: Stop-hook changes; resurrecting deregistered/reaped `offline+off` sessions (known limitation above); listen-default changes (already `normal` server-side); payload-key fallbacks (agy's camelCase protojson is authoritative — partial snake_case support dropped as misleading).
+- Out of scope: Stop-hook re-register (Stop only reordered to state-first triage in the Claude review-fix pass); resurrecting deregistered/reaped `offline+off` sessions (known limitation above); listen-default changes (already `normal` server-side); payload-key fallbacks (agy's camelCase protojson is authoritative — partial snake_case support dropped as misleading).
