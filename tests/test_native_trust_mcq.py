@@ -71,6 +71,12 @@ class _McqCase(unittest.TestCase):
             "SELECT state FROM messages WHERE id = ?", (msg_id,)
         ).fetchone()[0]
 
+    def _mk(self, subject: str = "s", kind: str = "query", frm: str = A) -> str:
+        return str(send_message(
+            self.conn, from_session=frm, to_target=X, kind=kind, subject=subject,
+            body="hello", project=PROJ, caller_verified=True, root=self.root,
+        )["id"])
+
 
 class PromptNoteTests(_McqCase):
     def test_unverified_state_carries_tool_named_note(self) -> None:
@@ -160,6 +166,49 @@ class RenderedAndMarkTests(_McqCase):
         self.assertEqual(code, 0)
         self.assertEqual(self._row_state(id1), "delivered")
         self.assertEqual(self._row_state(id2), "queued")
+
+
+
+    def test_mark_ids_cross_session_isolation(self) -> None:
+        mid = self._mk()
+        fetch_inbox(self.conn, session_id=C, mark_message_ids=[mid], now=1000)
+        row = self.conn.execute("SELECT state FROM messages WHERE id = ?", (mid,)).fetchone()
+        self.assertEqual(row["state"], "queued")
+
+    def test_cli_mark_ids_empty_string_marks_nothing(self) -> None:
+        mid = self._mk()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(
+                ["--bus-dir", str(self.root), "--session", X, "--json", "inbox",
+                 "--no-mark", "--mark-ids", ""]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(self._row_state(mid), "queued")
+
+    def test_mark_ids_direct_update_beyond_fetch_cap(self) -> None:
+        ids = [self._mk(subject=f"bulk-{i}") for i in range(55)]
+        fetch_inbox(self.conn, session_id=X, mark_message_ids=ids, mark_delivered=False, now=1000)
+        delivered = self.conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE state = 'delivered'"
+        ).fetchone()[0]
+        self.assertEqual(int(delivered), 55)
+
+    def test_auto_ack_scoped_to_mark_ids(self) -> None:
+        n1 = self._mk(subject="notice-marked", kind="notice")
+        n2 = self._mk(subject="notice-unmarked", kind="notice")
+        q1 = self._mk(subject="query-unmarked", kind="query")
+        fetch_inbox(
+            self.conn, session_id=X, mark_message_ids=[n1], auto_ack_info=True,
+            mark_delivered=False, now=1000,
+        )
+        states = {
+            r["id"]: r["state"]
+            for r in self.conn.execute("SELECT id, state FROM messages").fetchall()
+        }
+        self.assertEqual(states[n1], "acked")
+        self.assertEqual(states[n2], "queued")
+        self.assertEqual(states[q1], "queued")
 
 
 if __name__ == "__main__":

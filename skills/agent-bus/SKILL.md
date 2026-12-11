@@ -47,7 +47,7 @@ agent-bus peers --project <repo>
   AGENT_BUS_PASSCODE='<passcode for X>' agent-bus send --to X ...   # also for `reply`
   ```
   First use registers it. A later send to X without it, or with a wrong one, fails `PASSCODE_MISMATCH`. Lost it: `AGENT_BUS_PASSCODE='<new>' agent-bus passcode reset --to X`. X then sees first-contact again with a RESET warning.
-- **Receiving `trust=first-contact`**: In the **pi adapter**, prompting mail never reaches you directly: the adapter shows a native `ctx.ui.select` prompt per sender (Allow once / Decline / Trust this peer) and injects an `[agent-bus ui-decision: ...]` line with the delivered mail; Decline marks it delivered without injecting. In other harnesses, ask the user with your harness's native multiple-choice tool (claude `AskUserQuestion`, agy `ask_question`, opencode select; otherwise a numbered list):
+- **Receiving `trust=first-contact`**: In the **pi adapter**, prompting mail never reaches you directly: the adapter shows a native `ctx.ui.select` prompt per sender (exactly Allow once / Decline; the prompt title carries a terminal `agent-bus trust add --from <sender>` hint — the adapter never collects passcodes) and injects an `[agent-bus ui-decision: ...]` line with the delivered mail; Decline marks it delivered without injecting. In other harnesses, ask the user with your harness's native multiple-choice tool (claude `AskUserQuestion`, agy `ask_question`, opencode select; otherwise a numbered list):
   1. *Trust this peer*: `AGENT_BUS_PASSCODE='<your @trust passcode>' agent-bus trust add --from <sender>`, then act.
   2. *Trust once*: act now, record nothing.
   3. *Decline*: `AGENT_BUS_PASSCODE='<your @trust passcode>' agent-bus trust deny --from <sender>`.

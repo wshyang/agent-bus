@@ -35,20 +35,17 @@ Flush lifecycle after this change:
 4. **Fast-path**: messages with state `trusted`/`project`/`declined` (and any batch with no prompting states at all) deliver immediately from `rendered` blocks — today's digest delivery when nothing prompts, so trusted mail NEVER waits on an untrusted sender's prompt.
 5. **Per-sender prompts**: group prompting messages (`first-contact`/`unverified`) by distinct `from_session`; for each sender sequentially call `ctx.ui.select(title, options)`:
    - Title/body shows SANITIZED sender, subject, and short preview: strip control characters, ANSI escape sequences, and newlines in TS (collapse whitespace, truncate), and state attested (`sender_verified === 1`) vs unattested explicitly. Raw subject/preview text is never interpolated unsanitized into the prompt (prompt-injection hygiene for the human's own UI).
-   - Options by state: `first-contact` → Allow once / Decline (+ Trust this peer only per §4); `unverified` → Allow once / Decline only.
+   - Options are exactly Allow once / Decline for every prompting state (§4 for the terminal hint).
    - No project-trust option is ever offered (project grants are human-terminal-only per `_require_human_only`); the prompt may append a hint line `agent-bus trust project <slug>` for manual use.
-6. **Assemble + deliver**: accepted prompting senders' `rendered` blocks joined in fetched order, prefixed once (per accepted sender) with the out-of-envelope line `[agent-bus ui-decision: user chose Allow once for <sender>]` (or `Trust this peer` when that path was taken). Declined senders contribute NOTHING — no block, no placeholder. Deliver via the existing `pi.sendMessage` path.
+6. **Assemble + deliver**: accepted prompting senders' `rendered` blocks joined in fetched order, prefixed once (per accepted sender) with the out-of-envelope line `[agent-bus ui-decision: user chose Allow once for <sender>]`. Declined senders contribute NOTHING — no block, no placeholder. Deliver via the existing `pi.sendMessage` path.
 7. **Mark after answer**: re-fetch with `--mark-ids <all answered ids: fast-path + accepted + declined>` so answered mail leaves the unread queue exactly once; declined mail becomes delivered-but-not-injected (reviewable via `inbox --include-delivered`, so Decline never re-prompts in a loop), accepted mail follows today's delivered/acked semantics on that re-fetch. Abort/timeout ids are NOT in the mark set (they stay queued per step 2's skipped-id set). Then clear `promptPending` and run the single coalesced follow-up flush if dirty.
 - **Headless / no-UI** (`!ctx?.hasUI`): step 3 fetch with `--no-mark`, inject nothing for prompting states, leave mail queued for a later interactive session. The reworded core note travels with the rendered envelope whenever it is eventually delivered. This is strictly better than today's implicit injection and better than an implicit Decline.
 - Non-prompting batches (trusted/project/declined only, or any batch in a session that already trusts everyone) are byte-identical to today apart from the fetch flags; subagent-host queue wakes never enter this path.
 
-### 4. "Trust this peer" seam: user-entered passcode, first-contact only (`adapters/pi/index.ts`)
+### 4. Persisting trust stays in the terminal (no adapter passcode collection)
 
-- Offered ONLY when that sender's state is `first-contact` AND `ctx.ui.input` exists (signature verified in task 1.1; if input or its masking option is unsupported, the option is not rendered at all).
-- Collection: `ctx.ui.input(...)` asked TWICE (re-entry must match); masked/password mode used iff the verified API supports it. Mismatch or abort → degrade to Allow once + notify.
-- Execution: `execFile(busBin(), ["--session", sid, "trust", "add", "--from", sender], { env: {...process.env, AGENT_BUS_PASSCODE: entered} })` — the existing CLI seam, audited as `trust.trust`. The passcode exists ONLY in that child env: never logged, never echoed in `ctx.ui.notify`, never in delivered content, never in code.
-- First registration surfaces honestly: the notify after success states the grant was recorded; if the entered passcode matched no existing `@trust` registration the core registers it (existing first-use semantics) — the adapter simply reports recorded/failed truthfully from the CLI result.
-- Failure (any): deliver as Allow once + notify explaining the grant was not recorded and how to run `agent-bus trust add` manually. NO automatic passcode reset, ever.
+- The prompt title appends one hint line for `first-contact`/`unverified` prompting mail: `agent-bus trust add --from <sender>` (run in a terminal; passcode only via `AGENT_BUS_PASSCODE` env).
+- The adapter never calls `ctx.ui.input` and never records a grant: Allow once records nothing, Decline omits the sender. Persistent trust is deliberately out of the adapter's reach (rev. 2 code review B1).
 
 ### 5. Invariants and explicit non-changes
 
@@ -62,4 +59,4 @@ Flush lifecycle after this change:
 - **`unverified` re-prompting**: with no passcode-less trust path, `unverified` senders prompt on every batch until the user trusts them via the CLI passcode flow or project trust. Accepted: prompting is the point of this change, Decline is one keypress, and fast-path trusted mail is never blocked.
 - **Prompt fatigue in pi UI sessions**: per-sender sequential prompts for multi-sender batches. Mitigated by fast-path (trusted never waits) and by Trust-this-peer/project-trust escapes; batching prompts was rejected as blanket consent.
 - **Two-fetch mark race**: closed by selective `--mark-ids` (arrivals during a prompt are untouched and coalesce into the follow-up flush).
-- **`ctx.ui.input` masking unknown until task 1.1**: if no masked mode exists, Trust this peer is simply not offered (Allow once/Decline only) rather than collecting a visible-type passcode by default.
+- **No adapter passcode collection (rev. 2 B1)**: persisting trust via a collected passcode was cut; the terminal hint is the only persistence path.

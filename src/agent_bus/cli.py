@@ -1509,7 +1509,7 @@ def main(argv: list[str] | None = None) -> int:
                 sid = _session_arg(args)
                 _mark_ids = (
                     [x.strip() for x in args.mark_ids.split(",") if x.strip()]
-                    if getattr(args, "mark_ids", None)
+                    if getattr(args, "mark_ids", None) is not None
                     else None
                 )
                 msgs, senders = fetch_inbox(

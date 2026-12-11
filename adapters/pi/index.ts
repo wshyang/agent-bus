@@ -79,12 +79,12 @@ function runBusAsync(args: string[], cb?: (out: string | null) => void): void {
 	);
 }
 
-function runBus(args: string[], extraEnv?: Record<string, string>): Promise<string | null> {
+function runBus(args: string[]): Promise<string | null> {
 	return new Promise((resolve) => {
 		execFile(
 			busBin(),
 			args,
-			{ encoding: "utf-8", timeout: 5_000, env: extraEnv ? { ...process.env, ...extraEnv } : process.env },
+			{ encoding: "utf-8", timeout: 5_000 },
 			(err, stdout) => resolve(err ? null : stdout.trim()),
 		);
 	});
@@ -93,7 +93,7 @@ function runBus(args: string[], extraEnv?: Record<string, string>): Promise<stri
 function sanitizePreview(text: string, max: number): string {
 	const cleaned = text
 		.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
-		.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+		.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
 		.replace(/\s+/g, " ")
 		.trim();
 	return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
@@ -159,23 +159,7 @@ export default function (pi: ExtensionAPI) {
 
 	async function markIds(ids: string[]): Promise<void> {
 		if (!ids.length) return;
-		await runBus(["--session", sessionId, "--json", "inbox", "--unread-only", "--no-mark", "--mark-ids", ids.join(",")]);
-	}
-
-	async function collectPasscode(ctx: ExtensionContext): Promise<{ ok: boolean; aborted: boolean; passcode?: string }> {
-		const opts = { signal: promptAbort?.signal, timeout: PROMPT_TIMEOUT_MS };
-		let a: string | undefined;
-		let b: string | undefined;
-		try {
-			a = await ctx.ui.input("Trust this peer: enter your @trust passcode (pi input cannot mask typing)", "passcode", opts);
-			if (a === undefined) return { ok: false, aborted: true };
-			b = await ctx.ui.input("Trust this peer: re-enter the passcode to confirm", "passcode again", opts);
-			if (b === undefined) return { ok: false, aborted: true };
-		} catch {
-			return { ok: false, aborted: true };
-		}
-		if (!a || a !== b) return { ok: false, aborted: false };
-		return { ok: true, aborted: false, passcode: a };
+		await runBus(["--session", sessionId, "--json", "inbox", "--unread-only", "--no-mark", "--mark-ids", ids.join(","), "--auto-ack-info"]);
 	}
 
 	async function processFlush(hadUrgent: boolean, queueWakes: SpoolWake[]): Promise<void> {
@@ -220,11 +204,15 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 		} else if (promptingAll.length === 0) {
-			// No prompting mail: today's digest path, byte-identical.
-			const second = parseInbox(await runBus([...unread, "--auto-ack-info"]));
-			if (second.count > 0 && second.digest && second.digest !== "(inbox empty)") {
-				content = second.digest;
-				count = second.count;
+			// No prompting mail: deliver exactly the fetch-1 messages (no second-fetch race).
+			if (msgs.length && msgs.every((m) => renderedOf(m))) {
+				content = msgs.map(renderedOf).join("\n\n");
+				count = msgs.length;
+				if (content) {
+					deliverContent(content, count, hadUrgent);
+					content = "";
+					await markIds(msgs.map(idOf).filter(Boolean));
+				}
 			}
 		} else {
 			// Fast-path non-prompting mail first so prompts never block it.
@@ -247,24 +235,33 @@ export default function (pi: ExtensionAPI) {
 			for (const [sender, smsgs] of bySender) {
 				const ctx = lastCtx;
 				if (!ctx?.ui) break;
-				const firstContact = smsgs.some((m) => m?.trust?.state === "first-contact");
-				const attested = smsgs.some((m) => Number(m?.sender_verified) === 1);
+				const showHint = smsgs.every((m) => m?.trust?.state === "first-contact" || m?.trust?.state === "unverified");
+				const attested = smsgs.every((m) => Number(m?.sender_verified) === 1);
 				const sample: any = smsgs[0];
-				const title = [
+				const titleLines = [
 					`agent-bus: untrusted mail from ${sanitizePreview(sender, 80)} (${attested ? "attested" : "UNATTESTED"})`,
 					`Subject: ${sanitizePreview(String(sample?.subject ?? ""), 100)}`,
 					`Preview: ${sanitizePreview(String(sample?.body ?? ""), 160)}`,
 					`${smsgs.length} message(s) from this sender. Choose how to proceed:`,
-				].join("\n");
-				const canTrust = firstContact && typeof ctx.ui.input === "function";
-				const options = canTrust ? ["Allow once", "Decline", "Trust this peer"] : ["Allow once", "Decline"];
+				];
+				if (showHint) {
+					titleLines.push(`To persist trust, run agent-bus trust add --from ${sanitizePreview(sender, 80)} in a terminal`);
+				}
+				const title = titleLines.join("\n");
+				const options = ["Allow once", "Decline"];
 				let choice: string | undefined;
+				let timer: ReturnType<typeof setTimeout> | undefined;
 				try {
-					choice = await ctx.ui.select(title, options, { signal: promptAbort.signal, timeout: PROMPT_TIMEOUT_MS });
+					choice = await Promise.race([
+						ctx.ui.select(title, options, { signal: promptAbort.signal, timeout: PROMPT_TIMEOUT_MS }),
+						new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), PROMPT_TIMEOUT_MS); }),
+					]);
 				} catch {
 					choice = undefined;
+				} finally {
+					if (timer) clearTimeout(timer);
 				}
-				if (choice === undefined) {
+				if (choice !== "Allow once" && choice !== "Decline") {
 					for (const m of smsgs) skippedIds.add(idOf(m));
 					break;
 				}
@@ -272,25 +269,7 @@ export default function (pi: ExtensionAPI) {
 					for (const m of smsgs) declinedIds.push(idOf(m));
 					continue;
 				}
-				let label = "Allow once";
-				if (choice === "Trust this peer") {
-					const got = await collectPasscode(ctx);
-					if (got.aborted) {
-						for (const m of smsgs) skippedIds.add(idOf(m));
-						break;
-					}
-					if (got.ok && got.passcode) {
-						const out = await runBus(
-							["--session", sessionId, "trust", "add", "--from", sender],
-							{ AGENT_BUS_PASSCODE: got.passcode },
-						);
-						if (out !== null) label = "Trust this peer";
-						else notify(ctx, `agent-bus: could not record trust for ${sender}; allowing once`, "warning");
-					} else {
-						notify(ctx, "agent-bus: passcodes did not match; allowing once", "warning");
-					}
-				}
-				acceptedBlocks.push(`[agent-bus ui-decision: user chose ${label} for ${sender}]`);
+				acceptedBlocks.push(`[agent-bus ui-decision: user chose Allow once for ${sender}]`);
 				for (const m of smsgs) {
 					acceptedIds.push(idOf(m));
 					const r = renderedOf(m);
@@ -352,8 +331,11 @@ export default function (pi: ExtensionAPI) {
 				promptPending = false;
 				if (promptDirty) {
 					promptDirty = false;
-					flushDeliveries(false);
+					try { flushDeliveries(false); } catch { /* terminal guard */ }
 				}
+			})
+			.catch(() => {
+				// Terminal guard: never leave an unhandled rejection.
 			});
 	}
 

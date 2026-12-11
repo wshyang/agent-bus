@@ -15,8 +15,7 @@ When `claude` or `pi` is used as a peer, the initial trust question often falls 
 - **`adapters/pi/index.ts`**: per-sender native gate in `flushDeliveries`:
   - Fetch with `--no-mark`; fast-path `trusted`/`project`/`declined` messages immediately so untrusted prompts never block trusted mail.
   - Prompt **per unique untrusted sender** via `ctx.ui.select(...)` (sanitized sender/subject/preview, attested vs unattested shown), guarded by `promptPending` placed before any urgent/queue-wake consumption.
-  - `first-contact` (attested + passcode-verified): options **Allow once** / **Decline**, plus **Trust this peer** only when `ctx.ui.input` is supported (passcode collected there, placed only in the `trust add` child env, asked twice). No project-trust option.
-  - `unverified`: only **Allow once** / **Decline** (never Trust this peer).
+  - `first-contact` (attested + passcode-verified) and `unverified`: options **Allow once** / **Decline** only, with a one-line terminal hint (`agent-bus trust add --from <sender>`) appended to the prompt title. The adapter never collects passcodes (rev. 2).
   - Accepted mail is assembled from per-message `rendered` blocks with an out-of-envelope `[agent-bus ui-decision: ...]` line; declined senders are omitted completely. Headless/no-UI leaves mail queued instead of implicitly declining it.
 
 ## Capabilities

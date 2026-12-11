@@ -25,11 +25,13 @@ from agent_bus.trust import trust_set, trust_state  # noqa: E402
 PROJ = "proj-trust-gate"
 RECIP = "pi:recipient-pi"
 SENDER = "claude:sender-s"
+SENDER2 = "claude:sender-t2"
 TRUSTED = "opencode:trusted-t"
 PW_RECIP = "recip-passcode-012345"
 
 DRIVER = r"""
 import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 const handlers = {};
@@ -55,8 +57,12 @@ const ctx = {
   ui: {
     notify: (msg, kind) => { notifies.push({ msg: String(msg), kind }); },
     select: async (title, options, opts) => {
-      prompts.push({ title: String(title), options: [...options] });
+      prompts.push({ title: String(title), options: [...options], at: Date.now() });
+      if (prompts.length === 1 && plan.midPromptSend) {
+        setTimeout(() => midPromptSend(), plan.midPromptSend.afterMs ?? 1000);
+      }
       if (opts?.signal?.aborted) return undefined;
+      if (plan.selectDelayMs) await sleep(plan.selectDelayMs);
       const choice = plan.select?.[selectIdx++];
       if (choice === undefined || choice === "__undefined__") return undefined;
       return choice;
@@ -72,6 +78,16 @@ const ctx = {
 };
 function safeName(s) { return s.replace(/[^A-Za-z0-9._-]/g, "_"); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const midPromptSend = () => {
+  const a = plan.midPromptSend;
+  const sid = process.env.AGENT_BUS_SESSION_ID || "";
+  const spool = path.join(process.env.AGENT_BUS_DIR, "spools", `${safeName(sid)}.ndjson`);
+  try {
+    execFileSync("agent-bus", ["--session", a.from, "send", "--to", a.to, "--kind", "query", "--subject", a.subject, "--body", a.body, "--project", a.project],
+      { encoding: "utf-8", timeout: 8000, env: { ...process.env, AGENT_BUS_SESSION_ID: a.from } });
+  } catch {}
+  try { fs.appendFileSync(spool, JSON.stringify({ id: `wake-sent-${Date.now()}`, priority: "normal", target_type: "direct" }) + String.fromCharCode(10)); } catch {}
+};
 const mod = await import(pathToFileURL(process.argv[2]).href);
 mod.default(pi);
 await handlers.session_start({}, ctx);
@@ -89,9 +105,8 @@ while (Date.now() - t0 < waitMs) {
     const spool = path.join(process.env.AGENT_BUS_DIR, "spools", `${safeName(sessionId)}.ndjson`);
     fs.appendFileSync(spool, JSON.stringify({ id: `wake-${Date.now()}`, priority: "normal", target_type: "direct" }) + "\n");
   }
-  if (sent.length > 0 && prompts.length >= (plan.expectPrompts ?? 1)) { await sleep(600); break; }
+  if (sent.length >= (plan.expectSends ?? 1) && prompts.length >= (plan.expectPrompts ?? 1)) { await sleep(600); break; }
   if (plan.abortOnly && prompts.length >= 1 && Date.now() - t0 > 6000) break;
-  if (!plan.abortOnly && sent.length > 0 && prompts.length >= (plan.expectPrompts ?? 1)) break;
   await sleep(200);
 }
 try { await handlers.session_shutdown?.({}, ctx); } catch {}
@@ -133,7 +148,7 @@ class PiTrustGateTests(unittest.TestCase):
         self.driver = base / "pi_gate_driver.mjs"
         self.driver.write_text(DRIVER, encoding="utf-8")
         self.plan_path = base / "plan.json"
-        for sid, alias in ((SENDER, "sender-s"), (TRUSTED, "trusted-t"), (RECIP, "recipient-pi")):
+        for sid, alias in ((SENDER, "sender-s"), (SENDER2, "sender-t2"), (TRUSTED, "trusted-t"), (RECIP, "recipient-pi")):
             register_session(
                 self.conn, session_id=sid, project=PROJ, cwd=str(self.root),
                 alias=alias, pid=os.getpid(), root=self.root,
@@ -143,11 +158,11 @@ class PiTrustGateTests(unittest.TestCase):
         self.conn.close()
         self.tmp.cleanup()
 
-    def _send(self, frm: str, subject: str, body: str, *, passcode: str | None = None) -> str:
+    def _send(self, frm: str, subject: str, body: str, *, passcode: str | None = None, verified: bool = True) -> str:
         res = send_message(
             self.conn, from_session=frm, to_target=RECIP, kind="query",
             subject=subject, body=body, project=PROJ,
-            caller_verified=True, passcode=passcode, root=self.root,
+            caller_verified=verified, passcode=passcode, root=self.root,
         )
         return str(res["id"])
 
@@ -216,32 +231,78 @@ class PiTrustGateTests(unittest.TestCase):
         self.assertEqual(self._state(sender_id), "delivered")
         self.assertIsNone(self._grant_decision())
 
-    def test_trust_this_peer_records_grant(self) -> None:
+    def test_first_contact_two_options_and_terminal_hint(self) -> None:
         sender_id = self._send(SENDER, "hello-new", "new sender body")
         self._wake()
-        pw = "trust-passcode-987654"
-        out = self._run_driver(
-            {"select": ["Trust this peer"], "inputs": [pw, pw], "expectPrompts": 1}
-        )
-        sent_text = "\n".join(s["content"] for s in out["sent"])
-        self.assertIn("[agent-bus ui-decision: user chose Trust this peer for claude:sender-s]", sent_text)
-        self.assertEqual(self._grant_decision(), "trust")
+        out = self._run_driver({"select": ["Allow once"], "expectPrompts": 1})
+        self.assertEqual(out["prompts"][0]["options"], ["Allow once", "Decline"])
+        self.assertIn("agent-bus trust add --from claude:sender-s", out["prompts"][0]["title"])
+        self.assertEqual(out["inputs"], [])
+        self.assertIsNone(self._grant_decision())
         self.assertEqual(self._state(sender_id), "delivered")
+
+    def test_unverified_sanitized_prompt(self) -> None:
+        sender_id = self._send(
+            SENDER,
+            "RED" + chr(0x202E) + "EVIL",
+            "body" + chr(0x200B) + "text" + chr(27) + "[31m",
+            verified=False,
+        )
+        self._wake()
+        out = self._run_driver({"select": ["Allow once"], "expectPrompts": 1})
+        title = out["prompts"][0]["title"]
+        self.assertEqual(out["prompts"][0]["options"], ["Allow once", "Decline"])
+        self.assertIn("UNATTESTED", title)
+        self.assertIn("RED", title)
+        self.assertNotIn(chr(0x202E), title)
+        self.assertNotIn(chr(0x200B), title)
+        self.assertNotIn(chr(27), title)
+        self.assertEqual(self._state(sender_id), "delivered")
+
+    def test_prompt_coalescing_no_stacked_selects(self) -> None:
+        id1 = self._send(SENDER, "first-sender", "first body")
+        self._wake()
+        out = self._run_driver({
+            "select": ["Allow once", "Allow once"],
+            "expectPrompts": 2,
+            "expectSends": 2,
+            "selectDelayMs": 3000,
+            "waitMs": 25000,
+            "midPromptSend": {
+                "from": SENDER2, "to": RECIP, "subject": "second-sender",
+                "body": "second body", "project": PROJ, "afterMs": 1000,
+            },
+        })
+        self.assertEqual(len(out["prompts"]), 2)
+        self.assertIn("claude:sender-s", out["prompts"][0]["title"])
+        self.assertIn("claude:sender-t2", out["prompts"][1]["title"])
+        self.assertGreater(out["prompts"][1]["at"] - out["prompts"][0]["at"], 2800)
+        sent_text = chr(10).join(s_["content"] for s_ in out["sent"])
+        self.assertIn("second body", sent_text)
+        self.assertEqual(self._state(id1), "delivered")
+        row = self.conn.execute(
+            "SELECT state FROM messages WHERE subject = 'second-sender'"
+        ).fetchone()
+        self.assertEqual(row["state"], "delivered")
 
     def test_abort_skips_then_new_wake_reprompts(self) -> None:
         sender_id = self._send(SENDER, "hello-new", "new sender body")
         self._wake()
-        out = self._run_driver(
-            {
-                "select": ["__undefined__", "Allow once"],
-                "expectPrompts": 2,
-                "reWakeAfterMs": 4500,
-                "waitMs": 20000,
-            }
-        )
-        # First prompt aborted (no delivery), new wake re-prompted and allowed.
-        self.assertGreaterEqual(len(out["prompts"]), 2)
-        sent_text = "\n".join(s["content"] for s in out["sent"])
+        out = self._run_driver({
+            "select": ["__undefined__", "Allow once"],
+            "expectPrompts": 2,
+            "expectSends": 1,
+            "selectDelayMs": 2000,
+            "waitMs": 30000,
+            "reWakeAfterMs": 12000,
+        })
+        # Prompt 1 aborted. skippedIds must keep sender-s out of the immediate
+        # follow-up flush: prompt 2 happens only after the fresh wake at 12s
+        # (without the set, the follow-up flush re-prompts within ~2s).
+        self.assertEqual(len(out["prompts"]), 2)
+        self.assertIn("claude:sender-s", out["prompts"][1]["title"])
+        self.assertGreaterEqual(out["prompts"][1]["at"] - out["prompts"][0]["at"], 10000)
+        sent_text = chr(10).join(s_["content"] for s_ in out["sent"])
         self.assertIn("new sender body", sent_text)
         self.assertEqual(self._state(sender_id), "delivered")
 

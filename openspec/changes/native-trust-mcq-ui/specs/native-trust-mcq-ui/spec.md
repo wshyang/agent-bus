@@ -63,24 +63,19 @@ When `ctx.hasUI`, pi `flushDeliveries` SHALL fetch with `--no-mark`, fast-path `
 - **WHEN** a second flush arrives while a `ctx.ui.select` prompt is pending
 - **THEN** no second prompt stacks; exactly one follow-up flush runs after the answer (covered by the `promptPending` test)
 
-### Requirement: Trust This Peer Only for First-Contact via User-Entered Passcode
-For `first-contact` senders only, and only when `ctx.ui.input` is supported, the adapter SHALL offer Trust this peer: collect the passcode via `ctx.ui.input` (asked twice, masked if the API supports it), pass it only in the `trust add` child env, and SHALL NOT log, echo, or place it in content/notifications. No project-trust option is offered. Failure degrades to Allow once + notify.
+### Requirement: Terminal Hint for Persisting Trust
 
-#### Scenario: Unverified senders are never offered Trust this peer
-- **WHEN** the prompting sender's state is `unverified`
-- **THEN** the select offers only Allow once / Decline, so trusting cannot loop on passcode-less mail
+For `first-contact` and `unverified` prompting mail, the pi adapter SHALL append a one-line terminal hint (`agent-bus trust add --from <sender>`) to the prompt title and SHALL offer exactly Allow once / Decline. The adapter SHALL NOT collect passcodes; persisting trust stays a terminal command.
 
-#### Scenario: First-contact without ctx.ui.input gets no Trust option
-- **WHEN** `ctx.ui.input` is unsupported
-- **THEN** the select offers only Allow once / Decline for `first-contact` senders too
+#### Scenario: Prompting mail shows hint and two options
 
-#### Scenario: Trust this peer persists via entered passcode
-- **WHEN** the user enters a matching passcode twice for a `first-contact` sender
-- **THEN** the adapter runs `trust add --from <sender>` with the passcode only in child env, a grant exists, and later mail renders `trusted`; the passcode appears in no log, notify, or delivered content
+- **WHEN** first-contact or unverified mail prompts
+- **THEN** the title contains the terminal hint and options are exactly Allow once / Decline
 
-#### Scenario: Persistence failure degrades to Allow once
-- **WHEN** `trust add` fails (e.g. `PASSCODE_MISMATCH`)
-- **THEN** the mail is still delivered (Allow-once semantics), the user is notified the grant was not recorded, and no passcode reset is attempted
+#### Scenario: No passcode is collected by the adapter
+
+- **WHEN** any prompting state is shown
+- **THEN** `ctx.ui.input` is never called and no grant is recorded by choosing Allow once
 
 ### Requirement: Adapter Invariants and Privacy Preserved
 The pi gate SHALL NOT add network imports or shell execution (only `execFile`/`execFileSync`, zero `node:http/https/net/tls/dgram/dns`, no `fetch`). Accepted prompting mail SHALL carry an out-of-envelope `[agent-bus ui-decision: ...]` line. `trust.py`/`trust_state()` SHALL be unchanged; passcodes SHALL never appear in logs, notifies, delivered content, or audit text beyond existing core audit events (`trust.trust`).
