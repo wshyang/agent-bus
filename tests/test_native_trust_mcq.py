@@ -20,7 +20,7 @@ if str(SRC_DIR) not in sys.path:
 from agent_bus import cli, trust  # noqa: E402
 from agent_bus.db import open_db  # noqa: E402
 from agent_bus.firewall import format_coalesced_digest, format_untrusted_message  # noqa: E402
-from agent_bus.messaging import fetch_inbox, register_session, send_message  # noqa: E402
+from agent_bus.messaging import ack_messages,  fetch_inbox, register_session, send_message  # noqa: E402
 
 PROJ = "proj-mcq"
 A, X, C = "claude:sender-a", "agy:recipient-x", "pi:intruder-c"
@@ -209,6 +209,29 @@ class RenderedAndMarkTests(_McqCase):
         self.assertEqual(states[n1], "acked")
         self.assertEqual(states[n2], "queued")
         self.assertEqual(states[q1], "queued")
+
+    def test_mark_ids_never_regresses_acked_mention(self) -> None:
+        # F1 regression: selective --mark-ids must not regress an already-acked
+        # board_mentions row back to delivered.
+        res = send_message(
+            self.conn, from_session=A, to_target=f"board:{PROJ}", kind="query",
+            subject="ACK-REGRESS-1", body="hi @recipient-x", project=PROJ,
+            caller_verified=True, root=self.root,
+        )
+        mid = res["id"]
+        acked = ack_messages(self.conn, session_id=X, message_ids=[mid], now=1000)
+        self.assertGreaterEqual(int(acked), 1)
+        before = self.conn.execute(
+            "SELECT state FROM board_mentions WHERE message_id = ? AND session_id = ?",
+            (mid, X),
+        ).fetchone()[0]
+        self.assertEqual(before, "acked")
+        fetch_inbox(self.conn, session_id=X, mark_message_ids=[mid], mark_delivered=False, now=1001)
+        after = self.conn.execute(
+            "SELECT state FROM board_mentions WHERE message_id = ? AND session_id = ?",
+            (mid, X),
+        ).fetchone()[0]
+        self.assertEqual(after, "acked")
 
 
 if __name__ == "__main__":

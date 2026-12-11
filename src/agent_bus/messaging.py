@@ -1714,7 +1714,7 @@ def fetch_inbox(
                 )
                 conn.execute(
                     f"UPDATE board_mentions SET state = 'delivered', delivered_at = ? "
-                    f"WHERE session_id = ? AND message_id IN ({_qm})",
+                    f"WHERE session_id = ? AND state = 'queued' AND message_id IN ({_qm})",
                     [ts, session_id, *_chunk],
                 )
             for m in msgs:

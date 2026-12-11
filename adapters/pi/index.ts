@@ -204,14 +204,15 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 		} else if (promptingAll.length === 0) {
-			// No prompting mail: deliver exactly the fetch-1 messages (no second-fetch race).
-			if (msgs.length && msgs.every((m) => renderedOf(m))) {
-				content = msgs.map(renderedOf).join("\n\n");
-				count = msgs.length;
+			// No prompting mail: deliver the rendered subset of fetch-1 (no second-fetch race).
+			const withRendered = msgs.filter((m) => renderedOf(m));
+			if (withRendered.length) {
+				content = withRendered.map(renderedOf).join("\n\n");
+				count = withRendered.length;
 				if (content) {
 					deliverContent(content, count, hadUrgent);
 					content = "";
-					await markIds(msgs.map(idOf).filter(Boolean));
+					await markIds(withRendered.map(idOf).filter(Boolean));
 				}
 			}
 		} else {
@@ -251,16 +252,18 @@ export default function (pi: ExtensionAPI) {
 				const options = ["Allow once", "Decline"];
 				let choice: string | undefined;
 				let timer: ReturnType<typeof setTimeout> | undefined;
+				let raceTimedOut = false;
 				try {
 					choice = await Promise.race([
 						ctx.ui.select(title, options, { signal: promptAbort.signal, timeout: PROMPT_TIMEOUT_MS }),
-						new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), PROMPT_TIMEOUT_MS); }),
+						new Promise<undefined>((resolve) => { timer = setTimeout(() => { raceTimedOut = true; resolve(undefined); }, PROMPT_TIMEOUT_MS); }),
 					]);
 				} catch {
 					choice = undefined;
 				} finally {
 					if (timer) clearTimeout(timer);
 				}
+				if (raceTimedOut) promptAbort.abort();
 				if (choice !== "Allow once" && choice !== "Decline") {
 					for (const m of smsgs) skippedIds.add(idOf(m));
 					break;
