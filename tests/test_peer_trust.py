@@ -295,7 +295,7 @@ class FramingTests(unittest.TestCase):
     def test_first_contact_and_reset_notes(self) -> None:
         out = format_untrusted_message({**self.BASE, "body": "hi", "trust": {"state": "first-contact", "reset": True}})
         self.assertTrue(out.split("\n")[0].endswith("trust=first-contact]"))
-        self.assertIn("FIRST-CONTACT", out)
+        self.assertIn("TRUST PROMPT:", out)
         self.assertIn("RESET", out)
 
     def test_unverified_header_unchanged(self) -> None:

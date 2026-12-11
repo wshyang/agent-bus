@@ -79,6 +79,30 @@ function runBusAsync(args: string[], cb?: (out: string | null) => void): void {
 	);
 }
 
+function runBus(args: string[], extraEnv?: Record<string, string>): Promise<string | null> {
+	return new Promise((resolve) => {
+		execFile(
+			busBin(),
+			args,
+			{ encoding: "utf-8", timeout: 5_000, env: extraEnv ? { ...process.env, ...extraEnv } : process.env },
+			(err, stdout) => resolve(err ? null : stdout.trim()),
+		);
+	});
+}
+
+function sanitizePreview(text: string, max: number): string {
+	const cleaned = text
+		.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+		.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+	return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
+}
+
+function isPromptingState(state: unknown): boolean {
+	return state === "first-contact" || state === "unverified";
+}
+
 export default function (pi: ExtensionAPI) {
 	let sessionId = "";
 	let listenMode: "off" | "normal" | "all" = "off";
@@ -93,6 +117,11 @@ export default function (pi: ExtensionAPI) {
 	let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
 	let pendingUrgent = false;
 	let pendingQueueWakes: SpoolWake[] = [];
+	let promptPending = false;
+	let promptDirty = false;
+	let promptAbort: AbortController | undefined;
+	const skippedIds = new Set<string>();
+	const PROMPT_TIMEOUT_MS = 120_000;
 	const seenIds = new Set<string>();
 	let busy = false;
 	let pendingCompact = false;
@@ -121,10 +150,189 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	function deliverContent(content: string, count: number, urgent: boolean): void {
+		pi.sendMessage(
+			{ customType: "agent-bus", content, display: true, details: { count, urgent, sessionId } },
+			{ triggerTurn: true, deliverAs: urgent ? "steer" : "followUp" },
+		);
+	}
+
+	async function markIds(ids: string[]): Promise<void> {
+		if (!ids.length) return;
+		await runBus(["--session", sessionId, "--json", "inbox", "--unread-only", "--no-mark", "--mark-ids", ids.join(",")]);
+	}
+
+	async function collectPasscode(ctx: ExtensionContext): Promise<{ ok: boolean; aborted: boolean; passcode?: string }> {
+		const opts = { signal: promptAbort?.signal, timeout: PROMPT_TIMEOUT_MS };
+		let a: string | undefined;
+		let b: string | undefined;
+		try {
+			a = await ctx.ui.input("Trust this peer: enter your @trust passcode (pi input cannot mask typing)", "passcode", opts);
+			if (a === undefined) return { ok: false, aborted: true };
+			b = await ctx.ui.input("Trust this peer: re-enter the passcode to confirm", "passcode again", opts);
+			if (b === undefined) return { ok: false, aborted: true };
+		} catch {
+			return { ok: false, aborted: true };
+		}
+		if (!a || a !== b) return { ok: false, aborted: false };
+		return { ok: true, aborted: false, passcode: a };
+	}
+
+	async function processFlush(hadUrgent: boolean, queueWakes: SpoolWake[]): Promise<void> {
+		const unread = ["--session", sessionId, "--json", "inbox", "--unread-only"];
+		const parseInbox = (raw: string | null): { count: number; digest: string; messages: any[] } => {
+			let count = 0;
+			let digest = "";
+			let messages: any[] = [];
+			if (raw) {
+				try {
+					const parsed = JSON.parse(raw);
+					count = Number(parsed?.count ?? 0);
+					if (typeof parsed?.digest === "string") digest = parsed.digest;
+					if (Array.isArray(parsed?.messages)) messages = parsed.messages;
+				} catch {
+					// Ignore JSON parse errors.
+				}
+			}
+			return { count, digest, messages };
+		};
+		const renderedOf = (m: any): string => (typeof m?.rendered === "string" ? m.rendered : "");
+		const idOf = (m: any): string => String(m?.id ?? "");
+
+		const first = parseInbox(await runBus([...unread, "--no-mark"]));
+		const msgs = first.messages;
+		const promptingAll = msgs.filter((m) => isPromptingState(m?.trust?.state));
+		const prompting = promptingAll.filter((m) => !skippedIds.has(idOf(m)));
+		const hasUI = !!lastCtx?.hasUI;
+		let content = "";
+		let count = 0;
+
+		if (!hasUI) {
+			// Headless: inject only non-prompting mail; prompting mail stays queued.
+			const fast = msgs.filter((m) => !isPromptingState(m?.trust?.state) && renderedOf(m));
+			if (fast.length) {
+				content = fast.map(renderedOf).join("\n\n");
+				count = fast.length;
+				if (content) {
+					deliverContent(content, count, hadUrgent);
+					content = "";
+					await markIds(fast.map(idOf).filter(Boolean));
+				}
+			}
+		} else if (promptingAll.length === 0) {
+			// No prompting mail: today's digest path, byte-identical.
+			const second = parseInbox(await runBus([...unread, "--auto-ack-info"]));
+			if (second.count > 0 && second.digest && second.digest !== "(inbox empty)") {
+				content = second.digest;
+				count = second.count;
+			}
+		} else {
+			// Fast-path non-prompting mail first so prompts never block it.
+			const fast = msgs.filter((m) => !isPromptingState(m?.trust?.state) && renderedOf(m));
+			if (fast.length) {
+				deliverContent(fast.map(renderedOf).join("\n\n"), fast.length, hadUrgent);
+				await markIds(fast.map(idOf).filter(Boolean));
+			}
+			const bySender = new Map<string, any[]>();
+			for (const m of prompting) {
+				const sender = String(m?.from_session ?? "?");
+				const arr = bySender.get(sender) ?? [];
+				arr.push(m);
+				bySender.set(sender, arr);
+			}
+			promptAbort = new AbortController();
+			const acceptedBlocks: string[] = [];
+			const acceptedIds: string[] = [];
+			const declinedIds: string[] = [];
+			for (const [sender, smsgs] of bySender) {
+				const ctx = lastCtx;
+				if (!ctx?.ui) break;
+				const firstContact = smsgs.some((m) => m?.trust?.state === "first-contact");
+				const attested = smsgs.some((m) => Number(m?.sender_verified) === 1);
+				const sample: any = smsgs[0];
+				const title = [
+					`agent-bus: untrusted mail from ${sanitizePreview(sender, 80)} (${attested ? "attested" : "UNATTESTED"})`,
+					`Subject: ${sanitizePreview(String(sample?.subject ?? ""), 100)}`,
+					`Preview: ${sanitizePreview(String(sample?.body ?? ""), 160)}`,
+					`${smsgs.length} message(s) from this sender. Choose how to proceed:`,
+				].join("\n");
+				const canTrust = firstContact && typeof ctx.ui.input === "function";
+				const options = canTrust ? ["Allow once", "Decline", "Trust this peer"] : ["Allow once", "Decline"];
+				let choice: string | undefined;
+				try {
+					choice = await ctx.ui.select(title, options, { signal: promptAbort.signal, timeout: PROMPT_TIMEOUT_MS });
+				} catch {
+					choice = undefined;
+				}
+				if (choice === undefined) {
+					for (const m of smsgs) skippedIds.add(idOf(m));
+					break;
+				}
+				if (choice === "Decline") {
+					for (const m of smsgs) declinedIds.push(idOf(m));
+					continue;
+				}
+				let label = "Allow once";
+				if (choice === "Trust this peer") {
+					const got = await collectPasscode(ctx);
+					if (got.aborted) {
+						for (const m of smsgs) skippedIds.add(idOf(m));
+						break;
+					}
+					if (got.ok && got.passcode) {
+						const out = await runBus(
+							["--session", sessionId, "trust", "add", "--from", sender],
+							{ AGENT_BUS_PASSCODE: got.passcode },
+						);
+						if (out !== null) label = "Trust this peer";
+						else notify(ctx, `agent-bus: could not record trust for ${sender}; allowing once`, "warning");
+					} else {
+						notify(ctx, "agent-bus: passcodes did not match; allowing once", "warning");
+					}
+				}
+				acceptedBlocks.push(`[agent-bus ui-decision: user chose ${label} for ${sender}]`);
+				for (const m of smsgs) {
+					acceptedIds.push(idOf(m));
+					const r = renderedOf(m);
+					if (r) acceptedBlocks.push(r);
+				}
+			}
+			promptAbort = undefined;
+			if (acceptedBlocks.length) {
+				content = acceptedBlocks.join("\n\n");
+				count = acceptedIds.length;
+			}
+			const toMark = [...acceptedIds, ...declinedIds].filter(Boolean);
+			if (content) {
+				deliverContent(content, count, hadUrgent);
+				content = "";
+			}
+			if (toMark.length) await markIds(toMark);
+		}
+
+		if (!content && queueWakes.length > 0 && sessionMode === "subagent-host") {
+			const summaryLines = queueWakes.map(
+				(q) => `- [${q.priority ?? "normal"}] ${q.to_target}: ${q.subject ?? "(task)"} (id=${q.id})`,
+			);
+			content = [
+				`[agent-bus queue-wake count=${queueWakes.length}]`,
+				"New queued task(s) match your subagent-host role. Run `agent-bus claim` to claim one atomically and delegate to a fresh native subagent.",
+				...summaryLines,
+				"[/agent-bus]",
+			].join("\n");
+			count = queueWakes.length;
+		}
+		if (content) deliverContent(content, count, hadUrgent);
+	}
+
 	function flushDeliveries(urgent: boolean): void {
 		if (coalesceTimer) {
 			clearTimeout(coalesceTimer);
 			coalesceTimer = undefined;
+		}
+		if (promptPending) {
+			promptDirty = true;
+			return;
 		}
 		const hadUrgent = urgent || pendingUrgent;
 		pendingUrgent = false;
@@ -135,51 +343,18 @@ export default function (pi: ExtensionAPI) {
 		if (listenMode === "off" && !hadUrgent) return;
 		if (listenMode === "off" && sessionMode !== "subagent-host") return;
 
-		runBusAsync(
-			["--session", sessionId, "--json", "inbox", "--unread-only", "--auto-ack-info"],
-			(raw) => {
-				let content = "";
-				let count = 0;
-				if (raw) {
-					try {
-						const parsed = JSON.parse(raw);
-						count = Number(parsed?.count ?? 0);
-						if (count > 0 && typeof parsed?.digest === "string") {
-							content = parsed.digest;
-						}
-					} catch {
-						// Ignore JSON parse errors.
-					}
+		promptPending = true;
+		void processFlush(hadUrgent, queueWakes)
+			.catch(() => {
+				// Bus errors leave mail queued for the next flush.
+			})
+			.finally(() => {
+				promptPending = false;
+				if (promptDirty) {
+					promptDirty = false;
+					flushDeliveries(false);
 				}
-
-				if (!content && queueWakes.length > 0 && sessionMode === "subagent-host") {
-					const summaryLines = queueWakes.map(
-						(q) => `- [${q.priority ?? "normal"}] ${q.to_target}: ${q.subject ?? "(task)"} (id=${q.id})`,
-					);
-					content = [
-						`[agent-bus queue-wake count=${queueWakes.length}]`,
-						"New queued task(s) match your subagent-host role. Run `agent-bus claim` to claim one atomically and delegate to a fresh native subagent.",
-						...summaryLines,
-						"[/agent-bus]",
-					].join("\n");
-					count = queueWakes.length;
-				}
-
-				if (!content) return;
-				pi.sendMessage(
-					{
-						customType: "agent-bus",
-						content,
-						display: true,
-						details: { count, urgent: hadUrgent, sessionId },
-					},
-					{
-						triggerTurn: true,
-						deliverAs: hadUrgent ? "steer" : "followUp",
-					},
-				);
-			},
-		);
+			});
 	}
 
 	function scheduleDelivery(rec: SpoolWake): void {
@@ -187,6 +362,7 @@ export default function (pi: ExtensionAPI) {
 		if (rec.id) {
 			if (seenIds.has(rec.id)) return;
 			seenIds.add(rec.id);
+			if (!skippedIds.has(rec.id)) skippedIds.clear();
 		}
 		if (rec.target_type === "queue") {
 			pendingQueueWakes.push(rec);
@@ -380,6 +556,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_start", async (_event, ctx) => {
+		skippedIds.clear();
 		busy = true;
 		lastCtx = ctx;
 		if (sessionId) runBusAsync(["--session", sessionId, "heartbeat", "--status", "busy"]);
@@ -394,6 +571,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
+		try { promptAbort?.abort(); } catch { /* ignore */ }
 		cleanup();
 		if (sessionId) {
 			runBusSync(["--session", sessionId, "deregister"]);
