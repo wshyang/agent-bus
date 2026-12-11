@@ -26,8 +26,13 @@ or stage the file somewhere readable and retry.
   later bare re-registers.
 - `send`, `reply`, and board `post` validate attached artifacts
   against each direct recipient's capability + `cwd`. Board posts
-  are gated only through mentioned recipients; unmentioned board
-  posts are never blocked by this guard.
+  are gated only through mentioned recipients (reusing the
+  delivery mention resolution); unmentioned board posts are
+  never blocked by this guard. Direct reply is covered via the
+  send path (including live-leader reroute). `fanout` slices and
+  `handoff` reassignments check their carried artifacts against
+  resolved direct/alias recipients. `project:*` broadcast sends
+  are explicitly not gated (announcement semantics).
 - A path is readable by a restricted recipient iff it resolves
   under the recipient's `cwd` or under `<bus_root>/artifacts/`
   (where `stage-artifact` writes — readable even in agy's sandbox).
@@ -43,8 +48,9 @@ or stage the file somewhere readable and retry.
 - `src/agent_bus/firewall.py`: capability resolution + path
   predicate + guard raising the error (stdlib only).
 - `src/agent_bus/messaging.py`: `register_session` resolves/stores
-  the capability; guard call sites in `send_message`,
-  `reply_message`, `post_board_message`.
+  the capability; guard call sites in `send_message` (covers
+  direct `reply_message` via delegation), `post_board_message`,
+  `fanout_tasks`, `handoff_task`.
 - `src/agent_bus/cli.py`: `--read-outside-cwd` /
   `--no-read-outside-cwd` on `register`;
   `--allow-unreadable-artifacts` on `send` / `reply` / `post`.
@@ -56,6 +62,9 @@ or stage the file somewhere readable and retry.
 - No claim-time re-check for `queue:any/*` targets (claimer is
   unknown at send time; see design Q2).
 - No blocking of unmentioned board posts.
+- No gating of `project:*` broadcast sends (announcement
+  semantics; one restricted peer must not block a project-wide
+  announcement).
 - No environment-variable override at register (the agy hook
   registers bare and gets the restricted default, which is the
   desired behavior).

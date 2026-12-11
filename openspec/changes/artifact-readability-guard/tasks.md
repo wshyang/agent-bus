@@ -31,14 +31,25 @@ for the follow-up implementation task.
   (`<cwd>/.agent-bus/handoff/`, `stage-artifact --name <slug> <
   <file>`). Unrestricted recipients short-circuit.
 - [ ] 2.2 Wire into `send_message` direct path (post-resolution,
-  pre-insert; skip self-send) and `reply_message` direct path.
-  Add `allow_unreadable_artifacts: bool = False` param; bypassed
-  recipient ids recorded as `artifact_guard_bypassed` in result.
-- [ ] 2.3 Wire into `post_board_message`: check only resolved
-  mentioned recipients (alias/<harness>:<id> via existing
-  `extract_mentions`); unregistered mentions skipped; board
-  replies covered via parent-author mention.
-- [ ] 2.4 CLI: add `--allow-unreadable-artifacts` to `send`,
+  pre-insert; skip self-send). NO second check in
+  `reply_message`: direct reply delegates to `send_message`
+  (incl. live-leader reroute) — thread only
+  `allow_unreadable_artifacts: bool = False` through it.
+  Bypassed recipient ids recorded as `artifact_guard_bypassed`
+  in result. `project:*` broadcast branch explicitly skipped
+  (documented in code comment).
+- [ ] 2.3 Wire into `post_board_message`: check the session rows
+  for the ids returned by existing `_resolve_mention_recipients`
+  (delivery parity; offline skipped, stopped checked);
+  unregistered mentions keep existing behavior; board replies
+  covered via parent-author mention.
+- [ ] 2.4 Wire into `fanout_tasks` (direct INSERTs, not
+  `send_message`): check `shared_artifacts` against resolved
+  direct/alias recipient inside the tx before slice inserts;
+  queue targets skipped. Wire into `handoff_task`: check
+  `merged_artifacts` against resolved direct/alias recipient;
+  queue targets skipped; no bypass flag in v1.
+- [ ] 2.5 CLI: add `--allow-unreadable-artifacts` to `send`,
   `reply`, `post` subparsers; thread through.
 
 ## 3. Tests
@@ -49,14 +60,22 @@ for the follow-up implementation task.
 - [ ] 3.2 Direct guard: restricted+outside rejected (exit 2,
   `ARTIFACT_OUTSIDE_RECIPIENT_CWD`, nothing stored), inside-cwd
   allowed, staged (`artifacts_dir`) allowed, unrestricted
-  allowed, self-send allowed, symlinked `/tmp` no false positive.
+  allowed, self-send allowed, symlinked `/tmp` no false
+  positive, direct reply gated (incl. rerouted leader target),
+  `project:*` broadcast not gated.
 - [ ] 3.3 Board guard: mentioned restricted blocks, unmentioned
   restricted does not, board reply to restricted parent author
-  blocked, unregistered mention skipped.
-- [ ] 3.4 Contract: error message contents (recipient/cwd/paths/
+  blocked, unregistered mention skipped, stopped mentioned
+  restricted blocks, offline mentioned restricted skipped.
+- [ ] 3.4 Fanout/handoff: fanout to restricted alias with
+  outside fork-pack artifact rejected + nothing stored; staged
+  brief passes; handoff to restricted recipient with unreadable
+  carried artifact rejected.
+- [ ] 3.5 Contract: error message contents (recipient/cwd/paths/
   both retries); bypass flag allows + records
   `artifact_guard_bypassed`; missing artifact still
-  `ARTIFACT_NOT_FOUND`; blank-cwd restricted fails closed.
-- [ ] 3.5 Full suite: `python3 -m unittest discover -s tests`
+  `ARTIFACT_NOT_FOUND`; blank-cwd restricted fails closed for
+  cwd paths but staged artifacts still allowed.
+- [ ] 3.6 Full suite: `python3 -m unittest discover -s tests`
   green (note: machine load may require splitting slow files;
   accounting must cover every test file).
