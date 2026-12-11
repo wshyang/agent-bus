@@ -90,19 +90,49 @@ with unreadable paths. Call sites in `messaging.py`:
   resolved, before insert. Board targets delegate to
   `post_board_message` (existing branch), so they are covered by
   the board rule below, not double-checked.
-- `reply_message` direct path: same check on the resolved
-  recipient. Board replies flow through `post_board_message`.
-- `post_board_message`: after `extract_mentions` and envelope
-  validation, resolve each mention token to its session row in
-  the project (alias or exact session id) and check only those
-  rows. Unregistered mentions are skipped (no row, no known
-  `cwd`/capability; `allow_unregistered_mentions` behavior is
-  unchanged). Posts with no restricted mention are never blocked.
+- `send_message` `project:*` broadcast (per-peer inserts at
+  `messaging.py:1219-1291`): explicitly SKIPPED, documented.
+  Broadcast is announcement semantics (like an unmentioned board
+  post): one restricted peer must not block a whole-project
+  announcement, and the sender intent is "whoever is listening".
+- `reply_message` direct path: NO second check. Direct reply
+  delegates to `send_message` (`messaging.py:1546`), including
+  the `task.result` live-leader reroute (`messaging.py:1524-1544`),
+  so the guard in `send_message` covers direct reply and the
+  reroute automatically — evaluated against the actual
+  (possibly rerouted) recipient. `reply_message` only threads
+  the `allow_unreadable_artifacts` parameter through. Board
+  replies flow through `post_board_message` as before.
+- `post_board_message`: run the check on the exact recipient
+  ids returned by the existing `_resolve_mention_recipients`
+  (`messaging.py:817-858`, call site `:944`) — load those
+  session rows, check those. No second resolution query: this
+  guarantees delivery parity (alias reclaims, prefix
+  resolution) and inherits its semantics: `offline` rows are
+  skipped, `stopped` rows are eligible and therefore checked.
+  Unregistered mentions keep existing `allow_unregistered`
+  behavior. Posts with no restricted mention never blocked.
+- `fanout_tasks` (`messaging.py:2105`): does NOT route through
+  `send_message` — slice rows are inserted directly (loop at
+  `messaging.py:~2302`) with `artifacts_json = shared_artifacts`
+  (staged brief + fork-pack artifacts; fanout has no user
+  `--artifact` parameter). Add the check inside `fanout_tasks`
+  after `resolved_to` resolution (direct/alias targets only),
+  inside the transaction before slice inserts; on violation the
+  tx aborts and nothing is stored (board summary included).
+  Queue targets have no resolved recipient yet: skipped (Q2).
+  The staged brief lives under `artifacts_dir` and passes by
+  D4; fork-pack artifacts are the gated case.
+- `handoff_task` (`messaging.py:1947`): reassigns an existing
+  message whose `artifacts_json` (plus fork-pack additions,
+  `merged_artifacts` at `messaging.py:~2014`) travels to the new
+  recipient. Add the same check against `resolved_to` for
+  direct/alias targets after resolution; queue targets skipped
+  (Q2). No bypass flag on handoff in v1 (internal-artifact
+  flow; stage/copy first, then hand off).
 - Self-send (`recipient == sender`) skips the check: the sender
   attached the path itself; the guard exists for cross-agent
   handoffs.
-- `fanout` sends per-target via `send_message`, so slices to
-  restricted recipients are gated individually by construction.
 
 ### D4 — Path rule
 
@@ -113,17 +143,26 @@ already resolved the artifact, but recipient `cwd` and
 `artifacts_dir` are resolved too, neutralizing macOS
 `/tmp` -> `/private/tmp` symlink differences. Staged artifacts
 (`<ts>_<slug>` files under `artifacts_dir`) pass by the second
-clause for every recipient, restricted or not.
+clause for every recipient, restricted or not. The artifacts-dir
+clause assumes the default bus root under `/tmp`
+(`/tmp/agent-bus-$UID`), readable in the agy Standard Sandbox
+per the brief; a custom `AGENT_BUS_DIR` outside readable space
+weakens this clause to cwd-only in practice. A staged artifact
+under `artifacts_dir` stays readable even when the recipient
+`cwd` is blank: the fail-closed blank-cwd rule (D5) governs
+only the cwd clause, never the artifacts-dir clause.
 
 ### D5 — Fail-safe edges
 
 - Artifact missing/not a file: existing `ARTIFACT_NOT_FOUND`
   from `validate_artifacts` fires first (E6). Unchanged.
 - Recipient `cwd` blank in meta/row terms (only possible via
-  manual DB edits; E4): fail closed — a restricted recipient with
-  no verifiable `cwd` reads nothing, and the error says so.
-  Silently allowing would defeat the guard exactly where the
-  data is already corrupt.
+  manual DB edits; E4): fail closed for the cwd clause — a
+  restricted recipient with no verifiable `cwd` reads nothing
+  via cwd, and the error says so. The `artifacts_dir` clause
+  still applies (D4): staged artifacts remain readable.
+  Silently allowing cwd reads would defeat the guard exactly
+  where the data is already corrupt.
 - Recipient row unresolvable (unknown target): existing target
   resolution errors take precedence; the guard runs only after
   successful resolution.
@@ -142,7 +181,7 @@ pre-spool).
 Escape hatch: `--allow-unreadable-artifacts` on `send` / `reply` /
 `post` (threaded as `allow_unreadable_artifacts: bool = False`).
 Assessed as necessary, not harmful: legitimate cases exist where
-the band `cwd` is stale (session resumed elsewhere) and the
+the recorded `cwd` is stale (session resumed elsewhere) and the
 sender knows the path is readable. It is sender-explicit, off by
 default, and bypassed recipients are recorded in the returned
 message dict as `artifact_guard_bypassed: [session_id, ...]` so
@@ -160,17 +199,14 @@ resolved capability is also surfaced in the `whoami` session
 payload (computed field, not stored separately) so senders can
 pre-check without a failed send.
 
-## Open Questions for Adversarial Review
+## Review Resolutions (Round 1)
 
-- Q1 Stopped/offline restricted mention on a board post: checking
-  its (stale) `cwd` may block a post the resumed session could
-  read after re-registering elsewhere. Proposal: check any
-  resolved row regardless of status (cwd stays meaningful);
-  attackers: argue skip-non-live vs current proposal.
-- Q2 `queue:any/<role>` targets: claimer unknown at send time, so
-  the guard cannot run. Proposal: skip (documented non-goal);
-  a claim-time check is a possible follow-up change.
-- Q3 Mention resolution by alias when the alias was reclaimed:
-  guard uses the row resolved at send time in that project —
-  the same row delivery would use. Confirm no cheaper correct
-  source exists.
+- Q1/Q3 RESOLVED by construction: reusing
+  `_resolve_mention_recipients` (`messaging.py:817-858`) means
+  the guard checks exactly the rows delivery resolves —
+  `offline` rows skipped, `stopped` rows checked, alias
+  reclaims resolve identically. No separate policy needed.
+- Q2 RESOLVED (agreed skip): `queue:any/<role>` claimer is
+  unknown at send/fanout/handoff time, so those targets skip
+  the guard in v1 (documented non-goal). A claim-time check is
+  a possible follow-up change.
