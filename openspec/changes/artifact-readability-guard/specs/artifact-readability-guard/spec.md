@@ -130,7 +130,9 @@ direct/alias recipient before inserting slices; on violation
 nothing is stored. `handoff` SHALL check carried artifacts
 against the new direct/alias recipient. Queue targets SHALL
 be skipped in both. The staged brief under
-`<bus_root>/artifacts/` always passes.
+`<bus_root>/artifacts/` always passes. Fanout/handoff error
+hints SHALL also include: recipient re-registers from its
+workspace.
 
 #### Scenario: Fanout to restricted alias with outside fork artifact blocked
 - **WHEN** fanout targets a restricted alias and the fork pack carries an artifact outside its cwd

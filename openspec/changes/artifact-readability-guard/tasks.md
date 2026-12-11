@@ -3,6 +3,14 @@
 Planning-only change. Implementation order below is the contract
 for the follow-up implementation task.
 
+## 0. Empirical gate
+
+- [x] 0.1 H1 proven (2026-12-12): live agy Standard Sandbox
+  session reads both `<bus_root>/artifacts/` files and its
+  registered workspace cwd (EXIT 0 on both probes).
+  Recorded as design.md Evidence E9. Re-run if agy sandbox
+  semantics change.
+
 ## 1. Capability storage and registration
 
 - [ ] 1.1 Add `RESTRICTED_HARNESSES = {"agy"}` and
