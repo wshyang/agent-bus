@@ -61,7 +61,13 @@ query excludes self), returning warning strings with stable code prefixes:
   (`status NOT IN ('offline','stopped')`, same project, newest `last_seen`
   first, examined up to 20) whose repo root differs from this cwd's root
   (both-`None` counts as differing only when raw cwds differ). One warning max,
-  naming the first mismatching peer.
+  naming the first mismatching peer. **Subprocess budget (hook timeouts):**
+  peer cwds are deduplicated before any `detect_repo_root` call;
+  `peer.cwd == eff_cwd` is an instant match with zero subprocesses; at most
+  **5 distinct** peer `detect_repo_root` calls are made (plus one for `eff_cwd`,
+  computed once and reused). `_git_stdout` already fails open with a 2s timeout
+  (`paths.py:109-123`); a peer whose root cannot be resolved within budget is
+  skipped as no-evidence, never blocking `register`.
 
 Contract: registration **always succeeds**; `out["warnings"]` is added only when
 non-empty (conditional key, `resume_brief` precedent); CLI `register` prints one
@@ -78,22 +84,29 @@ rows) is new schema for a launch-time signal.
 One SQL scan in `analyze_stalls`, disjoint from check #3 by construction:
 
 ```sql
-SELECT m.id, m.resolved_to, m.from_session, m.delivered_at, m.subject, s.status
+SELECT m.id, m.resolved_to, m.from_session, m.delivered_at, m.created_at,
+       m.subject, s.status
 FROM messages m JOIN sessions s ON s.session_id = m.resolved_to
-WHERE m.project = ? AND m.kind = 'task.assign' AND m.state = 'delivered'
-  AND m.priority != 'low' AND m.delivered_at IS NOT NULL
-  AND (? - m.delivered_at) >= ?            -- ack_threshold, reused
+WHERE m.project = ? AND m.kind = 'task.assign'
+  AND m.state IN ('queued', 'delivered')
+  AND m.priority != 'low'
+  AND (? - COALESCE(m.delivered_at, m.created_at)) >= ?   -- ack_threshold, reused
   AND s.status IN ('stopped','offline')
 ```
 
 Finding: `severity='high'`, fingerprint `[message_id, session_id]`, summary
 names session, status, assigner and age ("… holds unacked task.assign <id>
-from <assigner> for <age>s"), `unstick_target = live_master` (may be `None`),
-evidence `{session_id, status, message_id, assigner, delivered_at}`.
-`queued` is excluded (never delivered to anyone yet), `orphaned` excluded
-(recipient already given up), `claimed` impossible for stopped/offline rows
-(deregister resets claims). Existing fingerprint/cooldown nudge machinery
-applies unchanged — no new delivery path.
+from <assigner> for <age>s"), evidence `{session_id, status, message_id,
+assigner, waiting_since}` where `waiting_since = COALESCE(delivered_at,
+created_at)`. `unstick_target = live_master`, falling back to the assigner
+(`from_session`) when the assigner is live, else `None` — so the no-leader
+(F3) case still names an actionable target. `queued` is **included**: direct
+assigns resolve their recipient at send time, so a reviewer that crashes
+before its hook ever fetches the inbox leaves the assign `queued` forever —
+exactly the invisible case this check exists for. `orphaned` stays excluded
+(recipient already given up); `claimed` is impossible for stopped/offline
+rows (deregister resets claims). Existing fingerprint/cooldown nudge
+machinery applies unchanged — no new delivery path.
 
 ### 3. Noise filtering — peers already satisfied; monitor drops subagents (F7)
 - **Peers: no behavior change.** Verified default already hides offline +
@@ -136,11 +149,24 @@ schema work. Per adapter at base → planned:
 
 Visibility: peers text already prints `model=` (pin with a test). Monitor: the
 CLI handler (not `analyze_stalls`, whose list return shape is load-bearing for
-daemon/notify callers) adds one aggregate computation —
-`SELECT harness, model, COUNT(*) FROM sessions WHERE project=? AND model IS NOT NULL GROUP BY 1,2` —
+daemon/notify callers) adds one aggregate computation scoped to the **live
+non-subagent** set (same population as `analyze_stalls`'s evidence set, and
+computed after `analyze_stalls` has run `reap_stale`, so offline/stopped/
+subagent rows never pollute the picture):
+`SELECT harness, model, COUNT(*) FROM sessions WHERE project=? AND model IS NOT NULL AND status NOT IN ('offline','stopped') AND role != 'subagent' GROUP BY 1,2` —
 rendered as a `models: <harness>=<model>,...` text line and an additive
 `"model_diversity"` JSON key, both omitted when empty. Mid-session model changes
 keep flowing through the existing `listen --model` update path.
+
+Model-string safety (verified by execution against `validate_model`):
+`identity.MODEL_RE = ^[A-Za-z0-9._:/-]{1,128}$` **accepts** real multi-segment
+ids such as `openrouter/meta/muse-ember-1.1:free`, but raises `ValueError`
+above 128 chars or on invalid characters — and `register_session` propagates
+that, which would break a hook-launched registration. Therefore every adapter
+path that newly sources a live model (pi `ctx.model`, claude hook payload)
+preflights `^[A-Za-z0-9._:/-]{1,128}$` client-side and **omits** `--model`
+when it does not match; registration itself can never break on a weird model
+string. (Pre-existing env paths are unchanged.)
 
 Sequencing note: if `pi-fleet-model-switch` (uncommitted in the primary
 checkout at proposal time) lands first, pi's live-model preference is already
