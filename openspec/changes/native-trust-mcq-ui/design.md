@@ -18,13 +18,33 @@
 - `format_coalesced_digest` unchanged: it formats each message via `format_untrusted_message`, so digests inherit the note per qualifying message. Repeated identical notes inside one large digest are accepted for v1 (consistent, greppable); de-duplication is out of scope.
 - SKILL.md Peer Trust sync is part of implementation tasks (wording parity), not a behavior change.
 
+### 1b. `trust_state()` amendment: passcode-less allow renders `trusted` (`trust.py`)
+
+Verified against HEAD: `trust_state()` currently returns `unverified` at `trust.py:369` (`passcode_ok != 1`) BEFORE ever consulting an `allow` grant for passcode-less mail — the trusted branch at line 353 requires `passcode_ok == 1` and equal non-`None` generations. So "Trust this peer" on the >95% passcode-less flow inserts a grant that is then ignored forever (re-prompt on every message).
+
+Fix (one branch, placed after the trusted branch and project-trust block, immediately before the `passcode_ok != 1` return so deny/project precedence is untouched):
+
+```python
+if (
+    grant is not None
+    and grant["decision"] == "allow"
+    and gen is None
+    and grant["passcode_generation"] is None
+):
+    out.update(state="trusted", grant=int(grant["id"]))
+    return out
+```
+
+Why this is safe: the function's existing top gate already requires `sender_verified == 1` (PID-attested) before any grant lookup, so the branch only fires for attested senders the user explicitly granted; it fails safe in both directions — if the sender later registers a passcode, `gen` becomes `1 != None`, the branch stops matching, and passcode-carrying mail re-prompts as `first-contact` for re-confirmation under the passcode regime. No schema change (both generation columns already exist nullable).
+
 ### 2. Pi gate: structured state, one prompt per batch, fail-open on missing data (`adapters/pi/index.ts`)
 
 - In the inbox callback, parse `messages[].trust.state` in addition to `digest`. Prompting states: `first-contact`, `unverified`. Non-prompting: `trusted`, `project`, `declined`, absent/other (fail-open = today's delivery; the core note in the digest text still instructs the model).
 - If any prompting message exists: collect distinct sender session ids (`from_session`) among them and call `ctx.ui.select(title, ["Trust this peer", "Trust once", "Decline"])` (title names sender(s) + count). The callback becomes async around this one await.
 - Answer semantics (pinned):
   - `Trust once` → deliver digest via existing `pi.sendMessage` path unchanged.
-  - `Decline` **or** `undefined` (dismissed/Esc) → skip `pi.sendMessage` entirely (zero LLM tokens), `ctx.ui.notify` the skipped count + senders. NO `trust deny` call: dismissing one batch is not a durable deny decision; the user can still `trust deny` explicitly. Messages were already fetched by `inbox` (marked delivered there); they remain reviewable via `agent-bus inbox`. (Open question Q2.)
+  - `Decline` **or** `undefined` (dismissed/Esc) → skip ONLY the prompting messages: if the batch has no non-prompting messages, no `pi.sendMessage` at all (zero LLM tokens); if it is mixed, still deliver the `trusted`/`project`/`declined` subset (mechanism below). NO `trust deny` call: dismissing one batch is not a durable deny decision; the user can still `trust deny` explicitly. Messages were already fetched by `inbox` (marked delivered there); skipped ones remain reviewable via `agent-bus inbox`. (Reviewer-confirmed skip-only, Q2.)
+    - Mixed-batch subset mechanism (adapter-side, zero core change): the coalesced digest is deterministic — `[agent-bus coalesced-digest count=N ...]` header, `## Message i/N` blocks in `messages[]` order, `[/agent-bus-digest]` footer (`firewall.py:411-433`); a single-message digest is the bare block. The adapter splits on `## Message ` block boundaries, verifies 1:1 sequential alignment with `messages[]` (count + indices), keeps blocks whose state is non-prompting, renumbers the kept blocks' first lines, and reassembles: exactly 1 kept → deliver that bare block; ≥2 kept → header with adjusted count + renumbered blocks + footer. Defensive fallback: if alignment fails (e.g. a body containing a fake `## Message` line breaking the count), skip the whole batch and notify — never guess which blocks are safe to inject.
   - `Trust this peer` → §3 persistence for each distinct sender, then deliver regardless of persistence outcome.
 - Reentrancy: a `promptPending` flag — flushes arriving while the select is open do not stack prompts; they set a dirty flag and each subsequent flush coalesces downstream as today; exactly one follow-up flush runs after the answer. Queue-wake (subagent-host) content path is untouched and never prompts.
 - Non-UI: `if (!ctx.hasUI) return` before any select — subagents/headless pi keep today's behavior and can never hang.
@@ -39,17 +59,18 @@
 ### 4. Invariants
 
 - Zero network imports; only `execFile`/`execFileSync` + `node:crypto`/`node:fs`/`node:os`/`node:path` (already used). `tests/test_audit_hygiene.py` untouched and green.
-- No schema change, no trust-state/passcode semantics change, no claude/agy adapter change (core note covers them).
+- No schema change and no passcode mechanics change; the single `trust_state()` branch in §1b is the only trust-semantics change. No claude/agy adapter change (core note covers them).
 
 ## Risks / Trade-offs
 
-- **`unverified` prompt frequency in pi**: unattested senders (including queue-claimed mail where `passcode_ok` is NULL) prompt on every batch until trusted. Accepted for v1: that is precisely the mail the owner complained about; "Trust this peer" is the durable escape. (Open question Q4.)
+- **`unverified` prompt frequency in pi**: unattested senders (including queue-claimed mail where `passcode_ok` is NULL) prompt on every batch until trusted. Accepted for v1 (reviewer-confirmed Q4): the owner-complained-about mail is exactly this, and with §1b "Trust this peer" now durably sticks for passcode-less attested senders (project trust covers whole projects too).
 - **Digest note repetition**: one note per qualifying message in a digest. Verbose but consistent; revisit only if digest size becomes a complaint.
 - **Managed `@trust` secret staleness**: if the user resets `@trust` manually, the managed file mismatches forever until deleted — handled by the pinned fallback + notify (no silent reset).
 
-## Open Questions (for adversarial review)
+## Reviewer Decisions (round 1 — APPROVE-WITH-CHANGES, adopted)
 
-- Q1: Should the envelope head gain an explicit `trust=unverified` bit now that the note exists, or stay byte-identical for minimal blast radius? (Proposal pins: unchanged.)
-- Q2: Should Decline in the MCQ also record a durable `trust deny` (one click = deny + skip), or stay skip-only as pinned? (Proposal pins: skip-only.)
-- Q3: Managed secret file name/location (`<bus_root>/trust-passcode`) and the no-auto-reset fallback — acceptable, or should the adapter instead REQUIRE a user-provided `AGENT_BUS_PASSCODE` and degrade "Trust this peer" to Trust-once when unset? (Proposal pins: managed file with env override.)
-- Q4: Is prompting on every `unverified` batch (incl. queue mail with `passcode_ok` NULL) acceptable v1 behavior in pi, or should queue-target mail be exempt?
+- Q1 (envelope head): keep heads byte-identical, no `trust=unverified` bit. ✓ adopted as pinned.
+- Q2 (Decline semantics): skip-only, no durable `trust deny` on Esc/Decline. ✓ adopted as pinned.
+- Q3 (managed `@trust` secret): `<bus_root>/trust-passcode` (0600, env wins, no auto-reset) approved under the same-UID `0700` bus-root boundary. ✓ adopted as pinned.
+- Q4 (prompt on every `unverified` batch incl. queue mail): acceptable once §1b makes "Trust this peer" stick. ✓ adopted.
+- Round-1 fixes folded in: §1b passcode-less `trusted` branch; §2 mixed-batch Decline subset delivery.

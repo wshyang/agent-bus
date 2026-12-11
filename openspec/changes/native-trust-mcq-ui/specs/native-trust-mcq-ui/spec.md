@@ -32,9 +32,13 @@ When `ctx.hasUI` is true, pi `flushDeliveries` SHALL inspect `messages[].trust.s
 - **WHEN** a UI pi session's flush fetches a batch containing a `first-contact` message
 - **THEN** `ctx.ui.select` is presented before any `pi.sendMessage`; choosing Trust once delivers the digest exactly as before
 
-#### Scenario: Decline burns zero LLM tokens and records nothing
-- **WHEN** the user chooses Decline (or dismisses the select)
-- **THEN** the adapter does NOT call `pi.sendMessage` for that batch, records NO `trust deny`, and notifies how many messages were skipped (still reviewable via `agent-bus inbox`)
+#### Scenario: Decline of an all-prompting batch burns zero LLM tokens
+- **WHEN** the user chooses Decline (or dismisses the select) and every message in the batch was prompting
+- **THEN** the adapter does NOT call `pi.sendMessage` at all, records NO `trust deny`, and notifies how many messages were skipped (still reviewable via `agent-bus inbox`)
+
+#### Scenario: Decline of a mixed batch still delivers trusted mail
+- **WHEN** the user chooses Decline and the batch also contains `trusted`/`project`/`declined` messages
+- **THEN** only the prompting messages are skipped; the non-prompting blocks are still delivered via `pi.sendMessage`, and the user is notified what was skipped
 
 #### Scenario: Non-UI pi never hangs on a prompt
 - **WHEN** `ctx.hasUI` is false (subagent/headless pi)
@@ -58,6 +62,21 @@ On `Trust this peer`, the pi adapter SHALL run `trust add --from <sender>` per d
 #### Scenario: Persistence failure degrades to Trust once
 - **WHEN** `trust add` fails (e.g. `PASSCODE_MISMATCH` after the user manually reset their `@trust` passcode)
 - **THEN** the batch is still delivered (Trust-once semantics), the user is notified the grant was not recorded, and no passcode reset is attempted automatically
+
+### Requirement: Passcode-Less Allow Grant Renders Trusted
+`trust_state()` SHALL return `trusted` (with the grant id) when `sender_verified == 1`, an active `allow` grant exists, and both the current and grant `passcode_generation` are `None`. Any non-`None` generation value SHALL NOT match this branch; deny and project-trust precedence are unchanged.
+
+#### Scenario: Trust this peer on an unverified passcode-less sender sticks
+- **WHEN** the user grants trust (pi MCQ or `trust add`) to a PID-attested sender who sends without a passcode, and that sender's next attested message arrives still without a passcode
+- **THEN** it renders as `trusted` (nonce-framed) and the pi adapter does not prompt again for that sender
+
+#### Scenario: Later passcode registration safely re-prompts
+- **WHEN** that sender later registers a passcode for this recipient (current generation becomes 1, grant generation stays `None`)
+- **THEN** the branch no longer matches and passcode-verified mail renders as `first-contact`, prompting the user again
+
+#### Scenario: Deny and project precedence unchanged
+- **WHEN** an active `deny` grant exists, or project trust applies to the sender's project
+- **THEN** the state remains `declined` / `project` exactly as today
 
 ### Requirement: Adapter Invariants Preserved
 The pi adapter gate SHALL NOT add network imports or shell execution: zero `node:http/https/net/tls/dgram/dns`, no `fetch`, only `execFile`/`execFileSync` (plus `node:crypto`/`node:fs`). While an MCQ prompt is pending, concurrent flushes SHALL NOT stack parallel prompts; they coalesce into a single follow-up flush after the user answers.
