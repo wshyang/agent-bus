@@ -39,10 +39,13 @@ joint agy+Claude remediation plan 2026-12-11):
   (`send_message`) branches with existing per-project key semantics.
 - **Keyless 60s dedupe window:** for keyless `send`/`post` (and `reply` via
   delegation), an identical message — same `from_session`, `project`, `kind`,
-  `visibility`, canonical `to_target`, `subject`, and `body` — created within
-  the last 60s returns the existing message with `duplicate_of` set and a
-  `DUPLICATE` stderr warning; no new row, no spool wake, no board-mention
-  rows. No schema change (query on existing `idx_messages_visibility`).
+  `visibility`, canonical `to_target`, `subject`, `body`, `reply_to`,
+  mentions, and artifacts — created within the last 60s returns the existing
+  message with `duplicate_of` set and a `DUPLICATE` stderr warning; no new
+  row, no spool wake, no board-mention rows. A repost that adds a
+  `--mention`/`--artifact` or replies to a different parent is not
+  suppressed. No schema change (query on existing
+  `idx_messages_visibility`).
 
 ## Capabilities
 
