@@ -24,6 +24,10 @@ gone, the reply SHALL still post, waking any other resolved mentions.
 - **WHEN** `pi:rev1` replies to a board post whose author session is now `offline`, with no other mentions in the body
 - **THEN** the reply is stored on the board thread and no error is raised for the parent-author mention
 
+#### Scenario: Explicitly mentioning the offline parent author fails strict
+- **WHEN** `pi:rev1` replies to a board post by an `offline` author and explicitly mentions that author in the body (`@agy:orch`), rather than relying on the auto-added parent-author mention
+- **THEN** the command fails with `UNKNOWN_ALIAS` (exit 2) — explicit intent wins over parent-author tolerance
+
 #### Scenario: Explicit opt-in restores tolerant board-reply mentions
 - **WHEN** `pi:rev1` runs `agent-bus reply <board_msg> --allow-unregistered-mentions --body "note @pi:deadbeefcafe0000 for the record"`
 - **THEN** the reply is stored and the unknown mention is skipped without failing
@@ -62,16 +66,24 @@ different payload SHALL fail with `IDEMPOTENCY_KEY_REUSED`.
 
 ### Requirement: Keyless 60-Second Duplicate Suppression
 For keyless `send`, `post`, and `reply`, when an identical message — same
-sender, project, kind, visibility, canonical target, subject, and body —
-was created within the last 60 seconds and is not `cancelled`, the bus
-SHALL return the existing message with `duplicate_of` set, SHALL store no
-new message, and SHALL emit no wake. CLI handlers SHALL print a `DUPLICATE`
-warning to stderr. Suppression SHALL NOT apply when an `--idempotency-key`
-is supplied, nor to `project:<slug>` broadcasts.
+sender, project, kind, visibility, canonical target, subject, body,
+`reply_to`, mentions, and artifacts — was created within the last 60
+seconds and is not `cancelled`, the bus SHALL return the existing message
+with `duplicate_of` set, store nothing new, and emit no wake. Suppression
+SHALL NOT apply with an `--idempotency-key` or to `project:<slug>`
+broadcasts.
 
 #### Scenario: Timeout retry of a keyless send is suppressed
 - **WHEN** `agy:orch` sends `--to @deputy-1 --kind query --subject "status?" --body "ping"` and, after a harness timeout, sends the identical command again 10 seconds later without an idempotency key
 - **THEN** the second call returns the first message id with `duplicate_of` set, prints a `DUPLICATE` warning, and `@deputy-1` receives exactly one wake
+
+#### Scenario: Repost adding a mention or artifact is not suppressed
+- **WHEN** `pi:dep1` posts a board message and immediately reposts the same subject and body with an added `--mention @verifier` (or an added `--artifact`)
+- **THEN** the repost is stored as a new message and `@verifier` is woken
+
+#### Scenario: Same reply body to a different parent is not suppressed
+- **WHEN** `pi:dep1` replies `"ack"` to board message A and within 60 seconds replies `"ack"` to board message B
+- **THEN** both replies are stored on their respective threads
 
 #### Scenario: Identical send after the window is delivered again
 - **WHEN** the identical keyless send is repeated 61 seconds after the original
