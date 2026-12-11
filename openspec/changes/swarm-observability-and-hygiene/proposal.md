@@ -32,9 +32,10 @@ and several protocol duties converged by agy+claude live only in chat (P2).
   - `monitor`'s internal session set excludes `role=subagent` rows so ephemeral
     subagent registrations cannot suppress or create stall evidence. DB rows unchanged.
 - **F2 — swarm-ledger drift warning (P1):** `monitor` warns `SWARM_LEDGER_DRIFT` when
-  an active `swarm_runs` row's tasks are all `pending` while board posts at/after the
-  run's creation contain `LANDED` or `VERIFIED`. Warning only — no board-verb
-  state-machine parser, no automatic task transitions.
+  an active `swarm_runs` row's tasks are all `pending` while a worker-authored board
+  post at/after the run's creation starts its subject with `LANDED` or `VERIFIED`
+  (subject-anchored match; quoted/protocol text excluded). Warning only — no
+  board-verb state-machine parser, no automatic task transitions.
 - **F6 — `session_health.last_turn_at`: deferred (P1, conditional):** assessed in
   `design.md` and explicitly deferred with a revisit trigger. No column, no schema bump.
 - **P2 — SKILL.md/protocol hygiene (zero new tables):** sprint-start checklist

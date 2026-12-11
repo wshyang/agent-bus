@@ -9,7 +9,7 @@ converged operator protocol in SKILL.md — with no schema bump.
 ## ADDED Requirements
 
 ### Requirement: Register CWD Warnings Are Non-Blocking
-`register` SHALL compute cwd warnings (unreadable cwd; no git root; repo root differing from a live peer's) and return them in the register result plus stderr, and SHALL still register the session successfully.
+`register` SHALL compute cwd warnings (unreadable cwd; no git root — suppressed for implicit `_global` registrations; repo root differing from a live peer's, probed under one shared ~1s wall-clock budget) and return them in the register result plus stderr, and SHALL still register the session successfully.
 
 #### Scenario: Reviewer launched from a non-git directory
 - **WHEN** a session registers with `--project AAI3` and a readable `--cwd` that has no git root
@@ -23,12 +23,20 @@ converged operator protocol in SKILL.md — with no schema bump.
 - **WHEN** `register --json` runs with a cwd whose repo root differs from a live peer's
 - **THEN** the JSON record includes `warnings` naming the mismatching peer
 
+#### Scenario: Implicit global registration outside git stays silent
+- **WHEN** a session registers with no explicit `--project` from a readable non-git cwd (resolving to `_global`)
+- **THEN** no `cwd_no_git_root` warning appears — the warning is reserved for an explicit project disagreeing with a missing git root
+
+#### Scenario: Slow git cannot blow the hook budget
+- **WHEN** repo-root probes hang (seconds per call) during a hook-launched registration
+- **THEN** `register` still completes within roughly a second of probing: the shared budget expires fail-open, remaining checks are skipped, and the session registers
+
 #### Scenario: Many peers, bounded git probes
 - **WHEN** twenty live peers are registered across only a few distinct working directories and a new session registers from a hook with a tight time budget
 - **THEN** registration completes promptly: peers in the same directory are matched without any subprocess, distinct peer roots are resolved with at most five repo-root probes, and git failures never block or fail the registration
 
 ### Requirement: Monitor Alerts on Unacked Tasks Held by Stopped Sessions
-`monitor` SHALL emit code `STOPPED_UNACKED_TASK` (high) for each `task.assign` in state `queued` or `delivered` at least `ack_threshold` old (from delivery, or creation if never delivered) whose recipient is `stopped` or `offline`, naming the assigner and targeting the live leader, else the live assigner, else none.
+`monitor` SHALL emit code `STOPPED_UNACKED_TASK` (high) for `task.assign`/`handoff` messages in `queued`/`delivered` at least `ack_threshold` old (from delivery, or creation if never delivered) whose recipient is `stopped`, or `offline` with `last_seen` within 6h, and — when an active swarm run exists — created within that run. At most the five longest-waiting per project fire, each summary stating the total count; `unstick_target` is the live leader, else live assigner, else none.
 
 #### Scenario: Stopped reviewer holds a delivered assign (AAI3 F1 replay)
 - **WHEN** a reviewer is `stopped` with a `delivered` unacked `task.assign` older than `ack_threshold`
@@ -41,6 +49,14 @@ converged operator protocol in SKILL.md — with no schema bump.
 #### Scenario: No leader claimed, assigner is the fallback
 - **WHEN** a `STOPPED_UNACKED_TASK` fires while no live leader holds the project lease
 - **THEN** `unstick_target` is the assigner session if it is live, so the finding still names an actionable target
+
+#### Scenario: Old offline backlog and pre-run assigns stay silent
+- **WHEN** the recipient has been `offline` for over 6 hours, or the aged assign predates the active swarm run's creation
+- **THEN** no finding fires for it — historical backlog never floods the monitor (AAI3 measured 38 such rows aged 19h–121h against 1 real case)
+
+#### Scenario: Findings are capped at five, longest-waiting first
+- **WHEN** more than five assigns match in one project
+- **THEN** exactly five findings fire for the longest-waiting assigns and each summary states the total matching count
 
 #### Scenario: Fresh or acked assigns stay silent
 - **WHEN** the assign is younger than `ack_threshold`, already `acked`, `orphaned`, or `priority=low`
@@ -62,7 +78,7 @@ Default `peers` SHALL exclude offline and `role=subagent` rows (`--all` includes
 - **THEN** `ALL_IDLE_OPEN_WORK` still fires
 
 ### Requirement: Monitor Warns on Swarm Ledger Drift
-`monitor` SHALL emit `SWARM_LEDGER_DRIFT` (medium) when an active swarm run has at least one task and all its tasks are `pending`, while a board post at or after run creation contains `LANDED` or `VERIFIED`. The warning SHALL NOT transition any task state.
+`monitor` SHALL emit `SWARM_LEDGER_DRIFT` (medium) when an active run has at least one task and all its tasks are `pending`, while a board post at or after run creation — authored by neither the run creator nor the current leader — starts its subject (after an optional `[#tag]`) with `LANDED` or `VERIFIED`. The warning SHALL NOT transition any task state.
 
 #### Scenario: Board says landed, ledger says pending (AAI3 F2 replay)
 - **WHEN** the active run's tasks are all `pending` and a later board post subject/body contains `LANDED`
@@ -71,6 +87,10 @@ Default `peers` SHALL exclude offline and `role=subagent` rows (`--all` includes
 #### Scenario: Pre-run posts or updated tasks stay silent
 - **WHEN** the only such board posts predate run creation, or any task is non-`pending`
 - **THEN** no drift finding is emitted
+
+#### Scenario: Quoted protocol text and UNVERIFIED stay silent
+- **WHEN** a board post subject reads `UNVERIFIED: …`, or `LANDED` appears only in the body, or the post is a `#roster` launch post by the leader/run creator quoting the completion verbs within seconds of launch
+- **THEN** no drift finding is emitted — only a worker-authored subject-anchored completion post fires it
 
 ### Requirement: Harness-Reported Model Is Recorded and Visible
 Adapters SHALL pass the cheapest verified live model source at `register` (pi live ctx model preferred over `AGENT_BUS_MODEL` env; claude env with opportunistic hook-payload model; agy/opencode env), omitting an unusable model string rather than failing registration. `peers` SHALL show `model=` per row; `monitor` SHALL add harness→models diversity over live non-subagent sessions when any model is recorded.
