@@ -2,8 +2,8 @@
 
 ## 1. Core trust classification (`src/agent_bus/trust.py`)
 
-- [ ] 1.1 Add `_has_prior_direct_contact(conn, *, recipient, sender)` EXISTS probe: prior A→B message with `visibility='direct'`, `sender_verified=1`, current `resolved_to = B`, `created_at >= A.registered_at` (anchor read from `sessions`).
-- [ ] 1.2 In `trust_state()`, after the project-trust branch and before the `passcode_ok` fallthrough, return `state="solicited"` when eligible (R attested + sender not tombstoned already gated above; deny already returned). Require R's `handoff_meta_json` empty.
+- [ ] 1.1 Add `_has_prior_direct_contact(conn, *, recipient, sender)` EXISTS probe: prior A→B message with `visibility='direct'`, `sender_verified=1`, current `resolved_to = B`, `to_target` NOT `project:%`/`queue:%`, `kind != 'leader.changed'`, empty `handoff_meta_json`, `created_at >= A.registered_at` (anchor read from `sessions`). (B1)
+- [ ] 1.2 In `trust_state()`, after the project-trust branch and before the `passcode_ok` fallthrough, return `state="solicited"` when eligible (R attested + sender not tombstoned already gated above; deny already returned). Gate R itself: `visibility='direct'`, `to_target` not `project:`/`queue:`, empty `handoff_meta_json`, `passcode_ok != 0`, and no passcode-reset condition (grant generation stale → first-contact+reset wins). (M1/M2)
 - [ ] 1.3 Update `trust_state` docstring precedence line to include solicited; keep `trust.py` otherwise untouched (no grant writes, no generation changes).
 
 ## 2. Framing (`src/agent_bus/firewall.py`)
@@ -14,7 +14,7 @@
 ## 3. Tests
 
 - [ ] 3.1 `tests/test_peer_trust.py`: solicited happy path (verified A→B, verified B→A reply, no passcode/grant → `solicited` + trusted framing head).
-- [ ] 3.2 Negative paths: unattested reply → `unverified`; deny grant → `declined` despite prior contact; prior contact only via broadcast/board → not solicited; prior contact before `registered_at` → not solicited.
+- [ ] 3.2 Negative paths: unattested reply → `unverified`; deny grant → `declined` despite prior contact; prior contact only via `project:*` broadcast → not solicited; prior contact only via `leader.changed` blast → not solicited; queue-claimed task → not solicitation and queue/broadcast R never solicited; prior contact before `registered_at` → not solicited; `passcode_ok == 0` reply → not solicited; stale grant generation → `first-contact`+`reset=True` wins. (B1/M1/M2)
 - [ ] 3.3 Handoff corners: handed-off row to A not solicited; handed-off prior A→B does not establish solicitation; `test_handoff_drops_passcode_proof` green unchanged.
 - [ ] 3.4 Precedence: passcode+grant reply → `trusted` (not solicited); project-trust reply → `project`; sender-filter block/allowlist behavior unchanged (existing filter tests green).
 - [ ] 3.5 Mixed inbox: solicited + first-contact in one fetch → solicited trusted-framed, first-contact still prompts (no adapter change; assert via digest/`trust` annotation).

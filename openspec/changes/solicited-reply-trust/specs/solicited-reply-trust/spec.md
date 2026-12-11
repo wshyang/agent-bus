@@ -27,8 +27,23 @@ A direct message R from B to A SHALL be classified `solicited` iff R is PID-atte
 
 #### Scenario: Broadcast or board contact does not create solicitation
 
-- **WHEN** A only reached B via `project:*` broadcast or an unmentioned board post
-- **THEN** B's direct reply is not solicited (prior contact must be direct, `resolved_to == B`)
+- **WHEN** A only reached B via `project:*` broadcast (fanout rows are direct-visibility with `to_target='project:<slug>'`) or an unmentioned board post
+- **THEN** B's direct reply is not solicited (prior contact must be individually addressed: `to_target` not `project:`/`queue:`, `resolved_to == B`)
+
+#### Scenario: Leader.changed blast does not create solicitation
+
+- **WHEN** A's only prior rows to B are `leader.changed` takeover blasts (direct rows to every peer)
+- **THEN** B's direct reply is not solicited (`kind != 'leader.changed'` excluded from the probe)
+
+#### Scenario: Claimed queue task does not create solicitation
+
+- **WHEN** A sent a `queue:<harness>/<role>` task that B happened to claim
+- **THEN** B's direct reply is not solicited (queue tasks were not directed at B; `to_target NOT LIKE 'queue:%'`)
+
+#### Scenario: Queue or broadcast reply R never becomes solicited
+
+- **WHEN** R itself is a claimed queue task or a broadcast row (`visibility != 'direct'` or `to_target` starts with `project:`/`queue:`)
+- **THEN** R is not solicited even if prior direct contact exists
 
 ### Requirement: Deny and Existing Grants Keep Precedence
 
@@ -43,6 +58,16 @@ Solicited SHALL be evaluated only after the existing gates: tombstoned/unatteste
 
 - **WHEN** B's reply carries a valid passcode with a current trust grant and prior contact also exists
 - **THEN** state is `trusted` (existing grant path), not `solicited`
+
+#### Scenario: Wrong passcode never becomes solicited
+
+- **WHEN** B's reply presents a wrong passcode (`passcode_ok == 0`) after prior A→B contact
+- **THEN** R is not solicited — an explicit auth failure is never upgraded to trusted framing
+
+#### Scenario: Passcode reset warning beats solicitation
+
+- **WHEN** A had a passcode grant for B whose generation is now stale (`grant.passcode_generation < current_generation`)
+- **THEN** `first-contact` with `reset=True` (RESET_NOTE) wins; solicited does not suppress the hijack warning
 
 #### Scenario: Filter-blocked sender never reaches solicited rendering
 
