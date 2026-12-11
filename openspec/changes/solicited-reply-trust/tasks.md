@@ -17,7 +17,7 @@
 - [ ] 3.2 Negative paths: unattested reply → `unverified`; deny grant → `declined` despite prior contact; prior contact only via `project:*` broadcast → not solicited; prior contact only via `leader.changed` blast → not solicited; queue-claimed task → not solicitation and queue/broadcast R never solicited; prior contact older than 2h → not solicited; A replying to B's cold ping (`reply_to` set) → no bootstrap; B's `task.assign` inside window → still prompts (kind gate); `passcode_ok == 0` reply → not solicited; stale grant generation → `first-contact`+`reset=True` wins. (B1/M1/M2)
 - [ ] 3.3 Handoff corners: handed-off row to A not solicited; handed-off prior A→B does not establish solicitation; `test_handoff_drops_passcode_proof` green unchanged.
 - [ ] 3.4 Precedence: passcode+grant reply → `trusted` (not solicited); project-trust reply → `project`; sender-filter block/allowlist behavior unchanged (existing filter tests green).
-- [ ] 3.5 Mixed inbox: solicited + first-contact in one fetch → solicited trusted-framed, first-contact still prompts (no adapter change; assert via digest/`trust` annotation).
+- [ ] 3.5 Mixed inbox: solicited + first-contact in one fetch → solicited untrusted-framed (trust=solicited), first-contact still prompts (no adapter change; assert via digest/`trust` annotation).
 - [ ] 3.6 Run `tests/test_audit_hygiene.py` + full suite (`python3 -m unittest discover -s tests` or pytest equivalent) green.
 
 ## 4. Docs
