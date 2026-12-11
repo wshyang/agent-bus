@@ -10,9 +10,9 @@ When `claude` or `pi` is used as a peer, the initial trust question often falls 
 
 ## What Changes
 
-- **`src/agent_bus/firewall.py`**: emit a concise, tool-named trust-prompt note on BOTH `first-contact` and `unverified` untrusted envelopes (naming `AskUserQuestion` for Claude and `ask_question` for agy; options Trust this peer / Trust once / Decline), so cold sessions use their native MCQ UI immediately without SKILL.md loaded. `declined` gets no prompt note (the user already decided); `RESET_NOTE` stays first-contact-only. Coalesced digests inherit this per-message via `format_untrusted_message` with no digest-format change.
+- **`src/agent_bus/firewall.py`**: emit a concise, tool-named trust-prompt note on BOTH `first-contact` and `unverified` untrusted envelopes (naming `AskUserQuestion` for Claude and `ask_question` for agy; options Trust this peer / Trust once / Decline), so cold sessions use their native MCQ UI immediately without SKILL.md loaded. `declined` gets no prompt note (the user already decided); `RESET_NOTE` stays first-contact-only. Coalesced digests inherit this per-message via `format_untrusted_message` with no digest-format change. Plus one narrow `trust_state()` branch (`src/agent_bus/trust.py`): `sender_verified == 1` + active `allow` grant + both passcode generations `None` → `trusted`, so trusting a passcode-less attested sender actually sticks (today `passcode_ok != 1` short-circuits to `unverified` before the grant is consulted); if the sender later registers a passcode (generation `1 != None`) the branch stops matching and the sender safely re-prompts as `first-contact`.
 - **`adapters/pi/index.ts`**: when `ctx.hasUI` is true and a fetched inbox batch contains any `first-contact`/`unverified` message, prompt natively via `ctx.ui.select(...)` BEFORE `pi.sendMessage(...)`:
-  - **Decline** (or dismiss/Esc): skip injection entirely — zero LLM tokens burned, no automatic `trust deny` recorded; notify how many messages were skipped (they remain reviewable in `agent-bus inbox`).
+  - **Decline** (or dismiss/Esc): skip ONLY the prompting messages — zero LLM tokens burned for them, no automatic `trust deny` recorded — while any `trusted`/`project`/`declined` messages in the same batch are still delivered (adapter splits the coalesced digest at its `## Message i/N` block boundaries); notify how many messages were skipped (they remain reviewable in `agent-bus inbox`).
   - **Trust once**: deliver to the LLM exactly as today.
   - **Trust this peer**: persist via the existing `agent-bus trust add` seam using an adapter-managed `@trust` passcode (0600 secret file under the 0700 bus root; user-supplied `AGENT_BUS_PASSCODE` in the pi environment wins when set), then deliver. Any failure there degrades to Trust-once delivery + a notify — never blocks the user's answer.
   - Non-UI (`!ctx.hasUI`), `trusted`/`project`/`declined` batches, and subagent-host queue wakes: never prompt, current behavior unchanged.
@@ -27,7 +27,7 @@ When `claude` or `pi` is used as a peer, the initial trust question often falls 
 
 ## Impact
 
-- Core: `src/agent_bus/firewall.py` (note emission condition + wording only; no trust-state semantics change, no schema change).
+- Core: `src/agent_bus/firewall.py` (note emission condition + wording) and `src/agent_bus/trust.py` (one narrow passcode-less-allow `trusted` branch in `trust_state()`; no schema change, no other trust/passcode semantics change).
 - Adapter: `adapters/pi/index.ts` (`flushDeliveries` gate in the inbox callback; `node:crypto` for secret generation; still only `execFile`/`execFileSync`, zero network imports — `tests/test_audit_hygiene.py` must pass untouched).
 - Docs: `skills/agent-bus/SKILL.md` Peer Trust section sync (note now also covers `unverified`; pi prompts natively).
 - Tests: firewall envelope unit tests + pi adapter node-driver tests (prompt/deliver/decline/trust/non-UI paths).
