@@ -37,6 +37,7 @@ from .firewall import (
     FirewallError,
     format_coalesced_digest,
     format_untrusted_message,
+    read_outside_cwd_of,
     stage_artifact,
 )
 from .identity import detect_identity, resolve_owner_pid
@@ -226,6 +227,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--pid", type=int, help="Owning harness process PID")
     sp.add_argument("--worktree", help="Explicit worktree path to bind for stall probing (default: auto-detect linked worktree at register)")
     sp.add_argument("--auto-compact", action=argparse.BooleanOptionalAction, default=None, help="Compact after each task.result (pi/opencode/claude-headless only)")
+    sp.add_argument("--read-outside-cwd", action=argparse.BooleanOptionalAction, default=None, help="Can this session read artifacts outside its cwd? (default: agy=False, other harnesses=True)")
 
     # deregister
     sp = sub.add_parser("deregister", help="Stop/offline this session and release claims")
@@ -327,6 +329,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--compact", action="store_true", help="Ask the worker to compact its context after it replies task.result (pi, opencode, claude-headless only)")
     sp.add_argument("--allow-offline", action="store_true", help="Queue for an offline/stopped/dead-pid direct recipient instead of failing with RECIPIENT_OFFLINE")
     sp.add_argument("--allow-self", action="store_true", help="Allow a direct send to self (SELF_REPLY guard override)")
+    sp.add_argument("--allow-unreadable-artifacts", action="store_true", help="Skip the artifact readability guard for restricted recipients (bypass is recorded)")
 
     # post (shared project board)
     sp = sub.add_parser("post", help="Publish a canonical Board Post with selective @mention wakeups")
@@ -337,6 +340,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--priority", choices=ALLOWED_PRIORITIES)
     sp.add_argument("--mention", dest="mentions", action="append", default=[], help="Explicit @alias or <harness>:<sid> mention")
     sp.add_argument("--allow-unregistered-mentions", action="store_true")
+    sp.add_argument("--allow-unreadable-artifacts", action="store_true", help="Skip the artifact readability guard for mentioned restricted recipients (bypass is recorded)")
     sp.add_argument("--artifact", dest="artifacts", action="append", default=[])
     sp.add_argument("--fork", dest="fork_ref", help="Attach a Context Pack by pack_id or @alias")
     sp.add_argument("--project")
@@ -371,6 +375,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--epoch", type=int)
     sp.add_argument("--allow-offline", action="store_true", help="Queue for an offline/stopped/dead-pid direct recipient instead of failing with RECIPIENT_OFFLINE")
     sp.add_argument("--allow-self", action="store_true", help="Allow a reply that resolves to self (SELF_REPLY guard override)")
+    sp.add_argument("--allow-unreadable-artifacts", action="store_true", help="Skip the artifact readability guard for restricted recipients (bypass is recorded)")
 
     # fanout
     sp = sub.add_parser("fanout", help="Atomically fan out sharded task.assign slices + public brief")
@@ -824,6 +829,7 @@ def main(argv: list[str] | None = None) -> int:
                     pid=args.pid,
                     worktree_path=args.worktree,
                     auto_compact=args.auto_compact,
+                    read_outside_cwd=args.read_outside_cwd,
                     root=root,
                 )
                 extra = f" reclaimed_slot={rec['resume_brief']['reclaimed_from']}" if rec.get("resume_brief") else ""
@@ -965,10 +971,13 @@ def main(argv: list[str] | None = None) -> int:
                 row = conn.execute(
                     "SELECT * FROM sessions WHERE session_id = ?", (sid,)
                 ).fetchone()
+                session_payload = {k: row[k] for k in row.keys()} if row else None
+                if row is not None:
+                    session_payload["read_outside_cwd"] = read_outside_cwd_of(row["meta_json"], row["harness"])
                 payload = {
                     "session_id": sid,
                     "registered": row is not None,
-                    "session": {k: row[k] for k in row.keys()} if row else None,
+                    "session": session_payload,
                     "detected_project": detect_project(),
                     "waiter_active": is_waiter_active(sid, root),
                 }
@@ -1021,6 +1030,7 @@ def main(argv: list[str] | None = None) -> int:
                     compact=args.compact,
                     allow_offline=args.allow_offline,
                     allow_self=args.allow_self,
+                    allow_unreadable_artifacts=args.allow_unreadable_artifacts,
                     passcode=os.environ.get(trust.PASSCODE_ENV) or None,
                     caller_verified=trust.verify_caller(conn, sid),
                     root=root,
@@ -1052,6 +1062,7 @@ def main(argv: list[str] | None = None) -> int:
                     thread_id=args.thread_id,
                     mentions=args.mentions,
                     allow_unregistered_mentions=args.allow_unregistered_mentions,
+                    allow_unreadable_artifacts=args.allow_unreadable_artifacts,
                     artifacts=args.artifacts,
                     fork_ref=args.fork_ref,
                     leader_epoch=args.epoch,
@@ -1108,6 +1119,7 @@ def main(argv: list[str] | None = None) -> int:
                     private=args.private,
                     allow_offline=args.allow_offline,
                     allow_self=args.allow_self,
+                    allow_unreadable_artifacts=args.allow_unreadable_artifacts,
                     leader_epoch=args.epoch,
                     passcode=os.environ.get(trust.PASSCODE_ENV) or None,
                     caller_verified=trust.verify_caller(conn, sid),

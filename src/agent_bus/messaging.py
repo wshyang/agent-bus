@@ -26,12 +26,14 @@ from .filters import REPEAT_THRESHOLD, audit_blocked_send, evaluate_sender_filte
 from .firewall import (
     COMPACT_HARNESSES,
     FirewallError,
+    check_artifacts_readable,
     check_compact_target,
     compact_claimable,
     compute_idempotency_hash,
     extract_mentions,
     format_coalesced_digest,
     parse_target,
+    read_outside_cwd_of,
     stage_artifact,
     validate_envelope,
 )
@@ -264,6 +266,7 @@ def register_session(
     model: str | None = None,
     resume_ttl: int = DEFAULT_RESUME_TTL,
     auto_compact: bool | None = None,
+    read_outside_cwd: bool | None = None,
     pid: int | None = None,
     meta: dict[str, Any] | None = None,
     now: int | None = None,
@@ -317,7 +320,7 @@ def register_session(
                 inherited_pack_id = conflict["last_context_pack_id"]
 
         existing = conn.execute(
-            "SELECT registered_at, last_context_pack_id, pid, pid_start, auto_compact FROM sessions WHERE session_id = ?",
+            "SELECT registered_at, last_context_pack_id, pid, pid_start, auto_compact, meta_json FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         if (
@@ -338,6 +341,27 @@ def register_session(
         eff_auto_compact = (
             (1 if auto_compact else 0) if auto_compact is not None
             else (int(existing["auto_compact"]) if existing is not None and "auto_compact" in existing.keys() else 0)
+        )
+        # read_outside_cwd: explicit arg > caller meta key > preserved existing
+        # meta key > harness default. Stored back into meta_json (no schema bump).
+        existing_meta: dict[str, Any] = {}
+        if existing is not None and "meta_json" in existing.keys():
+            try:
+                parsed_existing_meta = json.loads(str(existing["meta_json"] or "{}"))
+                if isinstance(parsed_existing_meta, dict):
+                    existing_meta = parsed_existing_meta
+            except (TypeError, ValueError):
+                existing_meta = {}
+        meta_in = meta or {}
+        if read_outside_cwd is not None:
+            eff_read_outside_cwd = bool(read_outside_cwd)
+        elif isinstance(meta_in.get("read_outside_cwd"), bool):
+            eff_read_outside_cwd = bool(meta_in["read_outside_cwd"])
+        else:
+            eff_read_outside_cwd = read_outside_cwd_of(existing_meta, harness)
+        meta_json = json.dumps(
+            {**meta_in, "read_outside_cwd": eff_read_outside_cwd},
+            separators=(",", ":"), sort_keys=True,
         )
         conn.execute(
             "INSERT INTO sessions(session_id, harness, native_session_id, alias, role, mode, "
@@ -872,6 +896,7 @@ def post_board_message(
     reply_to: str | None = None,
     mentions: list[str] | None = None,
     allow_unregistered_mentions: bool = False,
+    allow_unreadable_artifacts: bool = False,
     artifacts: list[str] | None = None,
     fork_ref: str | None = None,
     leader_epoch: int | None = None,
@@ -948,6 +973,25 @@ def post_board_message(
             allow_unregistered=allow_unregistered_mentions,
         )
 
+        # Artifact readability guard: check exactly the delivery-resolved
+        # mentioned recipients (offline already skipped by the resolver).
+        artifact_guard_bypassed: list[str] = []
+        if recipient_ids and env["artifacts"]:
+            placeholders = ",".join("?" for _ in recipient_ids)
+            rec_rows = conn.execute(
+                f"SELECT session_id, harness, cwd, meta_json, alias FROM sessions WHERE session_id IN ({placeholders})",
+                recipient_ids,
+            ).fetchall()
+            if allow_unreadable_artifacts:
+                artifact_guard_bypassed = [
+                    str(r["session_id"]) for r in rec_rows
+                    if not read_outside_cwd_of(r["meta_json"], str(r["harness"]))
+                ]
+            else:
+                check_artifacts_readable(
+                    rec_rows, env["artifacts"], root, sender_session=from_session
+                )
+
         eff_thread = thread_id.strip() if thread_id else gen_id("thr")
         msg_id = gen_id("msg")
         artifacts_json = json.dumps(env["artifacts"], separators=(",", ":"))
@@ -1004,6 +1048,8 @@ def post_board_message(
         )
         msg_dict["notified"] = notified
         msg_dict["mentioned_sessions"] = wake_targets
+        if artifact_guard_bypassed:
+            msg_dict["artifact_guard_bypassed"] = artifact_guard_bypassed
 
         record_audit(
             conn,
@@ -1115,6 +1161,7 @@ def send_message(
     passcode_check: bool = True,
     allow_offline: bool = False,
     allow_self: bool = False,
+    allow_unreadable_artifacts: bool = False,
     now: int | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
@@ -1147,6 +1194,7 @@ def send_message(
             thread_id=thread_id,
             reply_to=reply_to,
             artifacts=artifacts,
+            allow_unreadable_artifacts=allow_unreadable_artifacts,
             fork_ref=fork_ref,
             leader_epoch=leader_epoch,
             idempotency_key=idempotency_key,
@@ -1361,6 +1409,24 @@ def send_message(
                 eff_priority = "low"
                 muted_by_allowlist = True
 
+        # Artifact readability guard (direct/alias only; queue claimer unknown,
+        # project:* broadcast above intentionally ungated). Runs before the
+        # passcode check so a doomed send does not burn a passcode attempt.
+        artifact_guard_bypassed: list[str] = []
+        if resolved_to and env["artifacts"]:
+            rec_row = conn.execute(
+                "SELECT session_id, harness, cwd, meta_json, alias FROM sessions WHERE session_id = ?",
+                (resolved_to,),
+            ).fetchone()
+            if rec_row is not None:
+                if allow_unreadable_artifacts:
+                    if not read_outside_cwd_of(rec_row["meta_json"], str(rec_row["harness"])):
+                        artifact_guard_bypassed.append(resolved_to)
+                else:
+                    check_artifacts_readable(
+                        [rec_row], env["artifacts"], root, sender_session=from_session
+                    )
+
         # Passcodes bind sender -> one resolved recipient; queue targets stay unverified.
         passcode_ok = (
             check_passcode_tx(
@@ -1428,6 +1494,8 @@ def send_message(
         msg_dict["notified"] = notified
         if muted_by_allowlist:
             msg_dict["muted_by_allowlist"] = True
+        if artifact_guard_bypassed:
+            msg_dict["artifact_guard_bypassed"] = artifact_guard_bypassed
         _save_idempotency_tx(conn, eff_project, idempotency_key, idem_hash, msg_dict, ts)
         return msg_dict
 
@@ -1449,6 +1517,7 @@ def reply_message(
     caller_verified: bool | None = None,
     allow_offline: bool = False,
     allow_self: bool = False,
+    allow_unreadable_artifacts: bool = False,
     now: int | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
@@ -1493,6 +1562,7 @@ def reply_message(
             reply_to=parent_msg_id,
             mentions=explicit_mentions,
             allow_unregistered_mentions=True,
+            allow_unreadable_artifacts=allow_unreadable_artifacts,
             artifacts=artifacts,
             leader_epoch=leader_epoch,
             caller_verified=caller_verified,
@@ -1560,6 +1630,7 @@ def reply_message(
             passcode_check=not rerouted,
             allow_offline=allow_offline,
             allow_self=allow_self,
+            allow_unreadable_artifacts=allow_unreadable_artifacts,
             now=ts,
             root=root,
         )
@@ -2018,6 +2089,20 @@ def handoff_task(
                 if p_art not in merged_artifacts:
                     merged_artifacts.append(str(p_art))
 
+        # Artifact readability guard: carried artifacts must be readable by the
+        # new direct/alias recipient (queue claimer unknown -> skipped).
+        if resolved_to and merged_artifacts:
+            handoff_rec = conn.execute(
+                "SELECT session_id, harness, cwd, meta_json, alias FROM sessions WHERE session_id = ?",
+                (resolved_to,),
+            ).fetchone()
+            if handoff_rec is not None:
+                check_artifacts_readable(
+                    [handoff_rec], merged_artifacts, root,
+                    sender_session=session_id,
+                    extra_hint="Or recipient must re-register from its workspace.",
+                )
+
         bound_lease_ids: list[str] = []
         holder_for_wt = row["claimed_by"] or row["resolved_to"] or session_id
         if worktree_name:
@@ -2291,6 +2376,21 @@ def fanout_tasks(
                 if compact:
                     check_compact_target(
                         kind="task.assign", target_type="alias", harness=parse_session_id(resolved_to)[0]
+                    )
+
+            # Artifact readability guard for fanout slices (direct/alias targets
+            # only; queue claimer unknown). Inside the tx: a violation aborts
+            # everything, board summary included.
+            if resolved_to and shared_artifacts:
+                fanout_rec = conn.execute(
+                    "SELECT session_id, harness, cwd, meta_json, alias FROM sessions WHERE session_id = ?",
+                    (resolved_to,),
+                ).fetchone()
+                if fanout_rec is not None:
+                    check_artifacts_readable(
+                        [fanout_rec], shared_artifacts, root,
+                        sender_session=from_session,
+                        extra_hint="Or recipient must re-register from its workspace.",
                     )
 
             # 2. Enqueue K sharded task.assign slice messages

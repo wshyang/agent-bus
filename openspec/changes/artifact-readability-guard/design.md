@@ -53,6 +53,8 @@ All references are to `main @ bde8a45` in the primary checkout.
   -> EXIT 0 (readable). So both `<bus_root>/artifacts/` and the
   registered workspace cwd are readable by sandboxed agy — the
   D4 rule's two clauses match the real sandbox boundary.
+  Caveat: a session launched outside a workspace (e.g.
+  `cwd=/Users/SIAW_Woei_Shyang`) may not read its own cwd.
 
 ## Decisions
 
