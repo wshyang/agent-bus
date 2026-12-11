@@ -545,6 +545,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--unread-only", action="store_true")
     sp.add_argument("--urgent-only", action="store_true")
     sp.add_argument("--no-mark", action="store_true", help="Do not transition queued->delivered")
+    sp.add_argument("--mark-ids", help="Comma-separated message ids to transition queued->delivered (selective post-answer marking; fetch itself does not mark)")
     sp.add_argument("--auto-ack-info", action="store_true", help="Auto-ack reply/notice messages on drain")
     sp.add_argument("--limit", type=int, default=50)
 
@@ -1506,6 +1507,11 @@ def main(argv: list[str] | None = None) -> int:
 
             if args.cmd == "inbox":
                 sid = _session_arg(args)
+                _mark_ids = (
+                    [x.strip() for x in args.mark_ids.split(",") if x.strip()]
+                    if getattr(args, "mark_ids", None) is not None
+                    else None
+                )
                 msgs, senders = fetch_inbox(
                     conn,
                     session_id=sid,
@@ -1513,10 +1519,15 @@ def main(argv: list[str] | None = None) -> int:
                     include_low=args.include_low,
                     include_delivered=not args.unread_only,
                     urgent_only=args.urgent_only,
-                    mark_delivered=not args.no_mark,
+                    mark_delivered=False if _mark_ids is not None else not args.no_mark,
+                    mark_message_ids=_mark_ids,
                     auto_ack_info=args.auto_ack_info,
                     limit=args.limit,
                 )
+                for _m in msgs:
+                    _m["rendered"] = format_untrusted_message(
+                        _m, senders.get(_m["from_session"])
+                    )
                 digest = format_coalesced_digest(msgs, senders) if msgs else "(inbox empty)"
                 _emit({"count": len(msgs), "messages": msgs, "digest": digest}, args.as_json, digest)
                 return 0

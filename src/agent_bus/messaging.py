@@ -1635,6 +1635,7 @@ def fetch_inbox(
     include_delivered: bool = True,
     urgent_only: bool = False,
     mark_delivered: bool = True,
+    mark_message_ids: Any = None,
     auto_ack_info: bool = False,
     limit: int = 50,
     now: int | None = None,
@@ -1693,16 +1694,47 @@ def fetch_inbox(
         combined.sort(key=lambda m: (prio_rank.get(str(m["priority"]), 2), int(m["created_at"])))
         msgs = combined[:limit]
 
-        if mark_delivered and msgs:
+        # Selective marking: when mark_message_ids is given, only those ids
+        # transition (post-answer marking by the pi trust gate); otherwise
+        # mark_delivered governs all fetched queued rows as before.
+        _mark_ids = (
+            {str(x) for x in mark_message_ids} if mark_message_ids is not None else None
+        )
+        _marking = _mark_ids is not None or mark_delivered
+        if _mark_ids is not None and _mark_ids:
+            # Direct session-scoped UPDATE (no fetch LIMIT cap, cross-session isolation).
+            _ids = sorted(_mark_ids)
+            for _i in range(0, len(_ids), 500):
+                _chunk = _ids[_i:_i + 500]
+                _qm = ",".join("?" for _ in _chunk)
+                conn.execute(
+                    f"UPDATE messages SET state = 'delivered', delivered_at = ? "
+                    f"WHERE resolved_to = ? AND state = 'queued' AND id IN ({_qm})",
+                    [ts, session_id, *_chunk],
+                )
+                conn.execute(
+                    f"UPDATE board_mentions SET state = 'delivered', delivered_at = ? "
+                    f"WHERE session_id = ? AND state = 'queued' AND message_id IN ({_qm})",
+                    [ts, session_id, *_chunk],
+                )
+            for m in msgs:
+                if m["state"] == "queued" and m["id"] in _mark_ids:
+                    m["state"] = "delivered"
+                    m["delivered_at"] = ts
+        elif _marking and msgs:
             direct_mark = [
                 m["id"]
                 for m in msgs
-                if m["state"] == "queued" and not m.get("_is_board_mention")
+                if m["state"] == "queued"
+                and not m.get("_is_board_mention")
+                and (_mark_ids is None or m["id"] in _mark_ids)
             ]
             mention_mark = [
                 m["id"]
                 for m in msgs
-                if m["state"] == "queued" and m.get("_is_board_mention")
+                if m["state"] == "queued"
+                and m.get("_is_board_mention")
+                and (_mark_ids is None or m["id"] in _mark_ids)
             ]
             if direct_mark:
                 qm = ",".join("?" for _ in direct_mark)
@@ -1718,13 +1750,15 @@ def fetch_inbox(
                     [ts, session_id, *mention_mark],
                 )
             for m in msgs:
-                if m["state"] == "queued":
+                if m["state"] == "queued" and (_mark_ids is None or m["id"] in _mark_ids):
                     m["state"] = "delivered"
                     m["delivered_at"] = ts
 
         if auto_ack_info and msgs:
             info_ids = {
-                m["id"] for m in msgs if m.get("kind") in ("reply", "notice")
+                m["id"] for m in msgs
+                if m.get("kind") in ("reply", "notice")
+                and (_mark_ids is None or m["id"] in _mark_ids)
             }
             direct_ack = [
                 m["id"] for m in msgs
