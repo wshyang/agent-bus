@@ -57,16 +57,24 @@ query excludes self), returning warning strings with stable code prefixes:
   `R_OK|X_OK`. Short-circuits the other checks (avoid noise on a dead path).
 - `cwd_no_git_root:<eff_cwd>` — `detect_repo_root(eff_cwd) is None`. This is the
   Reviewer B case (launched from `~/Downloads` with an explicit `--project`).
+  **Suppressed** when no explicit `--project` was passed and the effective
+  project resolved to `_global`: an implicit global registration outside any
+  git root is normal use, not a mis-launch. The warning fires exactly for the
+  RevB shape — an explicit project that disagrees with having no git root.
 - `cwd_differs_from_peers:<peer_session>@<peer_root_or_cwd>` — a live peer
   (`status NOT IN ('offline','stopped')`, same project, newest `last_seen`
   first, examined up to 20) whose repo root differs from this cwd's root
   (both-`None` counts as differing only when raw cwds differ). One warning max,
   naming the first mismatching peer. **Subprocess budget (hook timeouts):**
-  peer cwds are deduplicated before any `detect_repo_root` call;
-  `peer.cwd == eff_cwd` is an instant match with zero subprocesses; at most
-  **5 distinct** peer `detect_repo_root` calls are made (plus one for `eff_cwd`,
-  computed once and reused). `_git_stdout` already fails open with a 2s timeout
-  (`paths.py:109-123`); a peer whose root cannot be resolved within budget is
+  the whole probe phase shares ONE wall-clock budget
+  (`CWD_PROBE_BUDGET_SECONDS = 1.0`, monotonic deadline checked before every
+  `detect_repo_root` call — the `eff_cwd` probe and peer probes alike; expiry
+  fail-opens by skipping the remaining checks). 1+5 calls at the 2s per-call
+  `_git_stdout` timeout (`paths.py:109-123`) could otherwise reach ≥12s worst
+  case against 5s agy/claude hook budgets. Within budget: if the newest live
+  peer's cwd equals `eff_cwd`, the peer-diff check short-circuits immediately
+  (zero probes); otherwise peer cwds are deduplicated and at most **5**
+  distinct peer probes run. A peer whose root cannot be resolved in budget is
   skipped as no-evidence, never blocking `register`.
 
 Contract: registration **always succeeds**; `out["warnings"]` is added only when
@@ -85,14 +93,27 @@ One SQL scan in `analyze_stalls`, disjoint from check #3 by construction:
 
 ```sql
 SELECT m.id, m.resolved_to, m.from_session, m.delivered_at, m.created_at,
-       m.subject, s.status
+       m.subject, s.status, s.last_seen
 FROM messages m JOIN sessions s ON s.session_id = m.resolved_to
-WHERE m.project = ? AND m.kind = 'task.assign'
+WHERE m.project = ? AND m.kind IN ('task.assign', 'handoff')
   AND m.state IN ('queued', 'delivered')
   AND m.priority != 'low'
   AND (? - COALESCE(m.delivered_at, m.created_at)) >= ?   -- ack_threshold, reused
-  AND s.status IN ('stopped','offline')
+  AND (s.status = 'stopped'
+       OR (s.status = 'offline' AND (? - s.last_seen) <= 21600))  -- OFFLINE_MAX_AGE = 6h
+  AND (? IS NULL OR m.created_at >= ?)     -- active-run lower bound, when a run exists
+ORDER BY COALESCE(m.delivered_at, m.created_at) ASC
 ```
+
+Freshness bounds (measured on live AAI3: an unbounded scan floods 39 findings,
+38 from history aged 19h–121h, burying the 1 real case): `stopped` recipients
+always qualify (a clean stop deliberately holds its work), but `offline`
+recipients qualify only when `last_seen` is within `OFFLINE_MAX_AGE = 6h` — older
+offline rows are history, not backlog. When an active `swarm_runs` row exists,
+only assigns created at/after `run.created_at` qualify (pre-run assigns belong
+to a previous sprint's story). Findings are capped at the **5 longest-waiting**
+(oldest `waiting_since` first — the most likely forgotten) per project; every
+emitted summary states the total match count ("… (1 of N held unacked assigns)").
 
 Finding: `severity='high'`, fingerprint `[message_id, session_id]`, summary
 names session, status, assigner and age ("… holds unacked task.assign <id>
@@ -123,15 +144,22 @@ machinery applies unchanged — no new delivery path.
 
 ### 4. Monitor check #7 — `SWARM_LEDGER_DRIFT` (F2)
 When the active run exists and has ≥1 task, **all** in state `pending`, and a
-board post in the project with `created_at >= run.created_at` has `LANDED` or
-`VERIFIED` as a substring of `upper(subject)` or `upper(body)` (`instr(...)>0`,
-no LIKE wildcards, no verb parsing):
+board post in the project with `created_at >= run.created_at`, **authored by
+someone other than `run.created_by` and other than the current live leader**,
+has a **subject** matching `^(\[#[^\]]+\]\s*)?(LANDED|VERIFIED)\b`
+(case-insensitive, evaluated in Python over the bounded post set):
 
 - `severity='medium'`, fingerprint `[run_id]`, `unstick_target = live_master`,
   evidence `{run_id, pending_task_count, board_message_ids}` (ids capped at 5).
-- Warning-only: it never transitions tasks. False positives (a post merely
-  quoting "LANDED") are acceptable for a warning; false negatives (tasks updated
-  partially) are the operator's cue the ledger is alive.
+- Warning-only: it never transitions tasks.
+- Matching is deliberately narrow (measured failure of the substring version on
+  live AAI3): body text is ignored entirely (quoted protocol text and words
+  like `UNVERIFIED` in bodies/subjects must not fire — the anchored regex
+  requires the verb at subject start, so `UNVERIFIED` cannot match); the
+  creator/leader author exclusion removes `#roster` launch posts that quote
+  `LANDED`/`VERIFIED` as instructions within seconds of launch. Genuine
+  completion posts follow the subject convention (`[#board] LANDED …`) and are
+  authored by workers, so they still fire.
 - Scope is the single active run per project (unique index), posts bounded below
   by `run.created_at` so pre-run board history cannot fire it.
 
@@ -156,7 +184,10 @@ subagent rows never pollute the picture):
 `SELECT harness, model, COUNT(*) FROM sessions WHERE project=? AND model IS NOT NULL AND status NOT IN ('offline','stopped') AND role != 'subagent' GROUP BY 1,2` —
 rendered as a `models: <harness>=<model>,...` text line and an additive
 `"model_diversity"` JSON key, both omitted when empty. Mid-session model changes
-keep flowing through the existing `listen --model` update path.
+keep flowing through the existing `listen --model` update path. **Stopped
+sessions are deliberately excluded** (documented behavior, no `stopped:`
+suffix in v1): diversity is the current-sprint live picture; a stopped
+leader's model re-enters the moment it resumes.
 
 Model-string safety (verified by execution against `validate_model`):
 `identity.MODEL_RE = ^[A-Za-z0-9._:/-]{1,128}$` **accepts** real multi-segment
