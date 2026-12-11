@@ -83,6 +83,7 @@ class InstallerTest(unittest.TestCase):
         oc = self.home / ".config/opencode"
         self.assertTrue((oc / "plugins/agent-bus.js").resolve().is_file())
         self.assertTrue((oc / "skills/agent-bus/SKILL.md").is_file())
+        self.assertFalse(list(self.runtime.parent.glob("agent-bus.new.*")))
 
     def test_agy_hooks_json_absolute_rewrite_idempotent_and_repo_untouched(self) -> None:
         import json as _json
@@ -108,14 +109,52 @@ class InstallerTest(unittest.TestCase):
             self.fake_cli(name)
         proc = self.run_script("install.sh", "--harnesses", "all")
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
-        env = dict(self.env, AGY_PLUGIN_DIR=str(self.home / "with space" / "agent-bus"))
+        target = self.home / "with space" / "agent-bus"
+        target.mkdir(parents=True)
+        (target / "sentinel.txt").write_text("keep me")
+        env = dict(self.env, AGY_PLUGIN_DIR=str(target))
         proc = subprocess.run(
             ["/bin/bash", str(REPO_ROOT / "adapters/agy/install.sh")],
             env=env, capture_output=True, text=True, timeout=60,
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("whitespace", proc.stderr)
-        self.assertFalse(list(self.runtime.parent.glob("agent-bus.new.*")))
+        # Validation runs BEFORE rm -rf: a refused install must not wipe the target.
+        self.assertEqual((target / "sentinel.txt").read_text(), "keep me")
+
+    def test_agy_install_refuses_relative_plugin_dir_without_wiping(self) -> None:
+        for name in HARNESSES:
+            self.fake_cli(name)
+        proc = self.run_script("install.sh", "--harnesses", "all")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        target = self.home / "relative" / "agent-bus"
+        target.mkdir(parents=True)
+        (target / "sentinel.txt").write_text("keep me")
+        env = dict(self.env, AGY_PLUGIN_DIR="relative/agent-bus")
+        proc = subprocess.run(
+            ["/bin/bash", str(REPO_ROOT / "adapters/agy/install.sh")],
+            env=env, cwd=str(self.home), capture_output=True, text=True, timeout=60,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("absolute", proc.stderr)
+        self.assertEqual((target / "sentinel.txt").read_text(), "keep me")
+
+    def test_agy_install_refuses_metachar_plugin_dir_without_wiping(self) -> None:
+        for name in HARNESSES:
+            self.fake_cli(name)
+        proc = self.run_script("install.sh", "--harnesses", "all")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        target = self.home / "a;b" / "agent-bus"
+        target.mkdir(parents=True)
+        (target / "sentinel.txt").write_text("keep me")
+        env = dict(self.env, AGY_PLUGIN_DIR=str(target))
+        proc = subprocess.run(
+            ["/bin/bash", str(REPO_ROOT / "adapters/agy/install.sh")],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("metacharacters", proc.stderr)
+        self.assertEqual((target / "sentinel.txt").read_text(), "keep me")
 
     def test_auto_mode_only_installs_harnesses_on_path(self) -> None:
         self.fake_cli("opencode")

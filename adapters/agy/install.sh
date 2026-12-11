@@ -4,6 +4,18 @@ set -euo pipefail
 RUNTIME_DIR="${RUNTIME_DIR:-${HOME}/.local/lib/agent-bus}"
 [[ -x "${RUNTIME_DIR}/bin/agent-bus" ]] || { echo "[agent-bus] runtime missing at ${RUNTIME_DIR}; run the top-level install.sh first" >&2; exit 1; }
 AGY_PLUGIN_DIR="${AGY_PLUGIN_DIR:-${HOME}/.gemini/config/plugins/agent-bus}"
+# Validate BEFORE rm -rf below, so a rejected path never wipes an existing install.
+# The dir is emitted unquoted into hooks.json (agy exec mode unverified), so it must be
+# absolute and free of whitespace/shell metacharacters.
+case "${AGY_PLUGIN_DIR}" in
+  /*) ;;
+  *) echo "[agent-bus] AGY_PLUGIN_DIR must be an absolute path: ${AGY_PLUGIN_DIR}" >&2; exit 1 ;;
+esac
+case "${AGY_PLUGIN_DIR}" in
+  *[[:space:]]*) echo "[agent-bus] AGY_PLUGIN_DIR contains whitespace; refusing install (hook command path cannot be emitted safely)" >&2; exit 1 ;;
+  *"'"*|*'"'*|*'$'*|*'`'*|*'\'*|*';'*|*'|'*|*'&'*|*'<'*|*'>'*|*'('*|*')'*|*'{'*|*'}'*|*'*'*|*'?'*)
+    echo "[agent-bus] AGY_PLUGIN_DIR contains shell metacharacters; refusing install" >&2; exit 1 ;;
+esac
 echo "[agent-bus] Installing Antigravity plugin to ${AGY_PLUGIN_DIR}..."
 rm -rf "${AGY_PLUGIN_DIR}"
 mkdir -p "$(dirname "${AGY_PLUGIN_DIR}")"
@@ -15,11 +27,7 @@ chmod 0755 "${AGY_PLUGIN_DIR}/hooks/bus-hook.py"
 
 # Point the installed hooks at this plugin dir with an absolute path so resolution never
 # depends on the hook process cwd. The repo hooks.json keeps the relative command (direct
-# checkouts keep working). agy's command execution mode (shell vs argv split) is unverified,
-# so the path is emitted unquoted and a whitespace-containing plugin dir is refused.
-case "${AGY_PLUGIN_DIR}" in
-  *[[:space:]]*) echo "[agent-bus] AGY_PLUGIN_DIR contains whitespace; refusing install (hook command path cannot be emitted safely)" >&2; exit 1 ;;
-esac
+# checkouts keep working).
 AGY_PLUGIN_DIR="${AGY_PLUGIN_DIR}" python3 -c '
 import json
 import os
@@ -38,8 +46,10 @@ for events in data.values():
             elif command != target:
                 print("[agent-bus] unexpected hook command in " + path + ": " + repr(command), file=sys.stderr)
                 sys.exit(1)
-with open(path, "w") as fh:
+tmp = path + ".tmp"
+with open(tmp, "w") as fh:
     json.dump(data, fh, indent=2)
     fh.write("\n")
+os.replace(tmp, path)
 print("[agent-bus] hooks.json command -> " + target)
 ' "${AGY_PLUGIN_DIR}/hooks.json"
