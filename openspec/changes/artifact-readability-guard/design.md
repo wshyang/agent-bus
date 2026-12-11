@@ -44,6 +44,15 @@ All references are to `main @ bde8a45` in the primary checkout.
   with the parent author as an explicit mention
   (`messaging.py:1483-1505`), so one board-side guard covers
   board replies too.
+- E9 (H1 empirical gate, proven 2026-12-12): from a live agy
+  Standard Sandbox session (`BypassSandbox: false`,
+  `agy:c28dcec2-5df9-421c-928c-a7398890626a`):
+  `head -n 1 /private/tmp/agent-bus-501/artifacts/1796976835306_claude-adv-review`
+  -> EXIT 0 (readable), and
+  `head -n 1 /Users/SIAW_Woei_Shyang/Downloads/agent-bus/README.md`
+  -> EXIT 0 (readable). So both `<bus_root>/artifacts/` and the
+  registered workspace cwd are readable by sandboxed agy — the
+  D4 rule's two clauses match the real sandbox boundary.
 
 ## Decisions
 
@@ -77,7 +86,10 @@ its `cwd`). Default is `False` for those, `True` for `pi`,
 unknown harnesses: restriction is opt-in per known sandbox, so a
 new harness is unrestricted until someone adds it to the set with
 a test. Rationale: fail-open for unknown harnesses keeps existing
-handoffs working; the known-bad case (agy) is closed today.
+handoffs working; the known-bad case (agy) is closed today. Adding a new
+sandboxed harness later: add its name to `RESTRICTED_HARNESSES`
+plus a registration-default test asserting `read_outside_cwd=false`
+for it (procedure also noted in `GLOSSARY.md`).
 
 ### D3 — Enforcement points
 
@@ -122,7 +134,9 @@ with unreadable paths. Call sites in `messaging.py`:
   tx aborts and nothing is stored (board summary included).
   Queue targets have no resolved recipient yet: skipped (Q2).
   The staged brief lives under `artifacts_dir` and passes by
-  D4; fork-pack artifacts are the gated case.
+  D4; fork-pack artifacts are the gated case. With no bypass flag
+on fanout/handoff in v1, their violation hint adds a third
+retry: "or recipient must re-register from its workspace".
 - `handoff_task` (`messaging.py:1947`): reassigns an existing
   message whose `artifacts_json` (plus fork-pack additions,
   `merged_artifacts` at `messaging.py:~2014`) travels to the new
@@ -151,6 +165,11 @@ weakens this clause to cwd-only in practice. A staged artifact
 under `artifacts_dir` stays readable even when the recipient
 `cwd` is blank: the fail-closed blank-cwd rule (D5) governs
 only the cwd clause, never the artifacts-dir clause.
+Enforcement compares against the strict registration `cwd`
+(`sessions.cwd` as stored at register, E4) — never a
+re-detected repo root (`detect_repo_root`): the agy sandbox
+scope is the registered workspace cwd, so the stored value is
+the readable boundary.
 
 ### D5 — Fail-safe edges
 

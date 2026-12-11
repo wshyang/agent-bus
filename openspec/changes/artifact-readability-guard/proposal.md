@@ -68,3 +68,5 @@ or stage the file somewhere readable and retry.
 - No environment-variable override at register (the agy hook
   registers bare and gets the restricted default, which is the
   desired behavior).
+- No scanning of file paths mentioned inline in message bodies
+  (only `--artifact` attachments are gated).
