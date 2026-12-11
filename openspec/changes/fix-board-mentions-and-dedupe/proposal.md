@@ -42,9 +42,11 @@ joint agy+Claude remediation plan 2026-12-11):
   `visibility`, canonical `to_target`, `subject`, `body`, `reply_to`,
   mentions, and artifacts — created within the last 60s returns the existing
   message with `duplicate_of` set and a `DUPLICATE` stderr warning; no new
-  row, no spool wake, no board-mention rows. A repost that adds a
-  `--mention`/`--artifact` or replies to a different parent is not
-  suppressed. No schema change (query on existing
+  row, no spool wake, no board-mention rows. The check runs only after
+  envelope/sender-filter/passcode gates pass, inside the same transaction
+  as the insert. A repost that adds a `--mention`/`--artifact` or replies
+  to a different parent is not suppressed; `queue:` targets are excluded
+  (claim-once). No schema change (query on existing
   `idx_messages_visibility`).
 
 ## Capabilities
@@ -74,5 +76,5 @@ joint agy+Claude remediation plan 2026-12-11):
   `--idempotency-key` is passed or the body/subject changes.
 - Non-goals: prefix resolution for `send --to`/`reply --to` direct targets
   (loud failure there is not silent wakeup loss); alias-prefix matching;
-  project-broadcast dedupe; fanout slice dedupe (fanout has its own keyed
-  idempotency and inserts bypass `send_message`).
+  project-broadcast and `queue:` dedupe; fanout slice dedupe (fanout has
+  its own keyed idempotency and inserts bypass `send_message`).

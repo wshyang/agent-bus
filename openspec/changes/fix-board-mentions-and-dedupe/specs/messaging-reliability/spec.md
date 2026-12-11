@@ -28,6 +28,12 @@ gone, the reply SHALL still post, waking any other resolved mentions.
 - **WHEN** `pi:rev1` replies to a board post by an `offline` author and explicitly mentions that author in the body (`@agy:orch`), rather than relying on the auto-added parent-author mention
 - **THEN** the command fails with `UNKNOWN_ALIAS` (exit 2) — explicit intent wins over parent-author tolerance
 
+#### Scenario: Prose @word in backticks is not a mention; without backticks the error names the token and the fix
+- **WHEN** a board reply body contains `` `@pytest.fixture` `` (backticked) as prose
+- **THEN** the reply posts normally with no mention extracted for it
+- **WHEN** the same prose `@pytest.fixture` appears without backticks and no such session/alias exists
+- **THEN** the command fails with `UNKNOWN_ALIAS` naming `@pytest.fixture` and suggesting `--allow-unregistered-mentions` or backtick-escaping the prose
+
 #### Scenario: Explicit opt-in restores tolerant board-reply mentions
 - **WHEN** `pi:rev1` runs `agent-bus reply <board_msg> --allow-unregistered-mentions --body "note @pi:deadbeefcafe0000 for the record"`
 - **THEN** the reply is stored and the unknown mention is skipped without failing
@@ -67,11 +73,11 @@ different payload SHALL fail with `IDEMPOTENCY_KEY_REUSED`.
 ### Requirement: Keyless 60-Second Duplicate Suppression
 For keyless `send`, `post`, and `reply`, when an identical message — same
 sender, project, kind, visibility, canonical target, subject, body,
-`reply_to`, mentions, and artifacts — was created within the last 60
-seconds and is not `cancelled`, the bus SHALL return the existing message
-with `duplicate_of` set, store nothing new, and emit no wake. Suppression
-SHALL NOT apply with an `--idempotency-key` or to `project:<slug>`
-broadcasts.
+`reply_to`, mentions, and artifacts — was created within 60s and is not
+`cancelled`, the bus SHALL return it with `duplicate_of` set, store nothing
+new, and emit no wake. The check SHALL run only after envelope,
+sender-filter, and passcode gates. Suppression SHALL NOT apply with an
+`--idempotency-key`, nor to `queue:` or `project:<slug>` targets.
 
 #### Scenario: Timeout retry of a keyless send is suppressed
 - **WHEN** `agy:orch` sends `--to @deputy-1 --kind query --subject "status?" --body "ping"` and, after a harness timeout, sends the identical command again 10 seconds later without an idempotency key
@@ -92,6 +98,18 @@ broadcasts.
 #### Scenario: Distinct idempotency key marks an intentional repeat
 - **WHEN** `agy:orch` repeats the identical send within 60 seconds but with a fresh `--idempotency-key`
 - **THEN** a new message is stored and delivered normally
+
+#### Scenario: Blocked or unauthenticated sender never receives the duplicate
+- **WHEN** an identical keyless retry is sent by a sender the recipient has since blocked (or without a passcode the recipient now requires)
+- **THEN** the call fails with the block/passcode error and the existing stored message is NOT returned
+
+#### Scenario: Concurrent identical retries store exactly one message
+- **WHEN** two identical keyless sends race concurrently
+- **THEN** exactly one message is stored; the other call returns it with `duplicate_of` set
+
+#### Scenario: Queue targets are never deduped
+- **WHEN** the identical keyless `task.assign` is sent twice to `queue:pi/worker` within 60 seconds
+- **THEN** both messages are stored as separate claimable queue rows
 
 #### Scenario: Cancelled original does not suppress a resend
 - **WHEN** the original message was cancelled via `agent-bus cancel` and the identical keyless send is repeated within 60 seconds
