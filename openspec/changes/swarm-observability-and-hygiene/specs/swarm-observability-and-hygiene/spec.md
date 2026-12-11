@@ -23,15 +23,27 @@ converged operator protocol in SKILL.md — with no schema bump.
 - **WHEN** `register --json` runs with a cwd whose repo root differs from a live peer's
 - **THEN** the JSON record includes `warnings` naming the mismatching peer
 
+#### Scenario: Many peers, bounded git probes
+- **WHEN** twenty live peers are registered across only a few distinct working directories and a new session registers from a hook with a tight time budget
+- **THEN** registration completes promptly: peers in the same directory are matched without any subprocess, distinct peer roots are resolved with at most five repo-root probes, and git failures never block or fail the registration
+
 ### Requirement: Monitor Alerts on Unacked Tasks Held by Stopped Sessions
-`monitor` SHALL emit code `STOPPED_UNACKED_TASK` (high) for each `task.assign` in state `delivered` at least `ack_threshold` old whose recipient session is `stopped` or `offline`, naming the assigner in evidence and targeting the live leader.
+`monitor` SHALL emit code `STOPPED_UNACKED_TASK` (high) for each `task.assign` in state `queued` or `delivered` at least `ack_threshold` old (from delivery, or creation if never delivered) whose recipient is `stopped` or `offline`, naming the assigner and targeting the live leader, else the live assigner, else none.
 
 #### Scenario: Stopped reviewer holds a delivered assign (AAI3 F1 replay)
 - **WHEN** a reviewer is `stopped` with a `delivered` unacked `task.assign` older than `ack_threshold`
 - **THEN** analyze_stalls returns `STOPPED_UNACKED_TASK` with the assigner in evidence and `unstick_target` set to the live leader
 
+#### Scenario: Recipient died before fetching (AAI3 F1 variant)
+- **WHEN** a direct `task.assign` was sent to a session that stopped or went offline before ever fetching its inbox, leaving the message `queued` past `ack_threshold`
+- **THEN** `STOPPED_UNACKED_TASK` fires — the delivered-only view would have missed it forever
+
+#### Scenario: No leader claimed, assigner is the fallback
+- **WHEN** a `STOPPED_UNACKED_TASK` fires while no live leader holds the project lease
+- **THEN** `unstick_target` is the assigner session if it is live, so the finding still names an actionable target
+
 #### Scenario: Fresh or acked assigns stay silent
-- **WHEN** the assign is younger than `ack_threshold`, already `acked`, or still `queued`
+- **WHEN** the assign is younger than `ack_threshold`, already `acked`, `orphaned`, or `priority=low`
 - **THEN** no `STOPPED_UNACKED_TASK` finding is emitted for it
 
 #### Scenario: Live recipients keep the existing check only
@@ -61,19 +73,23 @@ Default `peers` SHALL exclude offline and `role=subagent` rows (`--all` includes
 - **THEN** no drift finding is emitted
 
 ### Requirement: Harness-Reported Model Is Recorded and Visible
-Adapters SHALL pass the cheapest verified live model source at `register` (pi live ctx model preferred over `AGENT_BUS_MODEL` env; claude env with opportunistic hook-payload model; agy/opencode env). `peers` SHALL show `model=` per row; `monitor` SHALL add harness→models diversity when any model is recorded.
+Adapters SHALL pass the cheapest verified live model source at `register` (pi live ctx model preferred over `AGENT_BUS_MODEL` env; claude env with opportunistic hook-payload model; agy/opencode env), omitting an unusable model string rather than failing registration. `peers` SHALL show `model=` per row; `monitor` SHALL add harness→models diversity over live non-subagent sessions when any model is recorded.
 
 #### Scenario: Pi registers its live model without env
 - **WHEN** a pi session starts with a non-null `ctx.model` and no `AGENT_BUS_MODEL`
 - **THEN** `sessions.model` equals `<provider>/<model-id>` after registration
 
 #### Scenario: Monitor surfaces vendor/model diversity
-- **WHEN** any project session has `sessions.model` set and `monitor` runs
-- **THEN** text output includes a `models:` line and JSON includes `model_diversity`, grouped by harness
+- **WHEN** any live non-subagent project session has `sessions.model` set and `monitor` runs
+- **THEN** text output includes a `models:` line and JSON includes `model_diversity`, grouped by harness; offline, stopped, and subagent rows never contribute
 
 #### Scenario: No models recorded, no diversity noise
-- **WHEN** no session in the project has a model set
+- **WHEN** no live non-subagent session in the project has a model set
 - **THEN** `monitor` output is unchanged (no diversity line or key)
+
+#### Scenario: Weird live model string cannot break registration
+- **WHEN** a harness reports a live model id that is oversize or contains characters outside the accepted slug set (ordinary multi-segment ids such as `openrouter/meta/muse-ember-1.1:free` are accepted)
+- **THEN** the adapter omits the model from registration and the session registers successfully with no recorded model
 
 ### Requirement: Operator Protocol Checklist Lives in SKILL.md
 `skills/agent-bus/SKILL.md` SHALL document: `trust project` once per sprint; leader claim + fresh checkpoint before `#roster`; `APPROVED-T2` id or waiver before `LANDED`; keeping `swarm_tasks` current with board verbs; `--compact`/rotation between waves; `#seams` ownership pinning with a shim-strip checklist item.

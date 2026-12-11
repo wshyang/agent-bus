@@ -17,7 +17,8 @@ and several protocol duties converged by agy+claude live only in chat (P2).
     root; cwd whose repo root differs from live project peers'), returned in the
     register result and printed to stderr by the CLI. Registration always succeeds.
   - `monitor` gains a `STOPPED_UNACKED_TASK` check: a `task.assign` in state
-    `delivered` past the ack threshold whose recipient is `stopped`/`offline`
+    `queued`/`delivered` past the ack threshold whose recipient is
+    `stopped`/`offline` (including died-before-fetch)
     (the existing `UNACKED_DELIVERY` check only fires for live recipients).
 - **F8 — harness-reported `--model` at registration + visibility (P0):**
   - Adapters populate `sessions.model` from the cheapest verified source:
