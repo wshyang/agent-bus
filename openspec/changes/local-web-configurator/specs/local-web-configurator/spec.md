@@ -36,12 +36,15 @@ The server SHALL generate a per-launch token (`secrets.token_urlsafe(32)`),
 print it once in the launch URL fragment, and require it as the
 `X-AgentBus-UI-Token` header on every `/api/*` request. It SHALL validate
 `Host` (loopback origin) and, when present, `Origin`; mutations SHALL be
-POST-only. Responses SHALL carry same-origin-only CSP and `nosniff`. The UI
-SHALL make zero external network calls.
+POST-only. The UI SHALL make zero external network calls.
 
 #### Scenario: Missing or wrong token is rejected
 - **WHEN** an `/api/*` request arrives without the launch token or with a wrong one
 - **THEN** the server responds 403 and performs no read of consequence and no mutation
+
+#### Scenario: Events stream requires the fetch header, never a query token
+- **WHEN** the browser opens `GET /api/events` via `fetch()` with the `X-AgentBus-UI-Token` header
+- **THEN** the stream opens and delivers `changed` events; without the header it responds 403 (no `EventSource`, no `?token=`, no cookies)
 
 #### Scenario: Foreign Host/Origin is rejected
 - **WHEN** a request carries a `Host`/`Origin` that is not the loopback origin of the running server
@@ -51,13 +54,29 @@ SHALL make zero external network calls.
 - **WHEN** the server is stopped and relaunched
 - **THEN** a new token is generated, the old token no longer authenticates, and no token is persisted to disk
 
+### Requirement: HTTP Hardening Headers and Body Limits
+API responses SHALL carry `Content-Security-Policy` with
+`frame-ancestors 'none'` (same-origin-only otherwise),
+`X-Frame-Options: DENY`, and `X-Content-Type-Options: nosniff`. JSON
+responses SHALL set `Content-Type: application/json`. POST bodies larger
+than 64 KiB SHALL be rejected with 413 before parsing.
+
+#### Scenario: Oversized POST body is rejected before parsing
+- **WHEN** a POST arrives with a body over 64 KiB
+- **THEN** the server responds 413 and no CLI mutation runs
+
+#### Scenario: Framing is denied by response headers
+- **WHEN** any page or API response is served
+- **THEN** it carries `frame-ancestors 'none'` and `X-Frame-Options: DENY`
+
 ### Requirement: Read-Only Live Data Path With Schema Guard
-The server SHALL open `<bus_root>/bus.db` (`$AGENT_BUS_DIR` else
-`/tmp/agent-bus-$UID`) only via SQLite `mode=ro`, SHALL NOT import
-`agent_bus`, and SHALL NOT write SQL. At startup it SHALL verify
-`PRAGMA user_version` and the required tables/columns, refusing to start
-(naming the first missing object) on mismatch. Live updates SHALL use SSE
-(`GET /api/events`) from server-side mtime watching; the browser SHALL NOT poll.
+The server SHALL open `<bus_root>/bus.db` only via SQLite `mode=ro`, SHALL
+NOT import `agent_bus`, and SHALL NOT write SQL. At startup it SHALL verify
+`PRAGMA user_version` and the required tables/columns, refusing to start on
+mismatch. Live updates SHALL use SSE
+(`GET /api/events`); the browser SHALL NOT poll and SHALL consume it via
+`fetch()` + `ReadableStream` with the token header — never `EventSource`
+or a query-string token.
 
 #### Scenario: Schema mismatch fails closed at startup
 - **WHEN** the target DB is missing a required table or column (e.g. an older `bus.db` without `swarm_tasks.wave_id`)
@@ -72,12 +91,13 @@ The server SHALL open `<bus_root>/bus.db` (`$AGENT_BUS_DIR` else
 - **THEN** `bus.db` content is unchanged (all connections are `mode=ro`)
 
 ### Requirement: Project & Fleet Switcher With Needs Attention
-The UI SHALL provide a project switcher (distinct `project` in
-`sessions`/`messages`) and a **Needs Attention** banner from verifiable
-queries: (a) `stopped`/`offline` sessions holding unacked `task.assign`;
-(b) unacked `decision.needed`; (c) `blocked` swarm tasks; (d) `busy`
-sessions with `session_health.stalled_since`; (e) projects lacking
-`project_trust`. Each entry SHALL link to its evidence list.
+The UI SHALL provide a project switcher (projects from `sessions`) and a
+**Needs Attention** banner from verifiable queries: (a) `stopped`/`offline`
+sessions holding unacked `task.assign`; (b) unacked `decision.needed`;
+(c) `blocked` swarm tasks; (d) `busy` sessions with
+`session_health.stalled_since`; (e) projects lacking `project_trust`;
+(f) `pending` swarm tasks named by a board `LANDED` announcement
+(ledger/board drift). Each entry SHALL link to its evidence list.
 
 #### Scenario: Dead reviewer holding an assignment is flagged
 - **WHEN** a `stopped` session is the `resolved_to` of a `delivered` `task.assign`
@@ -99,26 +119,50 @@ Phase 1 SHALL NOT fabricate dependency edges (none exist at `main @ bde8a45`).
 - **WHEN** a pi peer is registered with `listen_mode='normal'` and a recorded `model`
 - **THEN** its card shows harness, alias, role, status, listen/filter modes, cwd, worktree, and model
 
-#### Scenario: Landed task is not shown pending
-- **WHEN** a `swarm_tasks` row has `merged_at` set / state `done` but board posts announced LANDED
-- **THEN** the canvas shows the task's stored state and the Needs Attention link surface highlights run/task-state mismatches rather than inventing state
+#### Scenario: Pending task with board-announced LANDED shows drift
+- **WHEN** a `swarm_tasks` row is `pending` while board posts announced LANDED for that task
+- **THEN** the canvas shows the stored `pending` state, and Needs Attention flags the ledger/board drift rather than inventing completion
 
 ### Requirement: Node Inspector With Guarded Artifact Preview
-Clicking a peer or task SHALL open an inspector showing that node's messages
-(direct and board), unacked backlog (including `board_mentions` rows), and
-`audit_events` timeline (`seq, ts, event_type, actor_session, summary`).
-Artifact preview SHALL serve files only when their resolved path is inside
-`<bus_root>/artifacts/`, within an extension allowlist and a 2 MiB preview
-cap; all other artifacts SHALL download as attachments. Previews SHALL never
-execute content or serve it as HTML.
+Clicking a peer or task SHALL open an inspector with its messages (direct +
+board), unacked backlog (incl. `board_mentions`), and `audit_events`
+timeline. Artifact preview/download SHALL use `fetch()` +
+`URL.createObjectURL(blob)` (revoked after use) and SHALL serve content only
+for paths inside `<bus_root>/artifacts/` (extension allowlist, 2 MiB cap),
+never executing content or serving HTML. Non-spool artifact paths SHALL
+render as read-only labels ("outside spool — open locally"), never links.
 
 #### Scenario: Path traversal artifact request is rejected
 - **WHEN** a preview path resolves outside `<bus_root>/artifacts/` (e.g. contains `../` or is a symlink escaping the root)
 - **THEN** the server responds 404/403 and serves no file content
 
+#### Scenario: Non-spool repo artifact renders as a label, not a broken link
+- **WHEN** a message artifact path points outside `<bus_root>/artifacts/` (e.g. a repo `.agent-bus/handoff/*.md` file)
+- **THEN** the inspector shows the path as a read-only label ("outside spool — open locally") with no preview/download affordance
+
 #### Scenario: Unacked backlog is enumerable per node
 - **WHEN** a peer has `queued`/`delivered` messages or unacked board mentions
 - **THEN** its inspector lists each with kind, sender, subject, state, and age
+
+### Requirement: Filesystem Hardening and Clean Server Shutdown
+At startup the server SHALL `lstat` `bus_root`, `bus.db`, and (when present)
+`daemon.lock`, refusing to start unless each is a non-symlink owned by
+`os.getuid()` with `(mode & 0o022) == 0`. The server SHALL run with
+`daemon_threads = True`, cap concurrent SSE clients at 16 (the 17th → 503),
+and poll a shutdown `threading.Event` in every SSE loop so SIGINT/SIGTERM
+exits cleanly with stream tabs open.
+
+#### Scenario: Symlinked or writable bus root is refused at startup
+- **WHEN** `bus_root` (or `bus.db`/`daemon.lock`) is a symlink, foreign-owned, or group/world-writable
+- **THEN** the server exits before serving, naming the offending path
+
+#### Scenario: Ctrl-C exits promptly with an SSE tab open
+- **WHEN** the operator sends SIGINT while a browser tab holds the events stream
+- **THEN** the process exits promptly (SSE handler loops observe the shutdown event; daemon threads do not block exit)
+
+#### Scenario: Excess SSE clients are capped
+- **WHEN** a 17th concurrent `GET /api/events` arrives
+- **THEN** the server responds 503 and already-connected streams are unaffected
 
 ### Requirement: Configuration Mutations Only Through the Existing CLI
 Every mutation SHALL run through the existing CLI

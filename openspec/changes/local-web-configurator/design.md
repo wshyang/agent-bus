@@ -64,14 +64,21 @@ any scan-root ambiguity).
   HTTP stack needed; stdlib, zero dependencies, consistent with the repo's
   pure-stdlib rule (the no-network rule applies to `src/agent_bus/`, and this
   companion exists precisely so the core never needs it).
-- Live push: one `GET /api/events` Server-Sent Events stream. The server
-  watches `bus.db` and the spools directory mtimes (inside `bus_root()`:
-  `db_path()` at `paths.py:48`, spools via `paths.py:52 spools_dir`) on a ~1s
-  internal loop and emits `{"changed": true, "seq": N}` on change; the browser
-  then refetches the JSON endpoints it displays. **Zero client polling**;
-  server-side mtime checks are filesystem stats, not client requests. SSE is
-  preferred over WebSockets (stdlib has no WS server; SSE is unidirectional,
-  which is all live-refresh needs — writes are ordinary POSTs).
+- Live push: Server-Sent Events from `GET /api/events`, consumed in the
+  browser via **`fetch()` + `ReadableStream`** with the
+  `X-AgentBus-UI-Token` header set explicitly, parsing `data:` lines
+  incrementally and reconnecting with exponential backoff (1s → 30s cap).
+  Native `EventSource` SHALL NOT be used: it cannot send custom headers, so
+  it would 403 under §5 (and the tempting `?token=` query-param workaround
+  leaks the token into logs/history — prohibited; zero query-param tokens,
+  zero cookies). The server watches `bus.db` (+ `-wal`/`-shm` sidecars) and
+  the spools directory mtimes (`db_path()` `paths.py:48`, `spools_dir`
+  `paths.py:52`) on a ~1s internal loop and emits
+  `{"changed": true, "seq": N}`; the browser then refetches only the JSON
+  endpoints it displays. **Zero client polling**; server-side mtime checks
+  are filesystem stats, not client requests. SSE is preferred over
+  WebSockets (stdlib has no WS server; SSE is unidirectional, which is all
+  live-refresh needs — writes are ordinary POSTs).
 - Frontend: no framework, no bundler. Small vanilla-JS render functions per
   panel (peers, DAG canvas (SVG), inspector drawer, configurator forms).
   DAG layout Phase 1 is containment layout (run → tasks; tasks → worktree/
@@ -112,6 +119,19 @@ any scan-root ambiguity).
   table/column named (fail closed — never silently render empty panels).
   `user_version` is displayed in the UI meta panel, not hard-coded as a gate
   beyond the table/column check, so a future schema v10 doesn't brick the UI.
+- **Filesystem hardening at startup (replicated checks, core precedent in
+  `paths.py`/`test_audit_hygiene.py`):** `os.lstat` (never `stat` — symlinks
+  must not be followed) `bus_root`, `bus.db`, and `daemon.lock` when present;
+  refuse to start unless each is a non-symlink with `st_uid == os.getuid()`
+  and `(st_mode & 0o022) == 0` (root dir is `0700`, `bus.db` is `0644` in
+  practice — group/other *write* bits are the invariant, not exact modes).
+  A symlinked, foreign-owned, or group/world-writable bus path fails closed
+  with the offending path named.
+- **Server lifecycle:** `ThreadingHTTPServer.daemon_threads = True`; at most
+  16 concurrent SSE clients (further `/api/events` → 503); every SSE handler
+  loop polls a shared `threading.Event` shutdown flag (set from SIGINT/
+  SIGTERM handlers) so shutdown/`Ctrl-C` returns promptly instead of hanging
+  forever behind an open SSE tab.
 
 ### 4. Write path: existing CLI only, human identity, explicit `--bus-dir`
 Every mutation is `subprocess.run(argv, shell=False, capture_output=True,
@@ -144,7 +164,7 @@ timeout=30, env=<scrubbed>, cwd=<repo root>)` where:
   | Block/unblock sender for a peer | `block add <pattern> --reason … --for <peer_id>` / `block remove <pattern> --for <peer_id>` | `cli.py` `block` parser: `--for` help text "human terminal may override" |
   | Allowlist set/add/remove/off for a peer | `allowlist set <patterns…> --mode reject\|mute --for <peer_id>` (etc.) | `cli.py` `allowlist` parser, `--for` on every verb |
   | Grant/revoke project trust | `trust project <slug>` / `trust project <slug> --revoke` | `cli.py` `trust project`; human-only per `trust._require_human_only` — satisfied by scrubbed env + human fallback |
-  | Start/stop daemon | `daemon start` / `daemon stop` (status is read-only: parse `<bus_root>/daemon.lock` + `daemon status` output view) | `cli.py` `daemon` parser; `daemon start` gated human-terminal-only in core |
+  | Start/stop daemon | `daemon start` / `daemon stop` (status is read-only: parse `<bus_root>/daemon.lock` + `daemon status` output view) | `cli.py` `daemon` parser; `daemon start` gated human-terminal-only in core. **Pipe-hang verified safe:** `daemon.py:185-190` spawns the background daemon via `subprocess.Popen(..., stdout=DEVNULL, stderr=DEVNULL, stdin=DEVNULL, start_new_session=True)`, so the CLI parent exits immediately and `run_cli`'s `capture_output=True` sees EOF promptly — no 30s timeout trap. Implementation test must still assert `daemon start` via `run_cli` returns in <5s |
   | Cleanup stale sessions | `gc [--dry-run]` (dry-run preview first, then confirmed real run) | `cli.py` `gc` parser ("Reap dead PIDs, expired leases, and stale queue claims"); `--reap-hung`/`--prune-targets` human-only extras are **excluded** in Phase 1 |
   | View peer trust | read-only: `peer_trust` + `project_trust` tables | `db.py` schema; no UI write (see Non-Goals) |
 - All writes require the bearer token (below) + a confirm dialog in the UI
@@ -159,15 +179,24 @@ timeout=30, env=<scrubbed>, cwd=<repo root>)` where:
   **once** to the operator's terminal as part of the launch URL
   (`http://127.0.0.1:<port>/#t=<token>`). JS reads the fragment (never sent
   to the server, never logged), keeps it in `sessionStorage`, sends it as
-  `X-AgentBus-UI-Token` on every `/api/*` request. Missing/wrong token →
-  403. Restart = new token (deliberate; no persistence file to steal).
+  `X-AgentBus-UI-Token` on every `/api/*` request — **including the SSE
+  stream, which therefore uses `fetch()` + `ReadableStream`, never
+  `EventSource`** (§2). The token NEVER travels in a query string and
+  there are no cookies. Missing/wrong token → 403 (a test asserts
+  `/api/events` 403s without the header and streams with it).
+  Restart = new token (deliberate; no persistence file to steal).
 - `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`; `Origin`,
   when present, must match the same origin. Mutations are POST-only and
   require the custom token header (cross-origin simple-request CSRF cannot
   set it). Responses carry
   `Content-Security-Policy: default-src 'self'; script-src 'self';
   style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src
-  'none'; base-uri 'none'` and `X-Content-Type-Options: nosniff`.
+  'none'; frame-ancestors 'none'; base-uri 'none'`,
+  `X-Frame-Options: DENY`, and `X-Content-Type-Options: nosniff`
+  (clickjacking/framing closed). JSON responses set
+  `Content-Type: application/json`; POST bodies over **64 KiB** are rejected
+  with 413 before parsing (Phase 1 control payloads are tiny; the bus
+  firewall caps message bodies at 4096/8192 bytes anyway).
 - Zero external references: no CDN/fonts/analytics — a test greps
   `static/` for `http://`/`https://` (except the loopback origin string) and
   `tools/agent-bus-ui/` Python for `shell=True`/`eval`/`exec`/`os.system`.
@@ -191,7 +220,12 @@ All JSON, all `mode=ro`, all project-scoped via `?project=` (switcher lists
   (b) unacked `kind='decision.needed'` messages (cf. `agent-bus
   escalations`); (c) `swarm_tasks.state='blocked'`; (d) `busy` sessions with
   `session_health.stalled_since IS NOT NULL`; (e) projects with no
-  `project_trust` row (trust never granted — cf. F10).
+  `project_trust` row (trust never granted — cf. F10); (f) **ledger/board
+  drift:** `swarm_tasks.state='pending'` in a project where a board post
+  (`visibility='board'`) announcing `LANDED` names that task (heuristic:
+  post body/subject contains the task title or workstream and was created
+  after the task) — the canvas always shows the stored ledger state, the
+  banner flags the disagreement (cf. F2).
 - `GET /api/peers?project=` — peer cards from `sessions` (`harness, alias,
   role, mode, status, listen_mode, filter_mode, cwd, worktree_path, model,
   last_seen, registered_at, tombstoned_at`); offline/`listen=off`/subagent
@@ -214,6 +248,13 @@ All JSON, all `mode=ro`, all project-scoped via `?project=` (switcher lists
   Traversal (`../`), absolute paths outside artifacts, and symlinks escaping
   the root are rejected. Nothing is ever executed or rendered as HTML
   (`Content-Disposition` + `nosniff` + CSP covers script escape).
+  Browser mechanics: `<img src>`/`<a href>` cannot carry the token header,
+  so previews and downloads are fetched with `fetch()` (token header) and
+  surfaced via `URL.createObjectURL(blob)` + `revokeObjectURL` cleanup.
+  **Non-spool artifacts** — `messages.artifacts_json` frequently points at
+  repo-tree files such as `.agent-bus/handoff/*.md` outside the spool —
+  SHALL render as read-only path labels ("outside spool — open locally")
+  with NO preview/download link, never as links that 403.
 - `GET /api/events` — SSE stream (§2). `GET /` + `/static/*` — the app shell.
 
 ### 7. Phase 1 exclusions (deliberate cuts)
@@ -226,44 +267,25 @@ All JSON, all `mode=ro`, all project-scoped via `?project=` (switcher lists
 - No ingestion of harness transcript stores (the `health.py` 64 KB structured
   tail stays core/daemon territory; UI shows only `session_health` columns).
 
-## Phase 2 sketch: swarm-plan-dispatch-builder
+## Future / Phase 2 (separate OpenSpec change — NOT in scope here)
 
-Verified gap: at `main @ bde8a45` there is **no dependency storage** —
-`swarm_tasks` columns have no `depends_on`, and `grep -rn depends_on
-src/agent_bus/` is empty; `tasks add` accepts only `--title --workstream
---owner --verifier --worktree --project` (`cli.py` tasks parser) and
-`ledger.add_task(...)` has no dependency parameter. The board/via-groups
-notion reviewers used (`#seams` posts) is prose, not data.
-
-Phase 2 therefore includes one explicit, gated core change before any builder
-UI ships:
-1. **Schema v10:** `swarm_tasks.depends_on_json TEXT NOT NULL DEFAULT '[]'`
-   added in **both** `SCHEMA_SQL` and a guarded `_migrate_v9_to_v10` in
-   `db.py` (the established migration pattern), storing task-id arrays.
-2. **Ledger/CLI:** `ledger.add_task(..., depends_on: list[str] | None = None)`
-   with cycle + unknown-id rejection at insert; `tasks add --depends-on
-   <task_id>` (repeatable). `tasks update` gains owner reassignment reuse
-   (already has `--owner`, `--waited-on`, `--artifact`, `--notes` —
-   all verified present).
-3. **Builder UI:** form/DAG editor over existing verified verbs —
-   `swarm init --title --goal --verifier --independent-verify --project`,
-   `tasks add …`, worktree binding by name (`worktrees.name`, unique-active
-   index) — then dispatch: `post --project … --subject '#roster …'
-   --mention <exact peer ids>` and per-owner
-   `send --to <owner> --kind task.assign --subject/--body-file
-   --require-model <model> --verifier <target> --project … --epoch <epoch>
-   --idempotency-key <run/task>` (all flags verified in `cli.py` send/post
-   parsers). Dispatch runs with an explicit operator confirm listing every
-   argv; idempotency keys derive from `(run_id, task_id, dispatch_seq)` so a
-   retried dispatch click cannot double-assign (the F4 lesson).
-4. **Reassign/Retry per node:** `tasks update <id> --owner <new>` +
-   `cancel <linked_message_id> --reason …` (verified `cancel` parser:
-   positional target, `--reason`, `--epoch`) + fresh `send` with a bumped
-   dispatch_seq; retry re-sends to the same owner with new idempotency key.
-
-Phase 2 is specified in `specs/swarm-plan-dispatch-builder/spec.md` but its
-tasks are sequenced after Phase 1 acceptance; nothing in Phase 1 depends on
-Phase 2's schema change.
+A visual Swarm Plan & Dispatch Builder (`swarm-plan-dispatch-builder`) is
+deliberately **excluded from this change**: Phase 1 above is 100% additive
+(`tools/agent-bus-ui/` only, zero `src/agent_bus/` edits, zero schema bump),
+and bundling a schema migration + ledger/CLI changes into the same change
+would widen the blast radius and block clean Phase 1 archiving. The future
+change will be scoped by its own proposal; its verified precondition, found
+during this design, is recorded here as a pointer only: at `main @ bde8a45`
+there is **no dependency storage** (`swarm_tasks` has no `depends_on` column;
+`grep -rn depends_on src/agent_bus/` is empty; `tasks add` has no
+`--depends-on` flag and `ledger.add_task` takes no dependency parameter), so
+the builder will need its own core design first (e.g. a guarded schema-v10
+`depends_on_json` column + migration, cycle-checked `ledger.add_task`, and a
+`tasks add --depends-on` flag), after which the builder UI can dispatch via
+already-verified CLI verbs (`swarm init`, `tasks add/update`, `post
+--mention`, `send --kind task.assign --require-model --verifier
+--idempotency-key`, `cancel --reason`). Nothing in Phase 1 depends on it;
+the Phase 1 canvas is containment layout precisely because no edges exist.
 
 ## Risks / Trade-offs
 
