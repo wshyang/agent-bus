@@ -6,8 +6,12 @@ Handles SessionStart, PreInvocation, and Stop events using camelCase protojson p
   Subagent conversations (payload `isSubagent`/`parentConversationId`/`subagent`, or
   `AGENT_BUS_SUBAGENT=1`) register as `--role subagent --listen off` unless explicitly
   overridden via `AGENT_BUS_ROLE` / `AGENT_BUS_LISTEN`.
-- PreInvocation: refreshes heartbeat; if `listen_mode != 'off'`, drains unread mail as one
-  coalesced `injectSteps` systemMessage (`--urgent-only` mid-turn or when a background
+- PreInvocation: reads session state FIRST under one shared deadline (never heartbeat-first:
+  that flips a reaped `offline+off` row to `busy+off` and strands it deaf). Tri-state rules:
+  `missing` -> lazy-register; live + `listen=off` -> still heartbeat (stays alive, stays deaf);
+  `offline`/`stopped` + `listen=off` -> no heartbeat, no resurrection; `offline`/`stopped` +
+  listening -> re-register (fresh pid), then proceed. Listening sessions drain unread mail as
+  one coalesced `injectSteps` systemMessage (`--urgent-only` mid-turn or while a background
   `agent-bus wait` holds the session flock; urgent+normal at turn start otherwise; never `low`).
 - Stop: never traps subagents — subagent payloads, `role == 'subagent'`, and
   `listen_mode == 'off'` all return `{}` immediately. Otherwise, if `!continuationActive`:
@@ -16,37 +20,119 @@ Handles SessionStart, PreInvocation, and Stop events using camelCase protojson p
   2. On clean `NO_TOOL_CALL` completion with no active background waiter, prompts `agy` once
      to arm `agent-bus wait --once --heartbeat --coalesce-ms 1500` so idle push wakes work
      proactively via kernel kqueue with zero polling.
+
+Every invocation appends exactly one outcome line to `<bus_root>/agy-hook.log`
+(`$AGENT_BUS_DIR` else `/tmp/agent-bus-$UID`; `AGENT_BUS_AGY_HOOK_LOG=off` disables) so hook
+failures are diagnosable instead of silent. All subprocess calls in one invocation share a
+single ~8s deadline, inside hooks.json's 10s timeout.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 _ALLOWED_LISTEN = frozenset({"off", "normal", "all"})
 _ALLOWED_MODES = frozenset({"peer", "orchestrator", "subagent-host"})
+_DEAD_STATUS = frozenset({"offline", "stopped"})
+_LOG_MAX_BYTES = 256 * 1024
+
+
+def _deadline() -> float:
+    """One shared monotonic deadline for all bus calls in this hook invocation."""
+    raw = os.environ.get("AGENT_BUS_AGY_HOOK_DEADLINE", "").strip()
+    try:
+        budget = float(raw) if raw else 8.0
+    except ValueError:
+        budget = 8.0
+    return time.monotonic() + max(budget, 0.05)
+
+
+def _bus_root() -> Path:
+    env_dir = os.environ.get("AGENT_BUS_DIR", "").strip()
+    return Path(env_dir).expanduser() if env_dir else Path(f"/tmp/agent-bus-{os.getuid()}")
+
+
+def _log_outcome(event: str, outcome: str, rc: int | None, cwd: str, err: str = "") -> None:
+    """Append one outcome line to <bus_root>/agy-hook.log. Best-effort, never raises.
+
+    Hardened open: O_NOFOLLOW|O_NONBLOCK + fstat (regular file, our uid, 0o600) so a planted
+    symlink/FIFO cannot redirect or stall the hook. Rotates atomically past 256KB.
+    """
+    if os.environ.get("AGENT_BUS_AGY_HOOK_LOG", "").strip().lower() == "off":
+        return
+    try:
+        root = _bus_root()
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        rst = root.stat()
+        if not stat.S_ISDIR(rst.st_mode) or rst.st_uid != os.getuid():
+            return
+        path = root / "agy-hook.log"
+        line = (
+            f"{int(time.time())} event={event or '-'} outcome={outcome} "
+            f"rc={rc if rc is not None else '-'} cwd={Path(cwd).name or '-'}"
+            + (f" err={err}" if err else "")
+            + "\n"
+        )
+        for _attempt in range(2):
+            fd = os.open(
+                path,
+                os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CREAT | os.O_APPEND | os.O_WRONLY,
+                0o600,
+            )
+            try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode) or fst.st_uid != os.getuid():
+                    return
+                if fst.st_size > _LOG_MAX_BYTES and _attempt == 0:
+                    os.close(fd)
+                    fd = -1
+                    os.replace(path, path.with_name(path.name + ".1"))
+                    continue
+                os.fchmod(fd, 0o600)
+                os.write(fd, line.encode("utf-8", "replace"))
+                return
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+    except OSError:
+        return
 
 
 def _bus_bin() -> str:
-    candidate = Path.home() / ".local" / "bin" / "agent-bus"
-    return str(candidate) if candidate.exists() else "agent-bus"
+    for candidate in (
+        Path.home() / ".local" / "bin" / "agent-bus",
+        Path.home() / ".local" / "lib" / "agent-bus" / "bin" / "agent-bus",
+    ):
+        if os.access(candidate, os.X_OK):
+            return str(candidate)
+    return "agent-bus"
 
 
-def _run_bus(args: list[str]) -> str | None:
+def _run_bus(args: list[str], deadline: float) -> tuple[str | None, int | None, str]:
+    """Run a bus call within the shared deadline. Returns (stdout, rc, bounded stderr tail)."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None, None, "deadline-exceeded"
     try:
         proc = subprocess.run(
             [_bus_bin(), *args],
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=remaining,
             check=False,
         )
-        return proc.stdout.strip() if proc.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, None, str(exc).replace("\n", " ")[:200]
+    tail = proc.stderr.strip().replace("\r", " ").replace("\n", " ")[-200:]
+    if proc.returncode != 0:
+        return None, proc.returncode, tail
+    return proc.stdout.strip() or None, proc.returncode, tail
 
 
 def _is_subagent(payload: dict) -> bool:
@@ -83,21 +169,27 @@ def _register_args(session_id: str, cwd: str, is_subagent: bool = False) -> list
     return reg_args
 
 
-def _session_state(session_id: str) -> tuple[str, str, str, bool]:
-    raw = _run_bus(["--session", session_id, "--json", "whoami"])
-    if not raw:
-        return "off", "peer", "peer", False
+def _session_state(session_id: str, deadline: float) -> dict:
+    """Tri-state whoami: missing | error | row(status, listen_mode, mode, role, waiter_active)."""
+    raw, rc, tail = _run_bus(["--session", session_id, "--json", "whoami"], deadline)
+    if raw is None:
+        return {"state": "error", "rc": rc, "err": tail or "whoami-failed"}
     try:
         parsed = json.loads(raw)
-        sess = parsed.get("session") or {}
-        return (
-            str(sess.get("listen_mode") or "off"),
-            str(sess.get("mode") or "peer"),
-            str(sess.get("role") or "peer"),
-            bool(parsed.get("waiter_active", False)),
-        )
     except ValueError:
-        return "off", "peer", "peer", False
+        return {"state": "error", "rc": rc, "err": "whoami-unparseable"}
+    sess = parsed.get("session")
+    if not parsed.get("registered") or not isinstance(sess, dict):
+        return {"state": "missing", "rc": rc}
+    return {
+        "state": "row",
+        "status": str(sess.get("status") or ""),
+        "listen_mode": str(sess.get("listen_mode") or "off"),
+        "mode": str(sess.get("mode") or "peer"),
+        "role": str(sess.get("role") or "peer"),
+        "waiter_active": bool(parsed.get("waiter_active", False)),
+        "rc": rc,
+    }
 
 
 def _wait_command(mode: str, session_id: str) -> str:
@@ -112,10 +204,7 @@ def _auto_wait_enabled() -> bool:
 
 
 def main() -> int:
-    if os.environ.get("AGENT_BUS_BRIDGE", "").strip().lower() in ("1", "true", "yes"):
-        print("{}")
-        return 0
-
+    deadline = _deadline()
     try:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
@@ -128,28 +217,61 @@ def main() -> int:
         or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
         or ""
     ).strip()
-    if not conv_id:
-        print("{}")
-        return 0
-
-    session_id = f"agy:{conv_id}"
     event = str(payload.get("hookEventName") or "")
     cwd = str(payload.get("cwd") or os.getcwd())
-    is_subagent = _is_subagent(payload)
 
-    if event == "SessionStart":
-        _run_bus(_register_args(session_id, cwd, is_subagent))
-        print("{}")
+    def finish(outcome: str, rc: int | None, response: dict, err: str = "") -> int:
+        _log_outcome(event, outcome, rc, cwd, err)
+        print(json.dumps(response))
         return 0
 
+    if os.environ.get("AGENT_BUS_BRIDGE", "").strip().lower() in ("1", "true", "yes"):
+        return finish("bail:bridge-off", None, {})
+
+    if not conv_id:
+        return finish("bail:no-conversation-id", None, {})
+
+    session_id = f"agy:{conv_id}"
+    is_subagent = _is_subagent(payload)
+    register_args = _register_args(session_id, cwd, is_subagent)
+
+    if event == "SessionStart":
+        _out, rc, tail = _run_bus(register_args, deadline)
+        outcome = "registered" if rc == 0 else "error:register"
+        return finish(outcome, rc, {}, "" if rc == 0 else tail)
+
     if event == "PreInvocation":
-        # Register lazily if SessionStart did not run (e.g., resumed conversation).
-        if _run_bus(["--session", session_id, "heartbeat", "--status", "busy"]) is None:
-            _run_bus(_register_args(session_id, cwd, is_subagent))
-        listen_mode, _mode, _role, waiter_active = _session_state(session_id)
-        if listen_mode == "off":
-            print("{}")
-            return 0
+        state = _session_state(session_id, deadline)
+        if state["state"] == "error":
+            return finish("error:state", state.get("rc"), {}, state.get("err", ""))
+        if state["state"] == "missing":
+            # Register lazily if SessionStart did not run (e.g., resumed conversation),
+            # then re-read state so env/subagent listen-off is honored below.
+            _out, rc, tail = _run_bus(register_args, deadline)
+            if rc != 0:
+                return finish("error:register", rc, {}, tail)
+            state = _session_state(session_id, deadline)
+            if state["state"] != "row":
+                err = state.get("err", "") if state["state"] == "error" else "still-missing"
+                return finish("error:state", state.get("rc"), {}, err)
+        status = state["status"]
+        listen_mode = state["listen_mode"]
+        if status in _DEAD_STATUS:
+            if listen_mode == "off":
+                # Reaped/deregistered: never heartbeat (no busy+off flip), never resurrect.
+                return finish("bail:offline-off", state.get("rc"), {})
+            # offline/stopped but listening (impossible for deliberately deregistered rows,
+            # which always carry listen=off): re-register to re-attest a fresh pid.
+            _out, rc, tail = _run_bus(register_args, deadline)
+            if rc != 0:
+                return finish("error:register", rc, {}, tail)
+        _out, rc, tail = _run_bus(["--session", session_id, "heartbeat", "--status", "busy"], deadline)
+        if rc != 0:
+            return finish("error:heartbeat", rc, {}, tail)
+        if status not in _DEAD_STATUS and listen_mode == "off":
+            # Deliberately deaf but live: heartbeated above so reap_stale leaves it alone.
+            return finish("deaf-live", rc, {})
+        waiter_active = bool(state.get("waiter_active"))
         try:
             invocation_num = int(payload.get("invocationNum") or 0)
         except (TypeError, ValueError):
@@ -159,45 +281,50 @@ def main() -> int:
         # normal mail stays coalesced cleanly for turn-end / waiter delivery.
         if waiter_active or invocation_num > 1:
             inbox_args.append("--urgent-only")
-        raw_inbox = _run_bus(inbox_args)
+        raw_inbox, rc, tail = _run_bus(inbox_args, deadline)
         if raw_inbox:
             try:
                 parsed = json.loads(raw_inbox)
                 if int(parsed.get("count", 0)) > 0 and parsed.get("digest"):
-                    print(
-                        json.dumps(
-                            {
-                                "injectSteps": [
-                                    {
-                                        "systemMessage": {
-                                            "systemMessage": str(parsed["digest"])
-                                        }
+                    return finish(
+                        "inbox",
+                        rc,
+                        {
+                            "injectSteps": [
+                                {
+                                    "systemMessage": {
+                                        "systemMessage": str(parsed["digest"])
                                     }
-                                ]
-                            }
-                        )
+                                }
+                            ]
+                        },
                     )
-                    return 0
             except ValueError:
                 pass
-        print("{}")
-        return 0
+        return finish("ok", rc, {}, "" if rc == 0 else tail)
 
     if event == "Stop":
         if payload.get("continuationActive") or is_subagent:
             # Never trap a subagent in the Stop hook; let it terminate.
-            print("{}")
-            return 0
-        _run_bus(["--session", session_id, "heartbeat", "--status", "idle"])
-        listen_mode, mode, role, waiter_active = _session_state(session_id)
+            return finish("bail:continuation-or-subagent", None, {})
+        _out, rc, tail = _run_bus(["--session", session_id, "heartbeat", "--status", "idle"], deadline)
+        if rc != 0:
+            return finish("error:heartbeat", rc, {}, tail)
+        state = _session_state(session_id, deadline)
+        if state["state"] != "row":
+            err = state.get("err", "") if state["state"] == "error" else "missing"
+            return finish("error:state", state.get("rc"), {}, err)
+        listen_mode = state["listen_mode"]
+        mode = state["mode"]
+        role = state["role"]
+        waiter_active = bool(state.get("waiter_active"))
         if listen_mode == "off" or role == "subagent":
-            print("{}")
-            return 0
+            return finish("bail:off-or-subagent", state.get("rc"), {})
 
         inbox_args = ["--session", session_id, "--json", "inbox", "--unread-only", "--auto-ack-info"]
         if waiter_active:
             inbox_args.append("--urgent-only")
-        raw_inbox = _run_bus(inbox_args)
+        raw_inbox, rc, tail = _run_bus(inbox_args, deadline)
         if raw_inbox:
             try:
                 parsed = json.loads(raw_inbox)
@@ -210,36 +337,32 @@ def main() -> int:
                             "run_command (WaitMsBeforeAsync=500, IsDaemon=false, BypassSandbox=false, "
                             "omit NotificationTimeoutSeconds) for proactive zero-polling push."
                         )
-                    print(json.dumps({"decision": "continue", "reason": reason}))
-                    return 0
+                    return finish("continue:inbox", rc, {"decision": "continue", "reason": reason})
             except ValueError:
                 pass
 
         term_reason = str(payload.get("terminationReason") or "")
         if not waiter_active and _auto_wait_enabled() and term_reason == "NO_TOOL_CALL":
             cmd = _wait_command(mode, session_id)
-            print(
-                json.dumps(
-                    {
-                        "decision": "continue",
-                        "reason": (
-                            f"agent-bus live listening is enabled (listen={listen_mode}) with no active "
-                            f"background waiter. Start `{cmd}` in the background using run_command "
-                            "(WaitMsBeforeAsync=500, IsDaemon=false, BypassSandbox=false, omit "
-                            "NotificationTimeoutSeconds) so incoming peer messages wake this session "
-                            "proactively via kernel kqueue with zero polling, then end your turn briefly. "
-                            "(Run `agent-bus listen off` to disable live listening.)"
-                        ),
-                    }
-                )
+            return finish(
+                "continue:arm-wait",
+                rc,
+                {
+                    "decision": "continue",
+                    "reason": (
+                        f"agent-bus live listening is enabled (listen={listen_mode}) with no active "
+                        f"background waiter. Start `{cmd}` in the background using run_command "
+                        "(WaitMsBeforeAsync=500, IsDaemon=false, BypassSandbox=false, omit "
+                        "NotificationTimeoutSeconds) so incoming peer messages wake this session "
+                        "proactively via kernel kqueue with zero polling, then end your turn briefly. "
+                        "(Run `agent-bus listen off` to disable live listening.)"
+                    ),
+                },
             )
-            return 0
 
-        print("{}")
-        return 0
+        return finish("ok", rc, {}, "" if rc == 0 else tail)
 
-    print("{}")
-    return 0
+    return finish("bail:unknown-event", None, {})
 
 
 if __name__ == "__main__":

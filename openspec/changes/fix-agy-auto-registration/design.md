@@ -47,15 +47,16 @@ agy payloads are camelCase protojson (`conversationId`, `hookEventName`, `contin
 2. `missing` -> lazy-register (`_register_args`), then proceed (heartbeat/inbox as today).
 3. **live (`online`/`busy`/`idle`) + `listen=off`** -> **still call `heartbeat --status busy`** (a deliberately deaf-but-live session must not be reaped into offline), then bail `{}`. Stays deaf, stays alive.
 4. **`offline`/`stopped` + `listen=off`** -> do **NOT** heartbeat; bail `{}` (never manufacture `busy+off`).
-5. `error` -> bail `{}` (logged; next invocation retries — no state mutation on uncertainty).
-6. Otherwise (listening) -> `heartbeat --status busy` -> inbox, as today.
+5. **`offline`/`stopped` + `listen!=off`** -> **re-register** (re-attests fresh `pid`/`pid_start`; register is idempotent, restores live status) then proceed to heartbeat/inbox. Safe: deregister/tombstone always set `listen=off`, so `listen!=off` rows carry zero deliberate-deregister ambiguity (24 live `offline+normal` rows recover automatically). This rule added at Claude sign-off (GO-AHEAD amendment).
+6. `error` -> bail `{}` (logged; next invocation retries — no state mutation on uncertainty).
+7. Otherwise (listening) -> `heartbeat --status busy` -> inbox, as today.
 
 `Stop` is unchanged in Phase 1 (no re-register). Registration stays idempotent server-side, so the missing-row path is safe to re-run.
 
 ## Known limitations (explicit, Phase 1)
 
-- **Resumed `offline+off` sessions remain deaf until manual `/agent-bus`.** A reaped row and a deliberately deregistered/tombstoned row look identical (`offline+off`, 134+1 live rows); auto-resurrecting would resurrect sessions the owner/user deliberately deregistered. Phase 1 stops making it worse (rule 4: no busy+off flip; bail is logged) but does not recover listening. Revisit only with a safe discriminator (deregister reason/tombstone state + resume-TTL window).
-- Heartbeat does not refresh `pid`/`pid_start` on a resumed row in Phase 1; stale-owner attribution for resumed `offline+off` rows persists (see Task 1 `resolve_owner_pid` verification).
+- **Resumed `offline+off` sessions remain deaf until manual `/agent-bus`.** A reaped row and a deliberately deregistered/tombstoned row look identical (`offline+off`, 134+1 live rows); auto-resurrecting would resurrect sessions the owner/user deliberately deregistered. Phase 1 stops making it worse (rule 4: no busy+off flip; bail is logged) but does not recover listening. (`offline`+`listen!=off` rows DO recover via rule 5 — no deregister ambiguity there.) Revisit the `off` case only with a safe discriminator (deregister reason/tombstone state + resume-TTL window).
+- Heartbeat does not refresh `pid`/`pid_start` on a resumed row in Phase 1; stale-owner attribution for resumed `offline+off` rows persists (see Task 1 `resolve_owner_pid` verification). Rule 5 re-register refreshes pid for `listen!=off` recoveries.
 
 ## Compatibility / risks
 
@@ -66,5 +67,5 @@ agy payloads are camelCase protojson (`conversationId`, `hookEventName`, `contin
 ## Verification tasks flagged by review
 
 - **T1:** On a live/simulated agy hook, verify `resolve_owner_pid` (`identity.py:279-333`) behavior for agy sessions (owner pid attribution under the installed absolute-path command, arbitrary cwd).
-- **T2:** Verify agy `command` execution mode (shell vs argv split) + plugin-root variable availability (feeds D1 quoting decision).
+- **T2:** Verify agy `command` execution mode (shell vs argv split) + plugin-root variable availability (feeds D1 quoting decision). **Outcome (implementation time):** `agy --help` exposes no plugin-root variable; binary strings probe inconclusive (compressed binary). Conservative path taken per D1: unquoted absolute path emitted, install refuses whitespace in `${AGY_PLUGIN_DIR}`.
 - **T3:** Verify `whoami`/heartbeat outputs carry the fields the D6 tri-state needs (missing vs error vs row); pin exact CLI calls in implementation.

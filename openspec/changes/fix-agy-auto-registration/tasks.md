@@ -22,13 +22,13 @@
 
 - [ ] 4.1 `_run_bus(argv, deadline)`: per-call timeout = remaining budget of one shared ~8s monotonic deadline per hook invocation; expired -> failure path (logged outcome, valid response).
 - [ ] 4.2 `_session_state` tri-state: `missing` / `error` / row(`status`, `listen_mode`) via the 1.2-pinned calls.
-- [ ] 4.3 PreInvocation reorder per D6: state first; `missing` -> register+proceed; live+off -> heartbeat busy then bail; `offline`/`stopped`+off -> no heartbeat, bail; `error` -> bail, no mutation; listening -> heartbeat + inbox (existing urgent/coalesce logic preserved).
+- [ ] 4.3 PreInvocation reorder per D6: state first; `missing` -> register+proceed; live+off -> heartbeat busy then bail; `offline`/`stopped`+off -> no heartbeat, bail; `offline`/`stopped`+listen!=off -> re-register (fresh pid) + proceed; `error` -> bail, no mutation; listening -> heartbeat + inbox (existing urgent/coalesce logic preserved).
 - [ ] 4.4 `_bus_bin()`: candidates `~/.local/bin/agent-bus`, `~/.local/lib/agent-bus/bin/agent-bus`, PATH; accept filesystem candidate only if `os.access(..., os.X_OK)`.
 - [ ] 4.5 No Stop changes; no listen-default changes; no payload fallbacks (D3/D4 dropped).
 
 ## 5. Tests
 
-- [ ] 5.1 Hook tests (extend `tests/test_spools_and_wait.py` / `tests/test_subagent_isolation.py` patterns, stub bus binary/state): full tri-state matrix — missing->register; live+off->heartbeat called + bail, inbox NOT called; offline+off->heartbeat NOT called, bail; error->bail no mutation; listening->heartbeat+inbox.
+- [ ] 5.1 Hook tests (extend `tests/test_spools_and_wait.py` / `tests/test_subagent_isolation.py` patterns, stub bus binary/state): full tri-state matrix — missing->register; live+off->heartbeat called + bail, inbox NOT called; offline+off->heartbeat NOT called, bail; offline+normal->register called + inbox proceeded; error->bail no mutation; listening->heartbeat+inbox.
 - [ ] 5.2 Log tests (temp `AGENT_BUS_DIR`): stub exits 3 -> one outcome line w/ rc; mode `0o600`; symlinked path refused (target untouched); FIFO path refused without stall; >256KB -> `.1` rotation via replace; env-off -> zero lines; body/argv content absent from log.
 - [ ] 5.3 Deadline test: stub bus sleeping past budget -> hook returns valid `{}` within ~8s (assert elapsed < 10s), later calls skipped.
 - [ ] 5.4 `_bus_bin` test: non-executable `~/.local/bin/agent-bus` skipped for executable runtime-dir candidate (HOME fixtures).
