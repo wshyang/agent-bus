@@ -51,6 +51,10 @@ On `PreInvocation` the hook SHALL read session state first (tri-state: `missing`
 - **WHEN** the row is `offline`/`stopped` with `listen_mode='off'` (reaped/deregistered)
 - **THEN** the hook does NOT heartbeat (no `busy+off` flip), does NOT register, and bails `{}` with the outcome logged
 
+#### Scenario: Offline but listening -> re-register and proceed
+- **WHEN** the row is `offline`/`stopped` with `listen_mode != 'off'` (deregister always sets `off`, so no deliberate-off ambiguity)
+- **THEN** the hook re-registers (fresh `pid`/`pid_start`) and proceeds to heartbeat/inbox instead of heartbeating a dead pid
+
 #### Scenario: State read error -> bail without mutation
 - **WHEN** the state query times out or returns unparseable output
 - **THEN** the hook bails `{}` (logged) having made no register/heartbeat mutation; the next invocation retries
