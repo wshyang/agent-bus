@@ -7,14 +7,14 @@
 | E1 | Board-reply path forces `allow_unregistered_mentions=True`; body mentions and the auto-added parent author share one tolerant list, so unknown body mentions are silently skipped by `_resolve_mention_recipients` (`continue`) | `messaging.py:1482-1504` (force at :1495), `:817-860` |
 | E2 | Plain `post` defaults strict (`allow_unregistered_mentions=False`) and raises `UNKNOWN_ALIAS` | `messaging.py:844,852`; CLI `post --allow-unregistered-mentions` `cli.py:344` |
 | E3 | `_resolve_mention_recipients` non-`@` branch is exact-match only: `session_id = ? AND status != 'offline'`; truncated ids miss and (under tolerate) vanish | `messaging.py:846-858` |
-| E4 | Mentions reach the resolver canonicalised: body scan + explicit list merged in `extract_mentions` (`post_board_message:890`); colon tokens pass `parse_session_id` (harness lowercased, native case preserved) | `firewall.py:35-38,63-98`; `identity.py:28-43,121-131` |
+| E4 | Mentions reach the resolver canonicalised: body scan + explicit list merged in `extract_mentions` (`post_board_message:888`); colon tokens pass `parse_session_id` (harness lowercased, native case preserved) | `firewall.py:35-38,63-98`; `identity.py:28-43,121-131` |
 | E5 | `reply` CLI parser/handler and `reply_message` have no idempotency parameter; `send`/`post`/`fanout` do | `cli.py:312,326` (send), `:332,345` (post), `:361-374` (reply, none), handler `:1108-1130`; `messaging.py:1435-1452` (no key), `:878,1111` (post/send have it) |
 | E6 | Keyed idempotency: per-project `idempotency_keys` table, hash-checked inside the `BEGIN IMMEDIATE` tx before any insert/spool; replay sets `idempotent_replay=True` | `messaging.py:168-218,926-941` (post), `:1195-1213` (send) |
 | E7 | No `body_hash` column exists; messages store full `body` (≤4096 B, ≤8192 B for `task.result`) and `created_at` (epoch seconds). Index `idx_messages_visibility (project, visibility, created_at)` exists | `firewall.py` limits; `db.py:123-124` |
 | E8 | `reply_message` tail (parent ack, board-mention ack, compact spool, `ledger.sync_task_on_reply`) runs after the leaf send returns, i.e. also on a keyed replay; acks are state-guarded UPDATEs and the compact spool is gated on `acked == 1` | `messaging.py:1570-1622` |
 | E9 | `fanout_tasks` inserts slices directly with its own keyed pre-check; it does not route slices through `send_message` | `messaging.py:2105,2164-2189` |
 | E10 | Project broadcast (`send --to project:<slug>`) writes one row per peer with identical `to_target`, returning a `{broadcast, message_ids}` shape, and its `return res` (`messaging.py:1291`) precedes the direct/alias/queue insert path | `messaging.py:1219-1294` |
-| E11 | Stored rows already carry `reply_to`, `mentions_json` (board: canonical extracted list, `messaging.py:963`), and `artifacts_json` (validated `env["artifacts"]`, `messaging.py:961,1381`) — all available for equality comparison with zero schema change | `messaging.py:956-978,1379-1405`; `firewall.py:246-275` |
+| E11 | Stored rows already carry `reply_to`, `mentions_json` (board: canonical extracted list, stored at `post_board_message` `messaging.py:970`), and `artifacts_json` (validated `env["artifacts"]`, `messaging.py:953,1217`) — all available for equality comparison with zero schema change | `post_board_message` insert `messaging.py:957-978`; `send_message` insert `:1377-1403`; `firewall.py:246-275` |
 
 Live symptom (AAI3, from investigation pack): board reply mentioning
 truncated `pi:01a26105-8ea8` woke only the parent author (`bm_count=1`).
@@ -55,10 +55,15 @@ Exact match first, unchanged (E3). On exact miss, if the token contains
 - **Minimum length:** native prefix ≥ 8 chars, else `UNKNOWN_ALIAS` with a
   "prefix too short" hint (still skippable under tolerate). 8 = one UUID
   segment; collisions are handled by AMBIGUOUS, not by length alone.
-- **Scope:** same `project`, `status != 'offline'` — exact parity with the
-  exact branch (stopped-but-resumable sessions resolve; offline do not).
-  No tombstone filter added: parity with today's exact branch (known
-  limitation, unchanged behaviour).
+- **Scope:** same `project`, `status != 'offline'`. NOTE (Opus M3): this is
+  NOT exact parity with today's exact branch on the project dimension —
+  the exact non-`@` branch is global (`WHERE session_id = ? AND status !=
+  'offline'`, E3), while the prefix branch is deliberately project-scoped:
+  prefix matching without project scoping could resolve a truncated id to
+  a same-prefix session in a foreign project and wake a stranger. The
+  stricter scoping is intentional. On the status dimension there IS parity
+  (stopped-but-resumable sessions resolve; offline do not), and no
+  tombstone filter is added (parity, known limitation, unchanged).
 - **Match:** `substr(session_id, 1, len(token)) = token` — not `LIKE`:
   `_` is a valid native-id char (`identity.py:18`) and is a LIKE wildcard.
 - **Case:** harness already canonicalised lowercase by `extract_mentions`
@@ -68,6 +73,12 @@ Exact match first, unchanged (E3). On exact miss, if the token contains
   naming up to 5 candidate session ids + total count; raises even under
   tolerate — tolerance means "unknown is OK", never "guess one of many".
   0 → fall through to existing `UNKNOWN_ALIAS`-or-skip.
+- **Error message (Opus M2):** every `UNKNOWN_ALIAS` raised by
+  `_resolve_mention_recipients` (alias and session branches) SHALL name the
+  offending token and append a remediation hint: pass
+  `--allow-unregistered-mentions` to skip unknown mentions, or wrap prose
+  `@word` in backticks (`` `@pytest.fixture` ``) so it is not extracted as
+  a mention (`extract_mentions` strips inline code spans, `firewall.py:73-74`).
 - **Aliases:** no prefix matching for `@alias` tokens (alias namespaces are
   short and collision-prone; out of scope).
 
@@ -76,8 +87,9 @@ Explicit `--mention pi:01a26105-8ea8` gets prefix resolution for free
 
 ### D3 — `reply --idempotency-key` threading
 
-- CLI: add `--idempotency-key` to the `reply` parser (`cli.py:361`) and pass
-  `idempotency_key=args.idempotency_key` in the handler.
+- CLI: add `--idempotency-key` to the `reply` parser (`_build_parser`,
+  `cli.py:361`) and pass `idempotency_key=args.idempotency_key` in the
+  `main` reply handler (`cli.py:1108`).
 - `reply_message(..., idempotency_key: str | None = None)` forwards the key
   unchanged to `post_board_message` (board branch) or `send_message`
   (direct branch). Semantics are the existing ones (E6): per-project key
@@ -85,7 +97,7 @@ Explicit `--mention pi:01a26105-8ea8` gets prefix resolution for free
   payload → `IDEMPOTENCY_KEY_REUSED`. Callers must not reuse a key across
   operations.
 - Known edge (fail-closed, accepted): the `task.result` live-leader reroute
-  (`messaging.py:1544-1568`) can change effective target/body between a
+  block in `reply_message` (`messaging.py:1544-1568`) can change effective target/body between a
   first attempt and a retry, yielding a different send hash →
   `IDEMPOTENCY_KEY_REUSED` instead of replay. Loud, not silently wrong.
 - Replay tail: on keyed replay (`idempotent_replay=True`) AND on a keyless
@@ -113,7 +125,12 @@ beside the idempotency helpers (`messaging.py:168`): module constant
   is residual filter over a 60s sender-scoped slice). Python-side equality
   on the stored row for **body, `reply_to`, mentions, and artifacts**
   (E11) — no `body_hash` column needed (E7); bodies are ≤8192 B and
-  candidates are few. Mentions compared as the canonical parsed
+  candidates are few. `subject`/`body` are compared in their
+  post-`validate_envelope` forms (`env["subject"]`/`env["body"]`, stripped,
+  `firewall.py:251,268`) exactly as stored — never the raw caller strings.
+  Stored `mentions_json`/`artifacts_json` are normalised with
+  `json.loads(value or "[]")` (NULL → `[]`) before comparing, even though
+  the columns are `NOT NULL DEFAULT '[]'` (`db.py:85,99`). Mentions compared as the canonical parsed
   `mentions_json` list vs the incoming canonical union (board only; direct
   rows carry no mentions); artifacts as parsed `artifacts_json` vs the
   validated `env["artifacts"]` list. This keeps exact retries deduped
@@ -133,26 +150,49 @@ beside the idempotency helpers (`messaging.py:168`): module constant
   tuple omitted it). A retry repeats kind byte-for-byte; excluding it would
   suppress a legitimate kind-escalation (`notice` → `query`, same text).
   `priority` excluded (default resolution may legitimately differ).
-- **Placement & ordering:** in `post_board_message` after the keyed check
-  (`messaging.py:940`), before mention *resolution* — note
-  `extract_mentions` canonicalisation (`:890`) already ran before the tx,
-  so the helper compares canonical mentions while strict resolution still
-  runs afterwards. In `send_message`, the helper runs ONLY on the
-  non-broadcast path: after the project-broadcast branch returns
-  (`messaging.py:1291`, E10) and before recipient liveness/passcode
-  checks — a retry must succeed even if the recipient went offline
-  meanwhile, and broadcast exclusion is structural (placement), not a
-  conditional. Board-targeted sends never reach this code (delegated to
-  `post_board_message` at `:1139`). Applies only when
-  `idempotency_key is None`: an explicit fresh key is the caller's
-  "this is a new message" signal and preserves current semantics/tests.
-  `reply` is covered by delegation.
-- **Excluded:** `project:<slug>` broadcast (E10: per-peer rows, different
-  return shape — suppressing would need reconstructing `message_ids`;
-  known limitation). Fanout slices unaffected by construction (E9).
-  Queue targets included via the normal send path (canonical
-  `queue:<harness>/<role>` `to_target`): an identical keyless
-  `task.assign` within 60s is treated as a retry — escape hatch below.
+- **Placement & ordering (Opus H1):** the duplicate check runs only AFTER
+  every gate a fresh send must pass, and BEFORE the recipient-offline
+  check — a sender who would now be blocked or fail passcode must never
+  receive a stored row back as a "duplicate" (that would leak the original
+  message and confirm liveness to an unauthorised sender).
+  - `send_message` (direct/alias only): resolve the recipient
+    (`resolved_to`) WITHOUT the availability rejection, then
+    `evaluate_sender_filter` (block/allow-list raise, `messaging.py:1333-1363`),
+    then `check_passcode_tx` (`:1365-1371`), THEN `_find_recent_duplicate_tx`,
+    THEN `_reject_unavailable_recipient` (`:1297/:1317` call sites move
+    to after the dedupe check), then insert (`:1377`). This moves the
+    offline check after the filter/passcode gates on this path — a
+    behaviour precedence change, stated in Risks. Keyed-idempotency
+    replay (`_check_idempotency_tx` at `:1212`) precedes all of this, as
+    today (unchanged; the key itself is the caller's replay credential).
+  - `post_board_message`: after `validate_envelope` (the firewall gate,
+    `messaging.py:917`) and the keyed check (`:940`), before mention
+    resolution. The board path has no passcode/blocklist *raise* gate —
+    sender filtering there only suppresses per-recipient wakes at insert
+    time (`:986-996`) — so envelope validation is the auth-equivalent
+    gate and it runs first. (`extract_mentions` canonicalisation at
+    `:888` already ran before the tx, so the helper compares canonical
+    mentions while strict resolution still runs afterwards.)
+  - **Atomicity:** `_find_recent_duplicate_tx` and the insert run inside
+    the SAME `immediate_tx` (`BEGIN IMMEDIATE`, `db.py:750-770`; nested
+    callers get a SAVEPOINT under the same outer write lock). Concurrent
+    identical retries therefore serialise: the second transaction's
+    SELECT only runs after the first commits and sees the row — both
+    cannot miss and double-insert.
+  - Applies only when `idempotency_key is None`: an explicit fresh key is
+    the caller's "this is a new message" signal and preserves current
+    semantics/tests. Board-targeted sends delegate to
+    `post_board_message` (`send_message:1139`); `reply` is covered by
+    delegation, inheriting whichever branch's ordering applies.
+- **Excluded:** `target_type == "queue"` (Opus M1: a `task.assign` to
+  `queue:<harness>/<role>` is claim-once — returning an existing,
+  possibly already-claimed row would silently lose work, so queue sends
+  are never deduped) and `target_type == "project"` broadcast (E10:
+  per-peer rows, different return shape; known limitation). Exclusion is
+  structural on the send path: dedupe runs only in the direct/alias
+  branch after the project branch returns (`send_message:1291`) and
+  behind an explicit `target_type in ("direct", "alias")` guard for
+  queue. Fanout slices unaffected by construction (E9).
 - **On hit:** return the existing row decoded via `_decode_msg_json` plus
   `duplicate_of=<existing id>` and `duplicate_window_seconds=60`. No insert,
   no spool notification, no `board_mentions` rows, no audit row (mirrors
@@ -187,7 +227,14 @@ replies become strict like `post` (E2) while the parent-author tolerance
   (different stored `to_target`) — accepted, documented in D4.
 - **Parity limits kept:** tombstoned sessions still resolve as mentions
   (unchanged); `send --to` truncated ids still fail (non-goal); project
-  broadcasts can still double-deliver on keyless retry (non-goal).
+  broadcasts and `queue:` sends can still double-deliver on keyless retry
+  (non-goals, D4).
+- **Offline-check precedence change (H1):** on the direct/alias send path
+  `_reject_unavailable_recipient` moves after the sender-filter and
+  passcode gates, so a send that is both blocked and offline now fails
+  `RECIPIENT_BLOCKED` (not `RECIPIENT_OFFLINE`), and a duplicate hit to a
+  since-offlined recipient returns the original instead of failing.
+  Tests encoding the old precedence get updated explicitly.
 
 ## Verification notes for implementation
 
