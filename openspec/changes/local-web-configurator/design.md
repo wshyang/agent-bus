@@ -67,7 +67,9 @@ any scan-root ambiguity).
 - Live push: Server-Sent Events from `GET /api/events`, consumed in the
   browser via **`fetch()` + `ReadableStream`** with the
   `X-AgentBus-UI-Token` header set explicitly, parsing `data:` lines
-  incrementally and reconnecting with exponential backoff (1s → 30s cap).
+  incrementally and reconnecting with exponential backoff (1s → 30s cap;
+  a 503 capacity response enters the same backoff path as a dropped
+  connection — never a fatal error state).
   Native `EventSource` SHALL NOT be used: it cannot send custom headers, so
   it would 403 under §5 (and the tempting `?token=` query-param workaround
   leaks the token into logs/history — prohibited; zero query-param tokens,
@@ -81,11 +83,17 @@ any scan-root ambiguity).
   live-refresh needs — writes are ordinary POSTs).
 - Frontend: no framework, no bundler. Small vanilla-JS render functions per
   panel (peers, DAG canvas (SVG), inspector drawer, configurator forms).
+  **Safe rendering mandate:** every bus-derived string (aliases, subjects,
+  bodies, board posts, audit summaries, artifact paths, SVG labels) is
+  rendered only via `textContent`/`createTextNode`/safe `setAttribute` —
+  `innerHTML`/`insertAdjacentHTML`/`outerHTML` are forbidden on
+  bus-derived content (static grep test, tasks 3.4), closing fake-confirm/
+  phishing injection even under CSP `script-src 'self'`.
   DAG layout Phase 1 is containment layout (run → tasks; tasks → worktree/
   leases/peers), since `swarm_tasks` has no dependency edges at `main` —
   see §Phase 2.
 
-### 3. Read path: SQLite `mode=ro` + startup schema guard — no core import
+### 3. Read path: CLI-verb-first + `mode=ro` SQL gaps + startup schema guard
 - The server does **not** import `agent_bus`. It replicates exactly two
   path facts from `paths.py`: root = `$AGENT_BUS_DIR` if set else
   `/tmp/agent-bus-<uid>` (`os.getuid()`), and reuses `getpass`/`os` only.
@@ -135,7 +143,7 @@ any scan-root ambiguity).
 
 ### 4. Write path: existing CLI only, human identity, explicit `--bus-dir`
 Every mutation is `subprocess.run(argv, shell=False, capture_output=True,
-timeout=30, env=<scrubbed>, cwd=<repo root>)` where:
+timeout=30, env inherited unmodified, cwd=<repo root>)` where:
 - `argv[0]` = `shutil.which("agent-bus")` or `<repo>/bin/agent-bus`
   (repo root derived from `server.py`'s own location, `tools/agent-bus-ui/`
   → `../..`), followed by `--bus-dir <resolved root>` (global flag,
@@ -145,40 +153,57 @@ timeout=30, env=<scrubbed>, cwd=<repo root>)` where:
   operational, 2 `FirewallError`, 4 `LeaseConflictError`, 5
   `LeaderConflictError`, 6 `StaleEpochError`, 7 `WorktreeError` — the UI
   surfaces code + stdout/stderr excerpt verbatim on failure).
-- `env` = `os.environ` minus the harness-identity keys
-  `PI_SESSION_ID, CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID,
-  OPENCODE_SESSION_ID, AGENT_BUS_SESSION_ID` (`trust.py:25
-  HUMAN_ONLY_ENV_KEYS`) and `AGENT_BUS_HARNESS /
-  AGENT_BUS_NATIVE_SESSION_ID` (`identity.py` resolution inputs), with
-  `AGENT_BUS_DIR` passed through only if the operator set it for the UI
-  process itself. With those stripped and no `--session`, CLI identity
-  resolution falls back to `human:<username>` (`identity.py`:
-  `allow_human_fallback`), which is exactly what human-only gates require
-  (`trust.py:267 _require_human_only`: actor must start `human:` **and** none
-  of the env keys may be set — the brief's "safe because launched by the
-  human outside agent env vars" made mechanical).
+- `env` = **inherited unmodified — never scrubbed** (H1). Scrubbing
+  harness keys inside `server.py` would ship a standing bypass of
+  `trust._require_human_only`: any agent could spawn `server.py`, read the
+  printed token, and self-grant `trust project`. Instead, `main()`
+  **refuses to start** (exit non-zero, naming the offending variable) if
+  ANY of `PI_SESSION_ID, CLAUDE_CODE_SESSION_ID,
+  ANTIGRAVITY_CONVERSATION_ID, OPENCODE_SESSION_ID, AGENT_BUS_SESSION_ID`
+  (`trust.py:25 HUMAN_ONLY_ENV_KEYS`), `AGENT_BUS_HARNESS`, or
+  `AGENT_BUS_NATIVE_SESSION_ID` is set in the server's own environment, or
+  if `sys.stdin.isatty()` is False. A server that passed that gate runs in
+  a genuinely human-clean environment, children inherit it naturally, and
+  with no `--session` CLI identity falls back to `human:<username>`
+  (`identity.py: allow_human_fallback`) — exactly what human-only gates
+  require (`trust.py:267`: actor starts `human:` **and** no env keys set).
+  Unit tests instantiate the server/handler in-process (bypassing the
+  TTY/startup gate by design) and add one explicit startup-refusal test
+  with `CLAUDE_CODE_SESSION_ID` set.
 - **Phase 1 write actions → exact verified CLI mappings:**
   | UI action | CLI argv (after global `--bus-dir`, `--json`) | Verified at |
   |---|---|---|
-  | Toggle peer `listen_mode` (off/normal/all) | `--session <peer_id> listen <mode>` | `cli.py` `listen` parser: positional `listen_mode ∈ ALLOWED_LISTEN_MODES`, acts on resolved self → `--session` names the target; operator-console override, confirm dialog required |
-  | Block/unblock sender for a peer | `block add <pattern> --reason … --for <peer_id>` / `block remove <pattern> --for <peer_id>` | `cli.py` `block` parser: `--for` help text "human terminal may override" |
-  | Allowlist set/add/remove/off for a peer | `allowlist set <patterns…> --mode reject\|mute --for <peer_id>` (etc.) | `cli.py` `allowlist` parser, `--for` on every verb |
-  | Grant/revoke project trust | `trust project <slug>` / `trust project <slug> --revoke` | `cli.py` `trust project`; human-only per `trust._require_human_only` — satisfied by scrubbed env + human fallback |
+  | Toggle peer `listen_mode` (off/normal/all) | `--session <peer_id> listen <mode>` | `cli.py` `listen` parser: positional `listen_mode ∈ ALLOWED_LISTEN_MODES`, acts on resolved self → `--session` names the target; operator-console override, confirm dialog required. **Audit note:** core records NO `audit_events` row for listen changes (`set_listen_mode`, `messaging.py:636`, updates the `sessions` row only) — the confirm dialog must state this attribution gap |
+  | Block/unblock sender for a peer | `block add <pattern> --reason … --for <peer_id>` / `block remove <pattern> --for <peer_id>` | `cli.py` `block` parser: `--for` help text "human terminal may override"; audit actor = calling `human:<user>`, summary/details name the target peer (`filters.py` `record_audit`) |
+  | Allowlist set/add/remove/off for a peer | `allowlist set <patterns…> --mode reject\|mute --for <peer_id>` (etc.) | `cli.py` `allowlist` parser, `--for` on every verb (incl. `list`); same audit attribution as block edits |
+  | Grant/revoke project trust | `trust project <slug>` / `trust project <slug> --revoke` | `cli.py` `trust project`; human-only per `trust._require_human_only` — satisfied because the startup gate refuses agent envs and the inherited clean env resolves to human fallback |
   | Start/stop daemon | `daemon start` / `daemon stop` (status is read-only: parse `<bus_root>/daemon.lock` + `daemon status` output view) | `cli.py` `daemon` parser; `daemon start` gated human-terminal-only in core. **Pipe-hang verified safe:** `daemon.py:185-190` spawns the background daemon via `subprocess.Popen(..., stdout=DEVNULL, stderr=DEVNULL, stdin=DEVNULL, start_new_session=True)`, so the CLI parent exits immediately and `run_cli`'s `capture_output=True` sees EOF promptly — no 30s timeout trap. Implementation test must still assert `daemon start` via `run_cli` returns in <5s |
-  | Cleanup stale sessions | `gc [--dry-run]` (dry-run preview first, then confirmed real run) | `cli.py` `gc` parser ("Reap dead PIDs, expired leases, and stale queue claims"); `--reap-hung`/`--prune-targets` human-only extras are **excluded** in Phase 1 |
-  | View peer trust | read-only: `peer_trust` + `project_trust` tables | `db.py` schema; no UI write (see Non-Goals) |
+  | Cleanup stale sessions | `gc [--dry-run]` (dry-run preview first; the real-run confirm dialog displays the captured dry-run counts before executing) | `cli.py` `gc` parser ("Reap dead PIDs, expired leases, and stale queue claims"); `--reap-hung`/`--prune-targets` human-only extras are **excluded** in Phase 1 |
+  | View peer trust | read-only: `trust list --json`; filters via `block list --for <peer> --json` / `allowlist list --for <peer> --json` | `cli.py` trust/block/allowlist parsers; no UI write for peer trust (see Non-Goals) |
 - All writes require the bearer token (below) + a confirm dialog in the UI
   naming the exact CLI argv about to run (transparency: the operator sees
   precisely what will execute).
 
 ### 5. Security model (loopback-only, browser-threat-focused)
+- **Refuse-to-start agent gate (H1, §4 env bullet):** `server.py:main()`
+  exits non-zero naming the offending variable if any
+  `HUMAN_ONLY_ENV_KEYS`/`AGENT_BUS_HARNESS`/`AGENT_BUS_NATIVE_SESSION_ID`
+  is present in its own environment, or if `sys.stdin.isatty()` is False.
+  There is **no env-scrubbing anywhere in the UI** — scrubbing would ship
+  a standing bypass of `trust._require_human_only` (any agent could spawn
+  the server, read the printed token, and self-grant trust). Unit tests
+  construct the handler/server in-process (bypassing the TTY gate by
+  design) plus one explicit startup-refusal test with
+  `CLAUDE_CODE_SESSION_ID` set.
 - Bind `("127.0.0.1", port)` only — hard-coded, no `--host` flag exists.
   Default port 8777 (arbitrary, `--port` overridable); occupied port = clean
   startup error.
 - Per-launch token: `secrets.token_urlsafe(32)` generated at startup, printed
   **once** to the operator's terminal as part of the launch URL
   (`http://127.0.0.1:<port>/#t=<token>`). JS reads the fragment (never sent
-  to the server, never logged), keeps it in `sessionStorage`, sends it as
+  to the server, never logged), keeps it in `sessionStorage` and immediately calls
+  `history.replaceState(null, '', location.pathname)` so the token leaves
+  browser history/session-restore, sends it as
   `X-AgentBus-UI-Token` on every `/api/*` request — **including the SSE
   stream, which therefore uses `fetch()` + `ReadableStream`, never
   `EventSource`** (§2). The token NEVER travels in a query string and
@@ -209,52 +234,52 @@ timeout=30, env=<scrubbed>, cwd=<repo root>)` where:
   design isn't oversold.
 
 ### 6. Read API surface (Phase 1)
-All JSON, all `mode=ro`, all project-scoped via `?project=` (switcher lists
-`SELECT DISTINCT project FROM sessions UNION … messages`):
-- `GET /api/meta` — bus root, `PRAGMA user_version`, daemon lock state
-  (`daemon.lock` JSON if present), leader per project, server version.
-- `GET /api/attention?project=` — Needs Attention aggregates, each a
-  verifiable query: (a) `status IN ('stopped','offline')` sessions holding
-  `messages.state IN ('queued','delivered') AND kind='task.assign'`
-  (**dead holders** — the F1 signal from the AAI3 investigation);
-  (b) unacked `kind='decision.needed'` messages (cf. `agent-bus
-  escalations`); (c) `swarm_tasks.state='blocked'`; (d) `busy` sessions with
-  `session_health.stalled_since IS NOT NULL`; (e) projects with no
-  `project_trust` row (trust never granted — cf. F10); (f) **ledger/board
-  drift:** `swarm_tasks.state='pending'` in a project where a board post
-  (`visibility='board'`) announcing `LANDED` names that task (heuristic:
-  post body/subject contains the task title or workstream and was created
-  after the task) — the canvas always shows the stored ledger state, the
-  banner flags the disagreement (cf. F2).
-- `GET /api/peers?project=` — peer cards from `sessions` (`harness, alias,
-  role, mode, status, listen_mode, filter_mode, cwd, worktree_path, model,
-  last_seen, registered_at, tombstoned_at`); offline/`listen=off`/subagent
-  rows visually de-emphasized (the F7 sprawl lesson), not hidden by default.
+All JSON, project-scoped via `?project=`; verb-first reads via
+`agent-bus <verb> --json`, direct `mode=ro` SQL only for the §3 gaps
+(switcher projects come from `peers --json`):
+- `GET /api/meta` — bus root, `PRAGMA user_version`, daemon state
+  (`daemon status --json`), leader per project (`leader status --json`),
+  server version.
+- `GET /api/attention?project=` — **sourced from `agent-bus monitor
+  --json`** (findings pass through verbatim: `WAIT_CYCLE`,
+  `ALL_IDLE_OPEN_WORK`, `UNACKED_DELIVERY` incl. dead holders,
+  `UNSTAFFED_QUEUE`, `ORPHANED_ESCALATION` — `monitor.py:analyze_stalls`,
+  the single core heuristic; the UI maintains no second copy), supplemented
+  only by UI-only aggregates monitor lacks: (e) projects with no
+  `project_trust` grant (peer projects from `peers --json` minus
+  `trust list --json` grants — cf. F10); (f) **ledger/board drift:**
+  `swarm_tasks.state='pending'` named by a board `LANDED` announcement in
+  `board --json` posts (heuristic: title/workstream match, post after task
+  creation) — canvas shows stored ledger state, banner flags disagreement.
+- `GET /api/peers?project=` — `peers --json` pass-through projected to peer
+  cards (`harness, alias, role, mode, status, listen_mode, filter_mode,
+  cwd, worktree_path, model, last_seen, registered_at, tombstoned_at`);
+  offline/`listen=off`/subagent rows de-emphasized, not hidden (F7 lesson).
 - `GET /api/runs?project=` + `GET /api/tasks?project=&run=` +
-  `GET /api/worktrees?project=` + `GET /api/leases?project=` — swarm canvas
-  data from `swarm_runs`, `swarm_tasks`, `worktrees`, `leases`,
-  `swarm_waves` (containment DAG; dependency edges are Phase 2).
-- `GET /api/sessions/<id>/messages?state=&limit=` — inspector drawer:
-  messages to/from the node (direct + board `visibility='board'`), unacked
-  backlog (`state IN ('queued','delivered')`, incl. `board_mentions` rows),
-  `GET /api/audit?project=&actor=` — `audit_events` timeline (`seq, ts,
-  event_type, actor_session, summary`), `GET /api/filters?session=` +
-  trust tables above.
+  `GET /api/worktrees?project=` + `GET /api/leases?project=` — **SQL gap**
+  (§3): one joined relational canvas view over `swarm_runs`, `swarm_tasks`,
+  `worktrees`, `leases`, `swarm_waves` that no single verb returns
+  (containment DAG; dependency edges are Phase 2).
+- Inspector drawer: board posts via `board --json`; per-session messages +
+  unacked backlog (incl. `board_mentions`) and the `audit_events` timeline
+  (`seq, ts, event_type, actor_session, summary`) via **SQL gaps**;
+  filters via `block list --for <peer> --json` + `allowlist list --for
+  <peer> --json`; trust views via `trust list --json` (read-only).
 - `GET /api/artifact?path=` — read-only preview **only** for paths that
   `resolve()` inside `<bus_root>/artifacts/` (the `stage-artifact` spool;
   `paths.py` `ensure_root` 0700/0600 discipline): extension allowlist
   (`.md .txt .json .py .yaml .yml .log .csv`, images `.png .jpg .gif .webp`
   bonus), size cap 2 MiB preview, everything else → download attachment.
-  Traversal (`../`), absolute paths outside artifacts, and symlinks escaping
-  the root are rejected. Nothing is ever executed or rendered as HTML
-  (`Content-Disposition` + `nosniff` + CSP covers script escape).
+  Files are opened with `os.open(path, os.O_RDONLY | os.O_NOFOLLOW)` and
+  the fd is `fstat`-checked (regular file, `st_uid` == server uid) before
+  serving from that same fd — closing the resolve-then-open TOCTOU race.
+  Traversal (`../`) and root-escaping symlinks are rejected. Nothing is
+  executed or rendered as HTML (`Content-Disposition` + `nosniff` + CSP).
   Browser mechanics: `<img src>`/`<a href>` cannot carry the token header,
-  so previews and downloads are fetched with `fetch()` (token header) and
-  surfaced via `URL.createObjectURL(blob)` + `revokeObjectURL` cleanup.
-  **Non-spool artifacts** — `messages.artifacts_json` frequently points at
-  repo-tree files such as `.agent-bus/handoff/*.md` outside the spool —
-  SHALL render as read-only path labels ("outside spool — open locally")
-  with NO preview/download link, never as links that 403.
+  so previews/downloads use `fetch()` (token header) +
+  `URL.createObjectURL(blob)` with `revokeObjectURL` cleanup. **Non-spool
+  artifacts** (e.g. repo `.agent-bus/handoff/*.md`) render as read-only
+  labels ("outside spool — open locally"), never preview links that 403.
 - `GET /api/events` — SSE stream (§2). `GET /` + `/static/*` — the app shell.
 
 ### 7. Phase 1 exclusions (deliberate cuts)

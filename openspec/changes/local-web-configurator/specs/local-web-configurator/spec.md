@@ -124,12 +124,12 @@ Phase 1 SHALL NOT fabricate dependency edges (none exist at `main @ bde8a45`).
 - **THEN** the canvas shows the stored `pending` state, and Needs Attention flags the ledger/board drift rather than inventing completion
 
 ### Requirement: Node Inspector With Guarded Artifact Preview
-Clicking a peer or task SHALL open an inspector with its messages (direct +
-board), unacked backlog (incl. `board_mentions`), and `audit_events`
-timeline. Artifact preview/download SHALL use `fetch()` +
-`URL.createObjectURL(blob)` (revoked after use) and SHALL serve content only
-for paths inside `<bus_root>/artifacts/` (extension allowlist, 2 MiB cap),
-never executing content or serving HTML. Non-spool artifact paths SHALL
+Clicking a peer/task SHALL open an inspector with messages, backlog
+(incl. `board_mentions`), and `audit_events` timeline. Artifact
+preview/download SHALL use `fetch()` + `URL.createObjectURL(blob)`
+(revoked after use) for paths inside `<bus_root>/artifacts/` only
+(allowlist, 2 MiB cap; `O_NOFOLLOW` + `fstat` verified), never executing
+content or serving HTML. Non-spool artifact paths SHALL
 render as read-only labels ("outside spool — open locally"), never links.
 
 #### Scenario: Path traversal artifact request is rejected
@@ -143,6 +143,17 @@ render as read-only labels ("outside spool — open locally"), never links.
 #### Scenario: Unacked backlog is enumerable per node
 - **WHEN** a peer has `queued`/`delivered` messages or unacked board mentions
 - **THEN** its inspector lists each with kind, sender, subject, state, and age
+
+### Requirement: Safe Rendering of Untrusted Bus Content
+All bus-derived strings (aliases, subjects, bodies, board posts, audit
+summaries, artifact paths, SVG/DAG labels) SHALL be rendered exclusively
+via `textContent`, `createTextNode`, or safe `setAttribute`.
+`innerHTML`, `insertAdjacentHTML`, and `outerHTML` SHALL NOT be used on
+bus-derived content anywhere in `static/app.js` (static grep test).
+
+#### Scenario: Malicious subject renders as literal text
+- **WHEN** a message subject contains markup such as `<button>Confirm</button>`
+- **THEN** it displays as literal text and creates no actionable element (no fake-confirm/phishing injection)
 
 ### Requirement: Filesystem Hardening and Clean Server Shutdown
 At startup the server SHALL `lstat` `bus_root`, `bus.db`, and (when present)
@@ -167,19 +178,31 @@ exits cleanly with stream tabs open.
 ### Requirement: Configuration Mutations Only Through the Existing CLI
 Every mutation SHALL run through the existing CLI
 (`subprocess.run(argv, shell=False, timeout=30)`) with `--bus-dir`, `--json`
-where supported, a scrubbed environment (harness-identity keys removed;
-design.md §4) so identity resolves to `human:<user>`, and explicit
-`--project`. Phase 1 permits only: listen toggle, block/allowlist `--for`,
-`trust project`, daemon start/stop, `gc` (dry-run first). The UI SHALL NOT
-write SQL directly or spawn harness CLIs.
+where supported, and the server environment inherited unmodified
+(server startup refuses agent envs — §4 — identity: `human:<user>`), plus
+explicit `--project`. Phase 1 permits only: listen toggle,
+block/allowlist `--for`, `trust project`, daemon start/stop, `gc`
+(dry-run counts shown before real run). No direct SQL writes/spawning.
 
 #### Scenario: Listen toggle goes through the CLI as an operator override
 - **WHEN** the operator confirms toggling a peer to `listen_mode='off'`
-- **THEN** the server runs `agent-bus --bus-dir <root> --session <peer> listen off` with a scrubbed environment, reports the exit code, and the peer card reflects the new mode after the next SSE refresh
+- **THEN** the server runs `agent-bus --bus-dir <root> --session <peer> listen off` with the inherited agent-free environment, reports the exit code, and the peer card reflects the new mode after the next SSE refresh
 
 #### Scenario: Project trust grant satisfies the human-only gate
 - **WHEN** the operator grants trust for a project slug from the UI
 - **THEN** `trust project <slug>` succeeds (human fallback identity, no harness env keys) and a `project_trust` row appears; the Needs Attention trust aggregate clears
+
+#### Scenario: Server refuses to start under an agent environment
+- **WHEN** `server.py` starts with any harness env key (`HUMAN_ONLY_ENV_KEYS`, `AGENT_BUS_HARNESS`, `AGENT_BUS_NATIVE_SESSION_ID`) set, or stdin is not a TTY
+- **THEN** it exits non-zero naming the offending variable; no env-scrubbing bypass exists anywhere in the UI
+
+#### Scenario: Confirm dialog states audit attribution
+- **WHEN** the operator confirms a `--for` filter edit or a listen toggle
+- **THEN** the dialog notes the recorded actor (filter edits: `human:<user>` naming the target peer in `audit_events`; listen toggles: not audit-logged by core)
+
+#### Scenario: Real gc run shows dry-run counts first
+- **WHEN** the operator confirms a real `gc` after the dry-run preview
+- **THEN** the confirm dialog displays the captured dry-run counts before executing
 
 #### Scenario: CLI failure is surfaced, never masked as success
 - **WHEN** the invoked CLI exits non-zero (e.g. exit 2 firewall refusal)
@@ -187,4 +210,4 @@ write SQL directly or spawn harness CLIs.
 
 #### Scenario: No direct DB writes from the UI process
 - **WHEN** any configurator control is exercised
-- **THEN** the only writer to `bus.db` is the `agent-bus` CLI child process (verifiable by code inspection: the server's sole connection factory is `mode=ro`)
+- **THEN** the only writer to `bus.db` is the `agent-bus` CLI child process (direct reads are `mode=ro`; mutations run only via CLI children)
