@@ -1,56 +1,70 @@
 # Design
 
-## Evidence (verified during investigation, read-only)
+## Evidence (verified during investigation + Claude/Agy 2-round review, read-only)
 
 | # | Finding | Source |
 |---|---|---|
 | E1 | Hook command is `python3 ./hooks/bus-hook.py` (relative) for SessionStart/PreInvocation/Stop, identical in repo and installed copy | `adapters/agy/hooks.json`; `~/.gemini/config/plugins/agent-bus/hooks.json` |
 | E2 | `_run_bus` returns `None` on any nonzero rc, timeout (5s), or `OSError`; stderr captured and discarded; SessionStart prints `{}` regardless of register outcome | `adapters/agy/hooks/bus-hook.py` (`_run_bus`, `main`) |
 | E3 | Empty `conversationId` (payload + `ANTIGRAVITY_CONVERSATION_ID` env both absent) returns `{}` before any event dispatch — no register, no heartbeat, no log | `bus-hook.py:main` |
-| E4 | Key handling is exact-case only: `conversationId`, `hookEventName`, `cwd` (camelCase); unknown/missing `hookEventName` falls through to final `{}` | `bus-hook.py:main` |
-| E5 | `_bus_bin()`: `~/.local/bin/agent-bus` if present else bare `agent-bus` (PATH). Runtime dir `~/.local/lib/agent-bus/bin/agent-bus` (required by `install.sh`) is not a candidate | `bus-hook.py`, `adapters/agy/install.sh` |
+| E4 | Payload keys are camelCase (agy protojson): `conversationId`, `hookEventName`, `cwd`, `invocationNum`, … Partial snake_case fallbacks would miss `continuationActive`/`isSubagent`, so Phase 1 keeps camelCase only | `bus-hook.py` payload reads |
+| E5 | `_bus_bin()`: `~/.local/bin/agent-bus` if `.exists()` else bare `agent-bus` (PATH). Runtime dir `~/.local/lib/agent-bus/bin/agent-bus` (required by `install.sh`) is not a candidate, and `.exists()` accepts non-executable files | `bus-hook.py:_bus_bin`, `adapters/agy/install.sh` |
 | E6 | 162 agy sessions in live DB; 166 `session.registered` events; cwd spread over 9 workspaces (expert-winner 89, AAI3 56, home 6, agent-bus 5, …) — registration works when paths line up | `/tmp/agent-bus-501/bus.db` (read-only) |
-| E7 | `register_session` defaults `listen_mode="normal"` (`messaging.py:263`). 135/162 agy rows are `listen_mode='off'` because reap/deregister set them off (`messaging.py:423,519`: `status='offline', listen_mode='off'`; `:513` stopped). The hook passes no `--listen` unless `AGENT_BUS_LISTEN` is set, so it relies on — and is defeated by — that server default on resumed rows (E9) | bus.db `sessions`; `messaging.py` |
+| E7 | `register_session` defaults `listen_mode="normal"` (`messaging.py:263`; CLI default `cli.py:223`). Live DB (review check): `offline+off+tomb=0: 134`, `offline+off+tomb=1: 1`, `offline+normal+tomb=0: 24`. Rows get `listen=off` from stopped-slot expiry (`liveness.py:103`), tombstone (`tombstone.py:151`), deregister (`messaging.py:519`), or explicit `listen off` — NOT from `liveness.py:126-166` reap (status-only flip to `stopped`) and NOT from the hook subagent default (135/162 are mostly reaped/deregistered rows) | bus.db; `messaging.py`, `liveness.py`, `tombstone.py` |
 | E8 | agy log records only `hooks_manager.go: loaded 2 named hooks from 2 hooks.json file(s)` at startup; zero hook-invocation or hook-error lines in recent logs | `~/.gemini/antigravity-cli/log/cli-20261211_*.log` |
-| E9 | Resumed-offline trap: `PreInvocation` runs `heartbeat --status busy`; on an existing offline row heartbeat **succeeds** (rc=0, no re-register), flipping `status='busy'` while `listen_mode` stays `'off'` and `pid`/`pid_start` stay stale; the hook then reads state, sees `listen_mode == 'off'`, and bails with `{}` — on every invocation, until manual `/agent-bus` | `bus-hook.py` PreInvocation branch (`_session_state` check) |
+| E9 | Resumed-offline trap: `PreInvocation` runs `heartbeat --status busy`; on an existing `offline+off` row heartbeat **succeeds** (rc=0, no re-register), flipping it to `busy+off` with stale `pid`/`pid_start`; the hook then sees `listen_mode == 'off'` and bails `{}` — every invocation, until manual `/agent-bus`. Each subprocess call also gets its own 5s timeout (3 calls = 15s > hooks.json 10s) | `bus-hook.py` PreInvocation branch; `hooks.json` timeout |
 
-Note on E1/E6: registrations with workspace cwds prove the hook *can* run today (agy may resolve `./hooks/...` against the plugin root, or those rows came from the manual `/agent-bus` flow). The relative path is therefore a fragility to eliminate, not a proven sole cause — the proven defects are E9 (resumed trap) and the invisible-failure construction (E2/E3/E8).
+Note on E1/E6: registrations with workspace cwds prove the hook *can* run today (agy may resolve `./hooks/...` against the plugin root, or those rows came from the manual `/agent-bus` flow). The relative path is a fragility to eliminate, not a proven sole cause — the proven defects are E9 (state handling) and the invisible-failure construction (E2/E3/E8).
 
 ## Root causes
 
-- **RC1 — Silent failure by construction (primary).** Every failure mode (script not found, binary not found, register rc!=0, 5s timeout, schema mismatch, malformed payload) collapses to `{}` with no log anywhere. This alone explains "sometimes doesn't register and nobody can tell why".
-- **RC2 — Cwd/PATH-dependent resolution.** Relative hook command (E1) + PATH fallback (E5) make registration depend on agy hook-process cwd and hook-env PATH — both outside the hook's control.
-- **RC3 — Resumed sessions never recover listening (explains the `/agent-bus` ritual).** A reaped row (`offline` + `listen=off` + stale pid) resumes via PreInvocation heartbeat, which succeeds without re-registering (E9); the hook's listen-off bail then repeats forever. SessionStart does not fire again for a resumed conversation, so nothing ever re-registers it.
-- **RC4 — Payload brittleness.** Exact-case keys (E4) plus the pre-dispatch bail on missing conversation id (E3) mean a payload-shape or timing difference (id assigned after SessionStart, snake_case from another agy version) silently skips registration for that event; the PreInvocation lazy path only rescues events whose payloads carry the id — and then hits RC3.
+- **RC1 — Silent failure by construction (primary).** Every failure mode (script not found, binary not found, register rc!=0, timeout, schema mismatch, malformed payload) collapses to `{}` with no log anywhere. "Sometimes doesn't register and nobody can tell why".
+- **RC2 — Cwd/PATH-dependent resolution.** Relative hook command (E1) + PATH/`exists()` fallback (E5) make registration depend on agy hook-process cwd, hook-env PATH, and file executability — all outside the hook's control.
+- **RC3 — PreInvocation state handling strands resumed conversations (restated after review).** The server listen default is already `normal` (E7). The strand mechanism is E9: heartbeat-first flips `offline+off -> busy+off`, then the listen-off bail repeats forever; SessionStart never re-fires for a resumed conversation. Phase 1 fixes the *handling* (state-first triage, no busy+off flip, live-off still heartbeats) but deliberately does NOT resurrect `offline+off` rows — see Known limitations.
+- **RC4 — Deadline miss.** Per-call 5s timeouts (×3) exceed hooks.json's 10s timeout; agy may kill slow hooks mid-invocation, compounding RC1's silence.
 
 ## Design decisions
 
-### D1 — Absolute hook command via install-time rewrite (repo file unchanged)
-`install.sh` rewrites `./hooks/bus-hook.py` -> `${AGY_PLUGIN_DIR}/hooks/bus-hook.py` in the *installed* `hooks.json` only. The repo `hooks.json` keeps the relative path, so pointing agy directly at a repo checkout (no install) keeps working. Absolute paths resolve under both possible agy cwd semantics (plugin-root or workspace). First implementation task verifies whether agy substitutes a plugin-root variable in hook commands (docs/help/strings); if a supported variable exists, use it instead and skip the rewrite. The rewrite fails loudly (nonzero exit) if the expected relative string is absent, so a template drift cannot silently reinstall a broken command.
+### D1 — Absolute hook command via install-time python-json rewrite (repo file unchanged)
+`install.sh` rewrites the **installed** `hooks.json` with `python3` (`json.load` -> replace `./hooks/bus-hook.py` with `${AGY_PLUGIN_DIR}/hooks/bus-hook.py` in each event's command -> `json.dump`), idempotently; no `sed`. Repo `adapters/agy/hooks.json` keeps the relative path (direct checkouts keep working). Task 1 verifies how agy executes `command` (shell vs direct argv split) and whether a plugin-root variable exists: prefer the variable if supported; never blindly `shlex.quote` (wrong under argv-split). If execution mode remains unknown: emit the unquoted absolute path and **refuse install if `${AGY_PLUGIN_DIR}` contains whitespace**. Rewrite fails loudly if the expected relative string is absent. Tests live in `tests/test_installers.py` reusing its existing fixture (`install.sh:10` copies from `${RUNTIME_DIR}/adapters/agy`).
 
-### D2 — Bounded, permission-safe, off-switchable hook debug log
-Log path resolves as `<bus_root>/agy-hook.log` where `<bus_root>` is `$AGENT_BUS_DIR` when set, else `/tmp/agent-bus-$UID` — mirroring `_bus_root()` in `adapters/claude/hooks/session-hook.py` (keeps test isolation working). The file is created with mode `0o600` (`os.open` with `O_CREAT|O_WRONLY|O_APPEND, 0o600`), and the hook **refuses to write if the path is a symlink** (no follow). `_run_bus` keeps returning stdout-or-None for control flow, but failures (rc!=0 with stderr tail, timeout, OSError) and bail-outs (missing conversation id, unknown event with a conversation id present) append one line each: `ts event=<name> argv0=<cmd> rc=<n> err=<stderr tail, truncated>`. Size capped: when the file exceeds ~256KB before append, rewrite keeping the last ~2000 lines (preserving mode). `AGENT_BUS_AGY_HOOK_LOG=off` disables all logging. Stdout hook contract and 10s hooks.json timeout unchanged; logging is best-effort (try/except around the write — a logging failure must never break the hook response).
+### D2 — Hardened, one-line-per-invocation diagnostic log
+`<bus_root>` = `$AGENT_BUS_DIR` else `/tmp/agent-bus-$UID`, with ensure-root-style ownership/mode check on the root (mirror existing bus-root helpers; keeps tests isolated). Open `<bus_root>/agy-hook.log` with `O_NOFOLLOW|O_NONBLOCK|O_CREAT|O_APPEND`, then `fstat`: require `S_ISREG`, uid match with the root owner, `fchmod 0o600` — this kills TOCTOU symlink attacks and planted-FIFO stalls (O_NONBLOCK on a FIFO open would otherwise block). Rotation: when size > 256KB, single atomic `os.replace(path, path + ".1")` and reopen (drop any line-rewrite scheme). Every invocation appends **exactly one concise outcome line**: `ts event=<name> outcome=<registered|heartbeat|inbox|bail:<reason>|error> rc=<n|-> cwd=<basename>` — so silence is never ambiguous. Failure lines include a redacted, CR/LF-escaped, length-bounded stderr tail. **Never** log argv beyond argv0, inbox output, or message bodies. `AGENT_BUS_AGY_HOOK_LOG=off` disables all logging. Logging is best-effort (try/except; never breaks the hook response). Stdout contract and 10s hooks.json timeout unchanged.
 
-### D3 — Explicit listen normal for non-subagents (clarity, matches server default)
-`_register_args`: if `AGENT_BUS_LISTEN` is set and valid, use it (unchanged); else if subagent, `--listen off` (unchanged); else `--listen normal` **explicitly**. Behavior matches `register_session`'s existing default (`messaging.py:263`); the explicit flag makes hook intent independent of server-default drift and self-documenting in argv logs. (Reviewer Q2 answer: yes, explicit normal.)
+### D3 — DROPPED (review cut): explicit `--listen normal`
+Server default is already `normal` (`cli.py:223`, `messaging.py:263`); the hook passing nothing is correct for non-subagents. Subagent branch keeps `--listen off`; `AGENT_BUS_LISTEN` env override unchanged. No change.
 
-### D4 — Payload fallbacks
-`conversationId` -> `conversation_id` -> env; `hookEventName` -> `hook_event_name`; `cwd` -> `workdir`/`workspaceRoot` (only if observed — otherwise keep `cwd` + `os.getcwd()`). Keep exact-case priority so current agy behavior is unchanged.
+### D4 — DROPPED (review cut): snake_case payload fallbacks
+agy payloads are camelCase protojson (`conversationId`, `hookEventName`, `continuationActive`, `isSubagent`, …). Partial fallbacks for only two keys would be misleading dead code. Keep exact camelCase reads; missing-id bail is logged per D2.
 
-### D5 — Bus binary candidates
-`_bus_bin()`: `~/.local/bin/agent-bus`, `~/.local/lib/agent-bus/bin/agent-bus`, then `agent-bus` (PATH). Existence check via `Path.exists()` as today.
+### D5 — Bus binary candidates with executability check
+`_bus_bin()`: `~/.local/bin/agent-bus`, `~/.local/lib/agent-bus/bin/agent-bus`, then PATH `agent-bus`. Accept a candidate only if `os.access(path, os.X_OK)` (replacing `.exists()`, which accepts non-executable files).
 
-### D6 — Resumed-session recovery in PreInvocation (and Stop)
-Before the listen-off bail, the hook determines prior row state via `_session_state` (extended if needed to also return `status`): if the session is **missing** or its prior `status` is `offline`/`stopped`, it re-runs register (fresh `pid`/`pid_start`, recovered `listen_mode`) — `AGENT_BUS_LISTEN` still wins inside `_register_args`, so an explicit env-off stays off. If the row is **live** (`busy`/`idle`) with `listen=off` set deliberately (e.g. user ran listen-off), the hook respects it and does not re-register (no fight-loop). Ordering matters: heartbeat flips `offline -> busy`, erasing the evidence — so state must be read **before** heartbeat, or recovery keyed on `(prior_status, pid staleness)`. First implementation task checks what `heartbeat` returns and what `_session_state` can see, then implements the check in that order. `Stop` gets the same lazy re-register guard (currently Stop only heartbeats-down; a resumed-then-stopped conversation should leave a live, correctly-attributed row, not a zombie). Registration is idempotent server-side, so an occasional redundant register is harmless.
+### D6 — PreInvocation reorder: state-first triage under one shared deadline
+`_run_bus` takes a **deadline**: each hook invocation computes one monotonic deadline (~8s, inside hooks.json's 10s) and every subprocess call gets `timeout=max(0, deadline-now)`; on expiry, treat as failure (log outcome, emit valid response). `_session_state` becomes **tri-state**: `missing` (whoami rc!=0 / not-found), `error` (timeout/unparseable), else row state (`status`, `listen_mode`). PreInvocation order and rules:
+
+1. **Read state first** (`whoami`/state query) — before any heartbeat can flip `offline+off -> busy+off` (E9).
+2. `missing` -> lazy-register (`_register_args`), then proceed (heartbeat/inbox as today).
+3. **live (`online`/`busy`/`idle`) + `listen=off`** -> **still call `heartbeat --status busy`** (a deliberately deaf-but-live session must not be reaped into offline), then bail `{}`. Stays deaf, stays alive.
+4. **`offline`/`stopped` + `listen=off`** -> do **NOT** heartbeat; bail `{}` (never manufacture `busy+off`).
+5. `error` -> bail `{}` (logged; next invocation retries — no state mutation on uncertainty).
+6. Otherwise (listening) -> `heartbeat --status busy` -> inbox, as today.
+
+`Stop` is unchanged in Phase 1 (no re-register). Registration stays idempotent server-side, so the missing-row path is safe to re-run.
+
+## Known limitations (explicit, Phase 1)
+
+- **Resumed `offline+off` sessions remain deaf until manual `/agent-bus`.** A reaped row and a deliberately deregistered/tombstoned row look identical (`offline+off`, 134+1 live rows); auto-resurrecting would resurrect sessions the owner/user deliberately deregistered. Phase 1 stops making it worse (rule 4: no busy+off flip; bail is logged) but does not recover listening. Revisit only with a safe discriminator (deregister reason/tombstone state + resume-TTL window).
+- Heartbeat does not refresh `pid`/`pid_start` on a resumed row in Phase 1; stale-owner attribution for resumed `offline+off` rows persists (see Task 1 `resolve_owner_pid` verification).
 
 ## Compatibility / risks
 
-- Installed plugin must be refreshed by reinstalling (`adapters/agy/install.sh`); the installed hooks.json differs from the repo file only in the command path. Uninstall/reinstall idempotency is already handled by install.sh's `rm -rf` + copy; the rewrite must be idempotent under re-install (source is always the pristine repo file).
-- D6 adds one state read (+ occasional register) per PreInvocation — the hook already calls `_session_state` there; register only fires on missing/offline/stopped priors.
-- Debug log lives under the bus root (`/tmp/agent-bus-$UID` default, `AGENT_BUS_DIR` respected) with `0o600` + symlink refusal; it contains argv/stderr tails of local CLI calls only (no message bodies).
+- Installed plugin refreshed by reinstalling; installed hooks.json differs from repo only in command path. Rewrite reads the pristine repo file each install (idempotent under re-install).
+- D6 adds a state-first query to PreInvocation (the hook already calls `_session_state` there today) — net subprocess count unchanged in the listening path; deadline (D6) bounds worst case under hooks.json's 10s.
+- Log under bus root, `0o600`, symlink/FIFO-safe (D2); argv0/event/rc/cwd-basename only — no message bodies, no inbox content.
 
-## Resolved review questions
+## Verification tasks flagged by review
 
-- **Q1 (plugin-root var):** verify in Task 1.1; otherwise D1 install-time rewrite (repo file untouched).
-- **Q2 (listen default):** explicit `--listen normal` (D3) + resumed-trap fix (D6). The server default was already normal; E7/RC3 corrected accordingly.
-- **Q3 (log location):** `<bus_root>/agy-hook.log`, `AGENT_BUS_DIR`-aware, `0o600`, symlink-refused (D2) — agy does not surface hook stderr in normal runs.
+- **T1:** On a live/simulated agy hook, verify `resolve_owner_pid` (`identity.py:279-333`) behavior for agy sessions (owner pid attribution under the installed absolute-path command, arbitrary cwd).
+- **T2:** Verify agy `command` execution mode (shell vs argv split) + plugin-root variable availability (feeds D1 quoting decision).
+- **T3:** Verify `whoami`/heartbeat outputs carry the fields the D6 tri-state needs (missing vs error vs row); pin exact CLI calls in implementation.

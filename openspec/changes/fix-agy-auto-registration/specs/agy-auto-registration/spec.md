@@ -2,84 +2,73 @@
 
 ## Purpose
 
-agy lifecycle hooks auto-register interactive sessions reliably (visible and listening) on SessionStart/PreInvocation, recover resumed/reaped conversations automatically, independent of hook cwd/PATH, with diagnosable failures.
+agy lifecycle hooks register sessions reliably on SessionStart/PreInvocation (missing-row lazy-register), triage live/offline/listen state without stranding or resurrecting sessions, run under one shared deadline independent of hook cwd/PATH, and never fail silently.
 
 ## ADDED Requirements
 
 ### Requirement: Hook Command Resolves Independent of Cwd
-The installed `hooks.json` SHALL invoke `bus-hook.py` by a path that resolves regardless of hook-process cwd: an absolute plugin path rewritten by `install.sh` at install time, or a verified agy plugin-root substitution. The repo `hooks.json` SHALL keep its relative command so direct repo checkouts work without install.
+The installed `hooks.json` SHALL invoke `bus-hook.py` by an absolute plugin path, written by `install.sh` via python `json.load`/`json.dump` (idempotent, no sed). The repo `hooks.json` SHALL keep its relative command; a verified agy plugin-root variable may replace the rewrite. When agy's command execution mode is unknown, the emitted path SHALL be unquoted and install SHALL refuse a plugin dir containing whitespace.
 
 #### Scenario: Hook runs from an unrelated workspace
 - **WHEN** agy invokes the SessionStart hook with its process cwd set to a workspace unrelated to the plugin dir
 - **THEN** `bus-hook.py` executes and the session registers
 
-#### Scenario: Reinstall rewrites the command path
-- **WHEN** `adapters/agy/install.sh` runs with a custom `AGY_PLUGIN_DIR`
-- **THEN** the installed `hooks.json` command points inside that directory, and the repo `hooks.json` is unchanged
+#### Scenario: Reinstall rewrites only the installed copy
+- **WHEN** `adapters/agy/install.sh` runs (twice) with a custom `AGY_PLUGIN_DIR`
+- **THEN** the installed `hooks.json` command is the absolute plugin path, the repo `hooks.json` is unchanged, and the second run is a no-op
 
 ### Requirement: Failures Are Diagnosable, Never Blocking
-`bus-hook.py` SHALL append failures (nonzero rc, timeout, missing binary) and bail-outs to `<bus_root>/agy-hook.log` — `<bus_root>` is `$AGENT_BUS_DIR` when set, else `/tmp/agent-bus-$UID` — created mode `0o600`, refusing to write through a symlink, size-bounded, disabled by `AGENT_BUS_AGY_HOOK_LOG=off`. It SHALL always emit a valid hook response within the hooks.json timeout.
+`bus-hook.py` SHALL append exactly one outcome line per invocation to `<bus_root>/agy-hook.log` (`$AGENT_BUS_DIR` else `/tmp/agent-bus-$UID`), opened `O_NOFOLLOW|O_NONBLOCK` with `fstat` checks and `0o600`, atomically rotated past 256KB, disabled by `AGENT_BUS_AGY_HOOK_LOG=off`, and SHALL always emit a valid hook response in time.
 
-#### Scenario: Failing bus binary is logged
-- **WHEN** the bus binary exits nonzero during SessionStart register
-- **THEN** stdout is `{}` and the log gains one line with the event name, rc, and stderr tail
+#### Scenario: Failing bus call is logged, response still valid
+- **WHEN** the bus binary exits nonzero (or times out) during SessionStart register
+- **THEN** stdout is `{}` and the log gains one outcome line for the invocation
+
+#### Scenario: Symlink or FIFO log path is refused
+- **WHEN** `<bus_root>/agy-hook.log` is a symlink or non-regular file
+- **THEN** the hook writes nothing there, does not stall, and still emits a valid response
+
+#### Scenario: Log excludes message content
+- **WHEN** any invocation is logged
+- **THEN** the line contains only event/outcome/rc/cwd (plus a bounded CR/LF-escaped stderr tail on errors) — no argv beyond argv0, no inbox output, no message bodies
 
 #### Scenario: Logging disabled by env
-- **WHEN** `AGENT_BUS_AGY_HOOK_LOG=off` and register fails
-- **THEN** no log line is appended and stdout is still `{}`
+- **WHEN** `AGENT_BUS_AGY_HOOK_LOG=off`
+- **THEN** no log line is appended and hook responses are unchanged
 
-#### Scenario: Slow bus times out safely
-- **WHEN** a bus call exceeds the hook timeout
-- **THEN** the timeout is logged and a valid hook response is still emitted in time
-
-#### Scenario: Symlinked log path is refused
-- **WHEN** `<bus_root>/agy-hook.log` is a symlink
-- **THEN** the hook writes nothing there and still emits a valid response
-
-### Requirement: Payload Key Tolerance
-`bus-hook.py` SHALL accept `conversation_id` and `hook_event_name` as fallbacks to the camelCase payload keys, and SHALL log any bail-out caused by a missing conversation id.
-
-#### Scenario: Snake_case SessionStart registers
-- **WHEN** a SessionStart payload uses `conversation_id` / `hook_event_name`
-- **THEN** the session registers as `agy:<conversation_id>`
-
-#### Scenario: Missing conversation id is logged, not silent
-- **WHEN** neither payload nor env provides a conversation id
-- **THEN** stdout is `{}` and the log records the bail with the event name
-
-### Requirement: Listening by Default
-A non-subagent hook registration SHALL pass `--listen normal` explicitly; a valid `AGENT_BUS_LISTEN` env SHALL override; subagent registrations SHALL remain `--listen off` unless `AGENT_BUS_LISTEN` is explicitly set.
-
-#### Scenario: Interactive session registers listening
-- **WHEN** SessionStart fires for a normal (non-subagent) conversation with no env overrides
-- **THEN** the registered row has `listen_mode='normal'` and appears as a live peer
-
-#### Scenario: Env override honored
-- **WHEN** `AGENT_BUS_LISTEN=off` is set at SessionStart
-- **THEN** the row registers with `listen_mode='off'`
-
-#### Scenario: Subagent stays off by default
-- **WHEN** SessionStart carries a subagent payload and no env overrides
-- **THEN** the row registers with role=subagent and `listen_mode='off'`
-
-### Requirement: Resumed Sessions Recover Listening
-On `PreInvocation` (and `Stop`), if the session row is missing or its prior status was `offline`/`stopped`, the hook SHALL re-run register (recovering `listen_mode` and fresh `pid`/`pid_start`) instead of bailing on `listen=off`. A live row deliberately set `listen=off` SHALL be respected.
-
-#### Scenario: Reaped conversation resumes and recovers
-- **WHEN** a conversation whose row is `offline` + `listen=off` (reaped) fires PreInvocation
-- **THEN** the hook re-registers it: `listen_mode='normal'`, fresh `pid`/`pid_start`, and live delivery works without manual `/agent-bus`
-
-#### Scenario: Deliberately-off live session is respected
-- **WHEN** PreInvocation fires for a live (`busy`/`idle`) row the user set `listen=off`
-- **THEN** the hook does not re-register it to listening
+### Requirement: PreInvocation State Triage Under One Deadline
+On `PreInvocation` the hook SHALL read session state first (tri-state: `missing` / `error` / row with `status`+`listen_mode`) and SHALL bound all subprocess calls in the invocation by one shared ~8s deadline. It SHALL: lazy-register only when `missing`; heartbeat-then-bail when live+`listen=off`; not heartbeat when `offline`/`stopped`+`listen=off`; mutate nothing on `error`; heartbeat+inbox when listening.
 
 #### Scenario: Missing row lazy-registers
-- **WHEN** PreInvocation fires with no prior row (SessionStart never ran)
-- **THEN** the hook registers the session as before
+- **WHEN** PreInvocation fires with no session row (SessionStart never ran)
+- **THEN** the hook registers the session, then proceeds with heartbeat/inbox
+
+#### Scenario: Listen off, live, PreInvocation -> still heartbeats, stays deaf
+- **WHEN** the row is live (`online`/`busy`/`idle`) with `listen_mode='off'` (deliberately off)
+- **THEN** the hook calls `heartbeat --status busy` (session is not reaped) and bails `{}` without inbox delivery
+
+#### Scenario: Offline off -> no heartbeat, no resurrection
+- **WHEN** the row is `offline`/`stopped` with `listen_mode='off'` (reaped/deregistered)
+- **THEN** the hook does NOT heartbeat (no `busy+off` flip), does NOT register, and bails `{}` with the outcome logged
+
+#### Scenario: State read error -> bail without mutation
+- **WHEN** the state query times out or returns unparseable output
+- **THEN** the hook bails `{}` (logged) having made no register/heartbeat mutation; the next invocation retries
+
+#### Scenario: Slow bus respects the shared deadline
+- **WHEN** consecutive bus calls would exceed the shared deadline
+- **THEN** later calls are skipped/short-timed-out and a valid response is emitted within the hooks.json timeout
 
 ### Requirement: Bus Binary Resolution
-`_bus_bin()` SHALL try, in order: `~/.local/bin/agent-bus`, `~/.local/lib/agent-bus/bin/agent-bus`, then PATH lookup of `agent-bus`.
+`_bus_bin()` SHALL try, in order: `~/.local/bin/agent-bus`, `~/.local/lib/agent-bus/bin/agent-bus`, then PATH lookup of `agent-bus`, accepting a filesystem candidate only when `os.access(path, os.X_OK)`.
 
-#### Scenario: Runtime-dir binary used when local bin missing
-- **WHEN** `~/.local/bin/agent-bus` is absent but the runtime-dir binary exists
+#### Scenario: Non-executable local bin is skipped
+- **WHEN** `~/.local/bin/agent-bus` exists but is not executable and the runtime-dir binary is executable
 - **THEN** hook bus calls execute via the runtime-dir binary
+
+### Requirement: Missing Conversation Id Is Logged
+When neither payload nor env provides a conversation id, the hook SHALL emit `{}` and record the bail as the invocation's outcome line (no register/heartbeat attempted).
+
+#### Scenario: Empty conversation id bails loudly
+- **WHEN** a hook payload carries no conversation id and `ANTIGRAVITY_CONVERSATION_ID` is unset
+- **THEN** stdout is `{}` and the outcome log records the bail with the event name
