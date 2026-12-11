@@ -359,7 +359,10 @@ export default function (pi: ExtensionAPI) {
 		const envAlias = (process.env.AGENT_BUS_ALIAS ?? "").trim();
 		if (envAlias) regArgs.push("--alias", envAlias);
 		const envModel = (process.env.AGENT_BUS_MODEL ?? "").trim();
-		if (envModel) regArgs.push("--model", envModel);
+		const liveModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
+		const SAFE_MODEL_RE = /^[A-Za-z0-9._:\/-]{1,128}$/;
+		const chosenModel = SAFE_MODEL_RE.test(liveModel) ? liveModel : envModel;
+		if (chosenModel) regArgs.push("--model", chosenModel);
 		const envAutoCompact = (process.env.AGENT_BUS_AUTO_COMPACT ?? "").trim().toLowerCase();
 		autoCompact = envAutoCompact === "1" || envAutoCompact === "true" || envAutoCompact === "on" || envAutoCompact === "yes";
 		if (autoCompact) regArgs.push("--auto-compact");

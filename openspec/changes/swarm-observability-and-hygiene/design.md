@@ -162,6 +162,10 @@ has a **subject** matching `^(\[#[^\]]+\]\s*)?(LANDED|VERIFIED)\b`
   authored by workers, so they still fire.
 - Scope is the single active run per project (unique index), posts bounded below
   by `run.created_at` so pre-run board history cannot fire it.
+- **Known gap (accepted):** in small swarms where the leader is also the
+  integrator and posts `LANDED` themselves, the author exclusion means this
+  check will not fire — the ledger must be updated manually there. Documented
+  in SKILL.md §4 rather than weakening the roster false-positive guard.
 
 ### 5. Model reporting — cheapest verified source per adapter (F8)
 `sessions.model` + `register --model` + `validate_model` already exist; no

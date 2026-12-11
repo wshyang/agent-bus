@@ -90,7 +90,7 @@ from .messaging import (
     wait_for_messages,
 )
 from .monitor import analyze_stalls, emit_stall_nudges
-from .paths import detect_project
+from .paths import detect_project, normalize_project
 from .spool import is_waiter_active
 from .tui import ALLOWED_TUI_VIEWS, dump_board_frame, run_board_tui
 from .watch import (
@@ -826,6 +826,8 @@ def main(argv: list[str] | None = None) -> int:
                     auto_compact=args.auto_compact,
                     root=root,
                 )
+                for w in rec.get("warnings", []):
+                    print(f"warning: {w}", file=sys.stderr)
                 extra = f" reclaimed_slot={rec['resume_brief']['reclaimed_from']}" if rec.get("resume_brief") else ""
                 _emit(
                     rec,
@@ -1463,6 +1465,22 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.cmd == "monitor":
+                _proj_slug = normalize_project(args.project) if args.project else detect_project()
+                _div_rows = conn.execute(
+                    "SELECT harness, model, COUNT(*) AS n FROM sessions WHERE project = ? "
+                    "AND model IS NOT NULL AND status NOT IN ('offline','stopped') "
+                    "AND role != 'subagent' GROUP BY harness, model ORDER BY harness, model",
+                    (_proj_slug,),
+                ).fetchall()
+                _div = [
+                    {"harness": str(r["harness"]), "model": str(r["model"]), "count": int(r["n"])}
+                    for r in _div_rows
+                ]
+                _div_line = (
+                    "models: " + ", ".join(f"{d['harness']}={d['model']} ({d['count']})" for d in _div)
+                    if _div
+                    else ""
+                )
                 if args.notify:
                     sid = _session_arg(args, allow_human_fallback=True)
                     res = emit_stall_nudges(
@@ -1476,10 +1494,14 @@ def main(argv: list[str] | None = None) -> int:
                         root=root,
                     )
                     findings = res["findings"]
+                    if _div:
+                        res["model_diversity"] = _div
                     lines = [
                         f"[{f['code']}] {f['summary']} (unstick={f.get('unstick_target')})"
                         for f in findings
                     ]
+                    if _div_line:
+                        lines.append(_div_line)
                     _emit(
                         res,
                         args.as_json,
@@ -1497,8 +1519,13 @@ def main(argv: list[str] | None = None) -> int:
                     f"[{f['code']}] {f['summary']} (unstick={f.get('unstick_target')})"
                     for f in findings
                 ]
+                if _div_line:
+                    lines.append(_div_line)
+                _payload: dict = {"count": len(findings), "findings": findings}
+                if _div:
+                    _payload["model_diversity"] = _div
                 _emit(
-                    {"count": len(findings), "findings": findings},
+                    _payload,
                     args.as_json,
                     "\n".join(lines) if lines else "(no coordination stalls)",
                 )

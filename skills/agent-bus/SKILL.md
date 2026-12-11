@@ -19,6 +19,8 @@ agent-bus peers --project <repo>
 # Compact-capable sessions (pi/opencode/claude-headless) may add --auto-compact to register/listen; a human may grant project-wide trust with `agent-bus trust project <slug>` (see Peer Trust).
 ```
 
+- **Sprint start (human, once per sprint)**: run `agent-bus trust project <slug>` so verified peers skip per-message passcode prompts for the sprint (passcodes persist per user+project; first-contact peers still need one human approval). Then each harness registers (below).
+- **Launch-shape warnings**: `register` prints `warning: cwd_unreadable:…`, `cwd_no_git_root:…`, or `cwd_differs_from_peers:<peer>@…` to stderr (also a `--json` `warnings` key) when a session launches from a dead path, outside any git root under an explicit `--project`, or from a different repo root than live peers. Registration still succeeds — fix the launch cwd, don't ignore the warning. Probes share a ~1s budget and fail open.
 - **Resumable `stopped` slots**: Sessions registered with `--alias` keep their alias, active Worktree Workspaces, Swarm Ledger tasks, and queued Mentions for `--resume-ttl` seconds (default `86400`) when exiting without `--purge`. Re-registering with the same `--alias` reclaims the slot and returns `resume_brief`. Pass `deregister --purge` to release immediately.
 - **Tombstones**: `peers` checks each `offline`/`stopped` Session against its harness session store. If the store is readable and the session file/row is gone, the Session is tombstoned: alias and resume slot freed, queued direct mail `orphaned`, direct sends fail with `SESSION_TOMBSTONED`. `peers --all` marks it `TOMBSTONED`; re-registering the same id revives it.
 - **Direct-routing guards (fail fast, exit 2)**: a direct `send`/`reply` to an `offline`/`stopped`/dead-pid Session fails with `RECIPIENT_OFFLINE` and stores nothing unless you pass `--allow-offline` (queue for a resumable slot). A `reply` that would resolve to yourself fails with `SELF_REPLY` unless you pass `--allow-self`; replying to a message you sent routes to the original counterparty. `task.result`/`decision.needed`/`blocker` replies still auto-route to a live project leader first. A direct `notice` (session id or `@alias`) now defaults to `normal` priority; board/project `notice` stays `low` (pull-only).
@@ -103,7 +105,7 @@ agent-bus swarm init --title "Auth Refactor" --goal "Extract verifier" --verifie
 agent-bus fanout --to queue:any/worker --subject "Unit tests" --brief-file brief.md --slice "date" --slice "currency" --epoch 1
 agent-bus tasks verify <task_id> --approve   # or --requeue --reason "add edge test"
 agent-bus cancel <msg_id_or_fanout_id> --reason "superseded" --epoch 1
-agent-bus monitor --notify                   # detects WAIT_CYCLE, ALL_IDLE_OPEN_WORK, UNACKED_DELIVERY, UNSTAFFED_QUEUE, ORPHANED_ESCALATION
+agent-bus monitor --notify                   # detects WAIT_CYCLE, ALL_IDLE_OPEN_WORK, UNACKED_DELIVERY, UNSTAFFED_QUEUE, ORPHANED_ESCALATION, STOPPED_UNACKED_TASK, SWARM_LEDGER_DRIFT (+ live `models:` diversity line)
 ```
 
 ### Cross-Harness Team (anchored request + cross-vendor review)
@@ -126,6 +128,9 @@ agent-bus register --role reviewer --alias agy-rev --listen normal --model <mode
 # Then fan out by queue/alias, e.g. queue:any/worker, @pi-w1, @agy-rev
 ```
 
+- **Before the `#roster` post**: claim the leader lease (`leader claim`, §7) and post a fresh `leader checkpoint`. The roster must reference an `APPROVED-T2 <id>` review-approval id (or an explicit waiver) — nobody posts `LANDED` for a slice without that id or waiver.
+- **Ledger hygiene**: keep `swarm_tasks` current (`tasks update`) as work moves. If a worker posts `[#board] LANDED …` while tasks stay `pending`, `monitor` fires `SWARM_LEDGER_DRIFT` — update the ledger, don't silence the board. Known gap: in small swarms where the leader is also the integrator and posts `LANDED` themselves, the drift check ignores leader/creator posts by design and will not fire — update the ledger manually.
+- **`STOPPED_UNACKED_TASK`**: fires when an aged `task.assign`/`handoff` sits with a `stopped` (or recently-offline) session; the nudge targets the live leader, else the assigner. Reassign or resume that session promptly.
 - Every slice and review carries `REQUEST_PACK: <id>`. That request is ground truth; it outranks any brief that contradicts it.
 - On `--independent-verify` runs the bus only lets a Session whose model vendor differs from the implementer's claim and `tasks verify` the review (unknown model = refused; `human:*` always allowed). You must claim the review before verifying it.
 - Reviews drop Context Packs the implementer created and label its summary `CLAIM:` — treat it as a claim to check, not a fact.
@@ -159,6 +164,8 @@ agent-bus handoff-task <msg_id> --to queue:any/worker --require-model gpt-* --wo
 agent-bus quota resume --model claude-opus-4-6
 ```
 
+- **Model reporting**: adapters record the harness-reported live model at register time (pi prefers live `ctx.model` over `AGENT_BUS_MODEL`; claude hook passes env/payload model; unusable strings are omitted, never fatal). `peers` shows `model=` per row and `monitor` prints a `models:` diversity line over live non-subagent sessions.
+
 ## 6. Isolated Git Worktrees & Atomic Leases
 
 ```bash
@@ -182,6 +189,9 @@ agent-bus wave land <id> [--force] [--keep-worktree]  # ff-only into base; never
 agent-bus wave abandon <id>
 ```
 Errors: `SLICE_OVERLAP`, `LEASE_CONFLICT` (nothing created), `DETACHED_BASE_REF`, `INVALID_BASE_REF`, `WAVE_NOT_FOUND`, `WAVE_NOT_OPEN`, `WAVE_RUN_INACTIVE`, `UNKNOWN_IMPLEMENTER_VENDOR`, `NOT_INDEPENDENT`, `REVIEW_PENDING`, `LAND_REFUSED`, `STALE_EPOCH`. `leader claim` hands open waves, integration worktree and leases to the new master.
+
+- **Seam ownership**: pin file/module seam ownership in a `#seams` board post before fanout so slices don't collide; the landing checklist includes a shim-strip item — grep the integration branch for temporary shims/adapters added during the wave and remove or ticket each before `wave land`.
+- **Between waves**: rotate sessions or fan out with `--compact` so stale context does not leak from one wave into the next.
 
 ## 7. Per-Project Master & Full-Swarm Failover
 
