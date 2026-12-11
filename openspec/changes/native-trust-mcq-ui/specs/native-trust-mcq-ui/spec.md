@@ -49,11 +49,15 @@ When `ctx.hasUI`, pi `flushDeliveries` SHALL fetch with `--no-mark`, fast-path `
 
 #### Scenario: Decline omits only that sender
 - **WHEN** the user chooses Decline for sender S in a mixed batch
-- **THEN** S's messages are omitted completely (no delivery, no `trust deny` recorded), other accepted mail is still delivered, and S's mail stays queued for later review
+- **THEN** S's messages are omitted completely (no delivery, no `trust deny` recorded), other accepted mail is still delivered, and S's mail is marked delivered via `--mark-ids` (reviewable via `inbox --include-delivered`, so Decline never re-prompts in a loop)
 
 #### Scenario: Headless pi leaves mail queued
 - **WHEN** `ctx.hasUI` is false (headless/no-UI pi)
 - **THEN** the adapter fetches with `--no-mark`, injects nothing for prompting states, and leaves the mail queued (never an implicit Decline)
+
+#### Scenario: Abort-left queued mail is not immediately re-prompted
+- **WHEN** a prompt aborts or times out, leaving prompting mail queued, and the coalesced follow-up flush runs immediately after
+- **THEN** the adapter does not re-prompt for those ids (in-memory skipped-id set for the session) — they are reconsidered only when new mail arrives or on the next agent turn
 
 #### Scenario: Concurrent flushes coalesce behind one prompt
 - **WHEN** a second flush arrives while a `ctx.ui.select` prompt is pending
