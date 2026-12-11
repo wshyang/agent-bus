@@ -2,28 +2,38 @@
 
 ## Purpose
 
-Session-scoped solicited-reply auto-trust: when A previously initiated PID-attested direct contact with B, B's direct replies to A are trusted-framed without a prompt, with deny/filter/passcode precedence and handoff exclusion preserved.
+Session-scoped solicited-reply auto-trust: when A previously initiated PID-attested direct contact with B, B's direct non-work-directing replies to A render as non-prompting untrusted (`trust=solicited`) data, with deny/filter/passcode precedence and handoff exclusion preserved.
 
 ## ADDED Requirements
 
 ### Requirement: Solicited Reply Eligibility
 
-A direct message R from B to A SHALL be classified `solicited` iff R is PID-attested (`sender_verified == 1`), B is not tombstoned, and A previously sent B a PID-attested direct message with `created_at >= A.registered_at` (A's preserved session anchor) that still resolves to B.
+A direct message R from B to A SHALL be classified `solicited` iff R is PID-attested (`sender_verified == 1`), B is not tombstoned, and A previously sent B a PID-attested direct message with `reply_to IS NULL` (A initiated), `created_at` within 2h before R, that still resolves to B.
 
 #### Scenario: Direct reply to initiator is solicited-trusted
 
 - **WHEN** A sent B a verified direct query in A's current session lifetime and B now sends A a verified direct reply (no passcode, no grant)
-- **THEN** `trust_state(R)["state"] == "solicited"` and R renders with trusted-message framing, no prompt
+- **THEN** `trust_state(R)["state"] == "solicited"` and R renders untrusted-framed with `trust=solicited`, no prompt, no note
 
 #### Scenario: Spoofed or unattested reply never qualifies
 
 - **WHEN** B replies but `sender_verified != 1` (spoofed `from_session`, or unattested send)
 - **THEN** R is `unverified` (existing early return), regardless of prior A→B contact
 
-#### Scenario: Prior contact before session anchor does not count
+#### Scenario: Prior contact older than 2h does not qualify
 
-- **WHEN** A's only direct message to B predates `A.registered_at` (earlier session lifetime)
+- **WHEN** A's only qualifying direct initiation to B is older than `R.created_at - 7200`
 - **THEN** B's reply is not solicited; it falls through to first-contact/unverified handling
+
+#### Scenario: Cold-ping reply does not bootstrap solicitation
+
+- **WHEN** B cold-pings A first and A merely replies (`reply_to` set on A's message to B)
+- **THEN** B's next direct reply is not solicited (A never initiated; prior row requires `reply_to IS NULL`)
+
+#### Scenario: Work-directing kind still prompts inside the window
+
+- **WHEN** prior contact qualifies but B sends A a `task.assign` (not in `SOLICITED_REPLY_KINDS`)
+- **THEN** R is not solicited and still prompts/falls through; only `reply`/`task.result`/`blocker`/`query`/`notice` can be solicited
 
 #### Scenario: Broadcast or board contact does not create solicitation
 
@@ -74,9 +84,9 @@ Solicited SHALL be evaluated only after the existing gates: tombstoned/unatteste
 - **WHEN** B is on A's blocklist (or non-allowlisted in allowlist mode)
 - **THEN** the send is already rejected/skipped at send time; solicited classification never resurrects it
 
-### Requirement: Trusted Framing Without Prompting
+### Requirement: Untrusted Non-Prompting Framing
 
-`solicited` messages SHALL render via the nonced `[agent-bus trusted-message ... trust=solicited]` framing (like `trusted`/`project`), and adapters SHALL NOT prompt for `solicited` (it is not a prompting state).
+`solicited` messages SHALL render in the **untrusted** branch (`[agent-bus untrusted-message ... trust=solicited]`, no nonce, no FIRST_CONTACT/TRUST-PROMPT note) — solicited mail is data, never owner-authority. Adapters SHALL NOT prompt for `solicited`.
 
 #### Scenario: Pi adapter delivers solicited mail silently
 
@@ -86,7 +96,7 @@ Solicited SHALL be evaluated only after the existing gates: tombstoned/unatteste
 #### Scenario: Mixed batch keeps per-message framing
 
 - **WHEN** one fetch contains a solicited reply and a first-contact message from another sender
-- **THEN** the solicited message is trusted-framed/delivered, and only the first-contact sender prompts
+- **THEN** the solicited message renders `trust=solicited` untrusted-framed and is delivered, and only the first-contact sender prompts
 
 ### Requirement: Handoff Rows Are Excluded
 
