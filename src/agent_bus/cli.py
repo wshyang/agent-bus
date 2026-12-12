@@ -376,6 +376,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--allow-offline", action="store_true", help="Queue for an offline/stopped/dead-pid direct recipient instead of failing with RECIPIENT_OFFLINE")
     sp.add_argument("--allow-self", action="store_true", help="Allow a reply that resolves to self (SELF_REPLY guard override)")
     sp.add_argument("--allow-unreadable-artifacts", action="store_true", help="Skip the artifact readability guard for restricted recipients (bypass is recorded)")
+    sp.add_argument("--idempotency-key", help="Atomic idempotency key per project")
+    sp.add_argument("--allow-unregistered-mentions", action="store_true", help="Skip unknown board mentions instead of failing (board replies only)")
 
     # fanout
     sp = sub.add_parser("fanout", help="Atomically fan out sharded task.assign slices + public brief")
@@ -1048,6 +1050,13 @@ def main(argv: list[str] | None = None) -> int:
                         "message stored at low priority (no wake sent)",
                         file=sys.stderr,
                     )
+
+                if res.get("duplicate_of"):
+                    print(
+                        f"agent-bus: DUPLICATE of {res['duplicate_of']} within "
+                        f"{res.get('duplicate_window_seconds', 60)}s; not re-delivered",
+                        file=sys.stderr,
+                    )
                 _emit(res, args.as_json, text)
                 return 0
 
@@ -1073,6 +1082,12 @@ def main(argv: list[str] | None = None) -> int:
                     caller_verified=trust.verify_caller(conn, sid),
                     root=root,
                 )
+                if res.get("duplicate_of"):
+                    print(
+                        f"agent-bus: DUPLICATE of {res['duplicate_of']} within "
+                        f"{res.get('duplicate_window_seconds', 60)}s; not re-delivered",
+                        file=sys.stderr,
+                    )
                 _emit(
                     res,
                     args.as_json,
@@ -1123,6 +1138,8 @@ def main(argv: list[str] | None = None) -> int:
                     allow_offline=args.allow_offline,
                     allow_self=args.allow_self,
                     allow_unreadable_artifacts=args.allow_unreadable_artifacts,
+                    idempotency_key=args.idempotency_key,
+                    allow_unregistered_mentions=args.allow_unregistered_mentions,
                     leader_epoch=args.epoch,
                     passcode=os.environ.get(trust.PASSCODE_ENV) or None,
                     caller_verified=trust.verify_caller(conn, sid),
@@ -1132,6 +1149,12 @@ def main(argv: list[str] | None = None) -> int:
                     print(
                         f"agent-bus: {res.get('to_target')} is in allow-list mute mode; "
                         "message stored at low priority (no wake sent)",
+                        file=sys.stderr,
+                    )
+                if res.get("duplicate_of"):
+                    print(
+                        f"agent-bus: DUPLICATE of {res['duplicate_of']} within "
+                        f"{res.get('duplicate_window_seconds', 60)}s; not re-delivered",
                         file=sys.stderr,
                     )
                 _emit(

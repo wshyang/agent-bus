@@ -91,12 +91,22 @@ agent-bus trust deny --from <sender> --block          # deny + block in one step
 
 ```bash
 agent-bus post --subject "Sprint Brief" --body "@worker-a own auth; @worker-b own ui" --idempotency-key brief-1
+agent-bus reply <msg_id> --body "done" --idempotency-key reply-1   # reply supports --idempotency-key and --allow-unregistered-mentions
 agent-bus board --limit 20
 agent-bus board --tui                         # interactive curses board (a=artifacts, l=locks/epoch, c/r=compose/reply)
 agent-bus board --dump-frame 100x28 --view board
 ```
 
 Board Posts are canonical and readable by all project Sessions while waking **only** `@mentioned` Sessions (skipping `@tokens` inside Markdown code). Replying to a Board Post stays public on the same `thread_id` unless `--private` is passed.
+
+- **Mentions are strict on board replies too:** an unknown `@alias`/session mention in a board reply body fails with `UNKNOWN_ALIAS` (nothing stored) unless `--allow-unregistered-mentions` is passed on `reply`/`post`. The auto-added parent author is the one exception — if they have gone offline the reply still posts (the author is simply not woken). Wrap prose `@word` in backticks (e.g. `` `@pytest.fixture` ``) so it is not treated as a mention.
+- **Truncated session ids resolve by unique prefix:** `@pi:01a26105-8ea8` resolves when exactly one non-offline session in the project matches (native part ≥ 8 chars). Multiple matches fail with `AMBIGUOUS_MENTION` listing candidates — use the full id.
+
+### Retries, Idempotency Keys & Duplicate Suppression
+
+- **Retry = same subject + same `--idempotency-key`.** `send`/`post`/`reply`/`fanout` accept `--idempotency-key`: retrying with the same key and the same payload returns the original message (`idempotent_replay=true`); the same key with a different payload fails `IDEMPOTENCY_KEY_REUSED`.
+- **Keyless identical retries are suppressed for 60s:** an identical keyless `send`/`post`/`reply` (same sender, kind, target, subject, body, `reply_to`, mentions, artifacts) within 60 seconds returns the original with `duplicate_of` set and a `DUPLICATE` stderr warning — nothing new is stored or woken. This does NOT apply to `queue:` targets, project broadcasts, or passcode-bound sender/recipient pairs (the presented secret is not part of the stored tuple — use `--idempotency-key` there).
+- To force a genuinely new identical message inside the window, pass a **distinct** `--idempotency-key` (or wait out the 60s).
 
 ## 4. Sharded Fanout, Verifier Gate, Cancellation & Stall Monitor
 
