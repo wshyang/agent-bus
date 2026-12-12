@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+_SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9._:\/-]{1,128}$")
 
 
 def _bus_bin() -> str:
@@ -79,7 +82,17 @@ def main() -> int:
     cwd = str(payload.get("cwd") or os.getcwd())
 
     if event == "session_start":
-        raw = _run_bus(["--session", session_id, "--json", "register", "--cwd", cwd])
+        reg_args = ["--session", session_id, "--json", "register", "--cwd", cwd]
+        _hook_model = payload.get("model")
+        _env_model = (os.environ.get("AGENT_BUS_MODEL") or "").strip()
+        _chosen_model = ""
+        if isinstance(_hook_model, str) and _SAFE_MODEL_RE.match(_hook_model.strip()):
+            _chosen_model = _hook_model.strip()
+        elif _SAFE_MODEL_RE.match(_env_model):
+            _chosen_model = _env_model
+        if _chosen_model:
+            reg_args += ["--model", _chosen_model]
+        raw = _run_bus(reg_args)
         _write_owner_pointer(raw, session_id)
         print("{}")
         return 0

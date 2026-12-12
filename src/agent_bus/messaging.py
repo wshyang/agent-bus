@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -47,7 +48,7 @@ from .identity import (
 )
 from .leader import get_leader_status, renew_leader_if_held, verify_leader_epoch
 from .liveness import is_pid_alive, reap_stale
-from .paths import _git_stdout, detect_project, normalize_project, spool_path
+from .paths import _git_stdout, detect_project, detect_repo_root, normalize_project, spool_path
 from .spool import (
     SpoolWatcher,
     acquire_waiter_lock,
@@ -250,6 +251,66 @@ def _resolve_worktree_binding(explicit: str | None, cwd: str) -> str | None:
         print(f"agent-bus: --worktree {explicit!r} does not exist; storing as given", file=sys.stderr)
         return explicit
     return _linked_worktree_path(cwd)
+
+
+CWD_PROBE_BUDGET_SECONDS = 1.0
+
+
+def _cwd_warnings(
+    conn: sqlite3.Connection,
+    *,
+    session_id: str,
+    eff_cwd: str,
+    eff_project: str,
+    project_explicit: bool,
+) -> list[str]:
+    """Non-blocking launch-shape warnings computed at register time (never persisted).
+
+    Git probes share one wall-clock budget so a hung `git` can never blow a
+    hook timeout; expiry fail-opens by skipping the remaining checks.
+    """
+    path = Path(eff_cwd)
+    if not path.is_dir() or not os.access(path, os.R_OK | os.X_OK):
+        return [f"cwd_unreadable:{eff_cwd}"]
+
+    deadline = time.monotonic() + CWD_PROBE_BUDGET_SECONDS
+
+    def probe(cwd: str) -> tuple[bool, Path | None]:
+        if time.monotonic() >= deadline:
+            return (False, None)
+        return (True, detect_repo_root(cwd))
+
+    warnings: list[str] = []
+    probed, eff_root = probe(eff_cwd)
+    if not probed:
+        return warnings
+    if eff_root is None and (project_explicit or eff_project != "_global"):
+        warnings.append(f"cwd_no_git_root:{eff_cwd}")
+
+    peers = conn.execute(
+        "SELECT session_id, cwd FROM sessions WHERE project = ? AND session_id != ? "
+        "AND status NOT IN ('offline','stopped') AND cwd IS NOT NULL "
+        "ORDER BY last_seen DESC LIMIT 20",
+        (eff_project, session_id),
+    ).fetchall()
+    if not peers or str(peers[0]["cwd"]) == eff_cwd:
+        return warnings
+
+    seen: dict[str, str] = {}
+    for row in peers:
+        seen.setdefault(str(row["cwd"]), str(row["session_id"]))
+    probes = 0
+    for peer_cwd, peer_sid in seen.items():
+        if peer_cwd == eff_cwd or probes >= 5:
+            continue
+        ok, peer_root = probe(peer_cwd)
+        if not ok:
+            break
+        probes += 1
+        if not (eff_root is not None and eff_root == peer_root):
+            warnings.append(f"cwd_differs_from_peers:{peer_sid}@{peer_root or peer_cwd}")
+            break
+    return warnings
 
 
 def register_session(
@@ -510,6 +571,15 @@ def register_session(
     out = row_to_dict(row) or {}
     if resume_brief is not None:
         out["resume_brief"] = resume_brief
+    cwd_warnings = _cwd_warnings(
+        conn,
+        session_id=session_id,
+        eff_cwd=eff_cwd,
+        eff_project=eff_project,
+        project_explicit=project is not None,
+    )
+    if cwd_warnings:
+        out["warnings"] = cwd_warnings
     return out
 
 
