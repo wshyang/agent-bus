@@ -31,6 +31,8 @@ interface SpoolWake {
 	to_target?: string;
 	subject?: string;
 	post_action?: string;
+	model?: string;
+	generation?: number;
 }
 
 const HEARTBEAT_MS = 30_000;
@@ -125,6 +127,9 @@ export default function (pi: ExtensionAPI) {
 	const seenIds = new Set<string>();
 	let busy = false;
 	let pendingCompact = false;
+	let pendingModel: { model: string; generation: number } | undefined;
+	let modelSwitchInFlight = false;
+	let failedModelGen = 0;
 	let lastCtx: ExtensionContext | undefined;
 
 	function refreshListenState(): void {
@@ -381,6 +386,111 @@ export default function (pi: ExtensionAPI) {
 		});
 	}
 
+	const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
+	// Split a trailing :thinking level only when it is a known pi thinking level.
+	function splitThinking(ref: string): { base: string; thinking?: string } {
+		const cut = ref.lastIndexOf(":");
+		if (cut > 0 && THINKING_LEVELS.has(ref.slice(cut + 1))) {
+			return { base: ref.slice(0, cut), thinking: ref.slice(cut + 1) };
+		}
+		return { base: ref };
+	}
+
+	function currentThinking(ctx: ExtensionContext): string | undefined {
+		try {
+			return pi.getThinkingLevel() ?? ctx.thinkingLevel;
+		} catch {
+			return ctx.thinkingLevel;
+		}
+	}
+
+	function confirmModelFailed(generation: number, reason: string): void {
+		failedModelGen = Math.max(failedModelGen, generation);
+		runBusAsync(["--session", sessionId, "model", "failed", "--generation", String(generation), "--reason", reason]);
+	}
+
+	// Bus-requested model switch: keep only the highest generation pending; apply at idle.
+	function requestModelSwitch(rec: SpoolWake): void {
+		if (rec.id) {
+			if (seenIds.has(rec.id)) return;
+			seenIds.add(rec.id);
+		}
+		if (!rec.model || typeof rec.generation !== "number") return;
+		if (rec.generation <= failedModelGen) return;
+		if (pendingModel && rec.generation < pendingModel.generation) return;
+		pendingModel = { model: rec.model, generation: rec.generation };
+		if (!busy && lastCtx) void applyPendingModel(lastCtx);
+	}
+
+	async function applyPendingModel(ctx: ExtensionContext): Promise<void> {
+		if (modelSwitchInFlight || !pendingModel) return;
+		if (!ctx.isIdle() || ctx.hasPendingMessages()) return; // retries on agent_settled
+		const { model, generation } = pendingModel;
+		if (generation <= failedModelGen) {
+			pendingModel = undefined;
+			return;
+		}
+		const { base, thinking } = splitThinking(model);
+		const slash = base.indexOf("/");
+		const found = slash > 0 ? ctx.modelRegistry.find(base.slice(0, slash), base.slice(slash + 1)) : undefined;
+		if (!found) {
+			pendingModel = pendingModel?.generation === generation ? undefined : pendingModel;
+			confirmModelFailed(generation, "MODEL_NOT_FOUND");
+			notify(ctx, `agent-bus: model ${model} not found in pi registry (gen ${generation})`, "warning");
+			return;
+		}
+		modelSwitchInFlight = true;
+		try {
+			const ok = await pi.setModel(found);
+			if (!ok) {
+				if (pendingModel?.generation === generation) pendingModel = undefined;
+				confirmModelFailed(generation, "NO_AUTH");
+				notify(ctx, `agent-bus: pi.setModel failed (no auth?) for ${model} (gen ${generation})`, "warning");
+				return;
+			}
+			if (thinking) pi.setThinkingLevel(thinking as Parameters<ExtensionAPI["setThinkingLevel"]>[0]);
+			const applied = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : base;
+			runBusAsync(["--session", sessionId, "model", "applied", "--generation", String(generation), "--model", applied]);
+			notify(ctx, `agent-bus: applied model ${applied}${thinking ? ` thinking=${thinking}` : ""} (gen ${generation})`);
+		} finally {
+			modelSwitchInFlight = false;
+			if (pendingModel?.generation === generation) pendingModel = undefined;
+			// A newer generation may have queued while setModel was awaited;
+			// re-drain it now (applyPendingModel re-checks idle/pending guards)
+			// so it applies without waiting for a subsequent agent turn.
+			else if (pendingModel && pendingModel.generation > generation) void applyPendingModel(ctx);
+		}
+	}
+
+	// Reconcile desired-model state (whoami) after register / listen toggle: covers
+	// records missed while listen=off (no spool watcher) or while stopped.
+	function reconcileDesiredModel(ctx: ExtensionContext): void {
+		if (!sessionId) return;
+		const out = runBusSync(["--session", sessionId, "--json", "whoami"]);
+		if (!out) return;
+		let sess: Record<string, unknown> | undefined;
+		try {
+			sess = (JSON.parse(out) as { session?: Record<string, unknown> }).session;
+		} catch {
+			return;
+		}
+		if (!sess) return;
+		const failedGen = Number(sess.desired_model_failed_gen ?? 0);
+		if (Number.isFinite(failedGen)) failedModelGen = Math.max(failedModelGen, failedGen);
+		const desired = typeof sess.desired_model === "string" ? sess.desired_model : "";
+		const gen = Number(sess.desired_model_gen ?? 0);
+		if (!desired || !Number.isFinite(gen) || gen <= failedModelGen) return;
+		if (pendingModel && pendingModel.generation >= gen) return;
+		const { base, thinking } = splitThinking(desired);
+		const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
+		const differs =
+			current !== base || (thinking !== undefined && thinking !== currentThinking(ctx));
+		if (!differs) return;
+		pendingModel = { model: desired, generation: gen };
+		if (!busy) void applyPendingModel(ctx);
+	}
+
 	function drainSpool(): void {
 		if (!spoolFile) return;
 		let stat: fs.Stats;
@@ -419,6 +529,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const rec = JSON.parse(trimmed) as SpoolWake;
 				if (rec.post_action === "compact") requestCompact(rec);
+				else if (rec.post_action === "set_model") requestModelSwitch(rec);
 				else scheduleDelivery(rec);
 			} catch {
 				// Skip malformed lines.
@@ -468,6 +579,9 @@ export default function (pi: ExtensionAPI) {
 			// Ignore close error.
 		}
 		watcher = undefined;
+		pendingModel = undefined;
+		modelSwitchInFlight = false;
+		failedModelGen = 0;
 	}
 
 	function notify(ctx: ExtensionContext, msg: string, level: "info" | "warning" = "info"): void {
@@ -522,12 +636,13 @@ export default function (pi: ExtensionAPI) {
 		const envModel = (process.env.AGENT_BUS_MODEL ?? "").trim();
 		const liveModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
 		const SAFE_MODEL_RE = /^[A-Za-z0-9._:\/-]{1,128}$/;
-		const chosenModel = SAFE_MODEL_RE.test(liveModel) ? liveModel : envModel;
+		const chosenModel = SAFE_MODEL_RE.test(liveModel) ? liveModel : (SAFE_MODEL_RE.test(envModel) ? envModel : "");
 		if (chosenModel) regArgs.push("--model", chosenModel);
 		const envAutoCompact = (process.env.AGENT_BUS_AUTO_COMPACT ?? "").trim().toLowerCase();
 		autoCompact = envAutoCompact === "1" || envAutoCompact === "true" || envAutoCompact === "on" || envAutoCompact === "yes";
 		if (autoCompact) regArgs.push("--auto-compact");
 		runBusSync(regArgs);
+		reconcileDesiredModel(ctx);
 
 		spoolFile = safeSpoolPath(sessionId);
 		try {
@@ -554,8 +669,23 @@ export default function (pi: ExtensionAPI) {
 		busy = false;
 		lastCtx = ctx;
 		if (sessionId) runBusAsync(["--session", sessionId, "heartbeat", "--status", "idle"]);
-		drainSpool(); // pick up a compact record written during the final turn
+		drainSpool(); // pick up compact/model records written during the final turn
 		runPendingCompact(ctx);
+		void applyPendingModel(ctx);
+	});
+
+	pi.on("model_select", async (event, ctx) => {
+		lastCtx = ctx;
+		if (!sessionId || modelSwitchInFlight) return; // bus-applied switch owns the tag write
+		const ref = `${event.model.provider}/${event.model.id}`;
+		runBusAsync(["--session", sessionId, "listen", listenMode, "--model", ref]);
+		// Manual /model wins: cancel a pending bus switch the user never asked for.
+		if (pendingModel && event.source !== "restore") {
+			const gen = pendingModel.generation;
+			pendingModel = undefined;
+			runBusAsync(["--session", sessionId, "model", "cleared", "--generation", String(gen)]);
+			notify(ctx, `agent-bus: manual model change cancelled pending model switch (gen ${gen})`);
+		}
 	});
 
 	pi.on("session_shutdown", async () => {
@@ -585,7 +715,10 @@ export default function (pi: ExtensionAPI) {
 			}
 			listenMode = target;
 			if (target === "off") stopSpoolWatching();
-			else startSpoolWatching();
+			else {
+				startSpoolWatching();
+				reconcileDesiredModel(ctx);
+			}
 			notify(ctx, `agent-bus: ${out}`);
 		},
 	});
