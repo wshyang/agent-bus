@@ -308,7 +308,11 @@ def emit_spool_notifications(
 
     if target_type in ("direct", "alias"):
         recipient = msg.get("resolved_to")
-        if recipient:
+        if recipient and evaluate_sender_filter(
+            conn, recipient_session=recipient, sender_session=msg["from_session"],
+            sender_verified=msg.get("sender_verified") == 1,
+            project=msg.get("project"), now=int(msg.get("created_at") or 0),
+        ).action == "allow":
             append_spool(recipient, rec, root, conn=conn)
             notified.append(recipient)
         return notified

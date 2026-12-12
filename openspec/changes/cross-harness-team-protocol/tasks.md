@@ -6,7 +6,7 @@
 
 ## 2. Independence & Review Binding
 
-- [x] 2.1 `model_vendor` + `MODEL_VENDOR_ALIASES` in `src/agent_bus/identity.py`; `is_independent`, `review_claimable` in `src/agent_bus/ledger.py`.
+- [x] 2.1 `model_vendor` + `MODEL_VENDOR_ALIASES` in `src/agent_bus/identity.py`; `is_independent`, `review_claimable` in `src/agent_bus/ledger.py`. — SUPERSEDED in part (design.md Decision 8, 2026-12-05): `is_independent` deleted; independence now by implementer_vendor snapshot (2026-12-13 audit).
 - [x] 2.2 `sync_task_on_reply`: set `review_msg_id`, `REQUEST_PACK`/`CLAIM:` lines, implementer-pack drop, rework re-entry match.
 - [x] 2.3 `verify_task` binding + ack; `update_task` guard; `init_swarm(request_text, independent_verify, root)`.
 

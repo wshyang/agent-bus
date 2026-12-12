@@ -20,7 +20,8 @@ if str(SRC_DIR) not in sys.path:
 from agent_bus import cli, filters, trust  # noqa: E402
 from agent_bus.db import SCHEMA_VERSION, open_db  # noqa: E402
 from agent_bus.firewall import FirewallError  # noqa: E402
-from agent_bus.messaging import register_session, send_message  # noqa: E402
+from agent_bus.messaging import fanout_tasks, register_session, send_message  # noqa: E402
+from agent_bus.spool import emit_spool_notifications  # noqa: E402
 from agent_bus.paths import spool_path  # noqa: E402
 from agent_bus.watch import build_status, format_status_text  # noqa: E402
 
@@ -341,6 +342,28 @@ class CliTests(_FilterCase):
         self.assertEqual(code, 2)
         self.assertIn("RECIPIENT_BLOCKED", err)
         self.assertEqual(self._count(), 0)
+
+    def test_fanout_direct_blocked_by_recipient(self) -> None:
+        self._block(A)
+        before = self._count()
+        with self.assertRaises(FirewallError) as ctx:
+            fanout_tasks(self.conn, from_session=A, to_target=X, subject="s", slices=["a"], project=PROJ, root=self.root)
+        self.assertEqual(ctx.exception.code, "RECIPIENT_BLOCKED")
+        self.assertEqual(self._count(), before)
+
+    def test_spool_direct_wake_skips_blocked_sender(self) -> None:
+        res = self._send()
+        self._block(A)
+        row = dict(self.conn.execute("SELECT * FROM messages WHERE id = ?", (res["id"],)).fetchone())
+        notified = emit_spool_notifications(self.conn, row, "direct", {}, self.root)
+        self.assertEqual(notified, [])
+
+    def test_cli_trust_list_requires_caller(self) -> None:
+        code, _, err = self._cli("--session", "pi:ghost-404", "trust", "list")
+        self.assertEqual(code, 2)
+        self.assertIn("CALLER_UNVERIFIED", err)
+        code, _, _ = self._cli("--session", X, "trust", "list")
+        self.assertEqual(code, 0)
 
     def test_cli_allowlist_mute_stderr_notice(self) -> None:
         code, _, _ = self._cli("--session", X, "allowlist", "set", "@worker-w", "--mode", "mute")

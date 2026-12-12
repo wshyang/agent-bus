@@ -1,7 +1,7 @@
 # Tasks
 
 ## 1. Firewall & Priority Defaults
-- [x] 1.1 Update `default_priority_for_kind(kind, target_type=None)` in `src/agent_bus/firewall.py` so `kind == "notice"` defaults to `"normal"` when `target_type in ("session", "alias")` and remains `"low"` for `board` / `project` targets.
+- [x] 1.1 Update `default_priority_for_kind(kind, target_type=None)` in `src/agent_bus/firewall.py` so `kind == "notice"` defaults to `"normal"` when `target_type in ("session", "alias")` and remains `"low"` for `board` / `project` targets. — SUPERSEDED terminology (spec 2026-12-10, specs/direct-routing-guards/spec.md:31-32): canonical target token is `direct`, not `session`; behavior implemented as spec'd (2026-12-13 audit).
 - [x] 1.2 Thread `target_type` from envelope preview into `default_priority_for_kind` in `src/agent_bus/messaging.py` (`send_message`).
 
 ## 2. Self-Reply & Offline Recipient Guards

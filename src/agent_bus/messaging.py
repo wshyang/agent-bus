@@ -2571,6 +2571,23 @@ def fanout_tasks(
                         kind="task.assign", target_type="alias", harness=parse_session_id(resolved_to)[0]
                     )
 
+            # Sender filters bind sender -> resolved direct recipient, mirroring
+            # send_message: block/allowlist-reject fail fast, mute stores slices low.
+            if resolved_to and resolved_to != from_session:
+                decision = evaluate_sender_filter(
+                    conn, recipient_session=resolved_to, sender_session=from_session,
+                    sender_verified=False, project=pre_proj, now=ts,
+                )
+                if decision.action in ("block", "allowlist-reject"):
+                    code = "RECIPIENT_BLOCKED" if decision.action == "block" else "RECIPIENT_ALLOWLISTED"
+                    raise FirewallError(
+                        code,
+                        f"{resolved_to} filters this sender ({decision.action}). "
+                        "Stop sending messages to this session; do not retry.",
+                    )
+                if decision.action == "allowlist-mute":
+                    priority = "low"
+
             # 2. Enqueue K sharded task.assign slice messages
             created_slices: list[dict[str, Any]] = []
             fan_snap = _snapshot_values(conn, from_session)

@@ -1775,6 +1775,11 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 sid = _session_arg(args)
                 if args.trust_cmd == "list":
+                    if not sid.startswith("human:") and not trust.verify_caller(conn, sid):
+                        raise FirewallError(
+                            "CALLER_UNVERIFIED",
+                            f"This process is not running inside session {sid}'s registered owner process",
+                        )
                     rows = trust.trust_list(conn, recipient=sid)
                     proj_trust = trust.list_project_trust(conn)
                     lines = [f"{r['sender_session']} {r['decision']}" for r in rows]
