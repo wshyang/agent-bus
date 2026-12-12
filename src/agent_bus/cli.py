@@ -1074,7 +1074,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.cmd == "send":
                 sid = _session_arg(args)
                 body = _read_body(args.body, args.body_file)
-                for _w in check_artifact_discipline(args.artifacts):
+                for _w in check_artifact_discipline(args.artifacts, root=root):
                     print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
                 res = send_message(
                     conn,
@@ -1123,7 +1123,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.cmd == "post":
                 sid = _session_arg(args, allow_human_fallback=True)
                 body = _read_body(args.body, args.body_file)
-                for _w in check_artifact_discipline(args.artifacts):
+                for _w in check_artifact_discipline(args.artifacts, root=root):
                     print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
                 res = post_board_message(
                     conn,
@@ -1186,7 +1186,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.cmd == "reply":
                 sid = _session_arg(args, allow_human_fallback=True)
                 body = _read_body(args.body, args.body_file)
-                for _w in check_artifact_discipline(args.artifacts):
+                for _w in check_artifact_discipline(args.artifacts, root=root):
                     print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
                 res = reply_message(
                     conn,

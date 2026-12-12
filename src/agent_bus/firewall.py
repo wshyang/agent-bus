@@ -379,20 +379,24 @@ def stage_artifact(name: str, data: bytes, root: Path | None = None, *, dest_dir
     return dest.resolve()
 
 
-def check_artifact_discipline(artifacts: list[str], *, strict: bool | None = None) -> list[str]:
+def check_artifact_discipline(
+    artifacts: list[str], *, strict: bool | None = None, root: Path | None = None
+) -> list[str]:
     """Reject /tmp artifacts outside `.agent-bus/handoff/` (default on).
 
     Enforcement is the default: with strict resolved True (the default, or
     AGENT_BUS_STRICT_HANDOFF=1) a violation raises FirewallError
     ARTIFACT_OUTSIDE_HANDOFF. AGENT_BUS_STRICT_HANDOFF=0 opts back out to
     stderr warnings (returned here). Bus-staged files under the artifacts
-    dir (/tmp/agent-bus-$UID/artifacts/, the stage-artifact --tmp fallback)
-    are exempt so sandboxed harnesses keep a working path.
+    dir of the effective bus root (/tmp/agent-bus-$UID/artifacts/ by
+    default, the stage-artifact --tmp fallback) are exempt so sandboxed
+    harnesses keep a working path; pass `root` (the CLI's --bus-dir) so the
+    exemption matches where stage-artifact --tmp actually staged the file.
     """
     if strict is None:
         strict = os.environ.get("AGENT_BUS_STRICT_HANDOFF", "1").strip().lower() not in ("0", "false", "off", "no")
     warnings: list[str] = []
-    bus_artifacts = (bus_root() / "artifacts").resolve()
+    bus_artifacts = (bus_root(root) / "artifacts").resolve()
     for a in artifacts or []:
         try:
             rp = Path(a).expanduser().resolve()

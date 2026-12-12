@@ -234,6 +234,34 @@ class DisciplineTests(_Case):
         self.assertIn("[HANDOFF]", err)
         self.assertIn(".agent-bus/handoff", err)
 
+    def test_cli_tmp_roundtrip_with_explicit_bus_dir(self) -> None:
+        # Regression: stage-artifact --tmp stages under the explicit --bus-dir
+        # root; send must exempt that root's artifacts dir (root-aware check),
+        # not just the default bus_root().
+        self._register_pair()
+        code, out, err = self._cli("stage-artifact", "--tmp", "--from-file", str(self._src("rt.md")))
+        self.assertEqual(code, 0, err)
+        staged = Path(out.strip())
+        self.assertEqual(staged.parent, artifacts_dir(self.bus).resolve())
+        # unit level: exempt with the explicit root, rejected against the default root
+        with mock.patch.dict(os.environ, {"AGENT_BUS_DIR": "", "AGENT_BUS_STRICT_HANDOFF": "1"}):
+            self.assertEqual(check_artifact_discipline([str(staged)], root=self.bus), [])
+            # root-specific exemption (deterministic paths under /private/tmp;
+            # the staged path above may live outside /tmp on some platforms)
+            fake_root = Path("/private/tmp/ab-fake-bus-root")
+            fake_art = str(fake_root / "artifacts" / "x.log")
+            self.assertEqual(check_artifact_discipline([fake_art], root=fake_root), [])
+            with self.assertRaises(FirewallError):
+                check_artifact_discipline([fake_art])
+        # CLI round-trip: same explicit --bus-dir stages and sends cleanly
+        code, out, err = self._cli(
+            "--session", "pi:sender1", "send",
+            "--to", "pi:dep1", "--kind", "query", "--subject", "RT", "--project", "hd",
+            "--body", "see attached", "--artifact", str(staged),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("ARTIFACT_OUTSIDE_HANDOFF", err)
+
 
 class ContextPackTests(_Case):
     def test_handoff_file_bundles_into_context_pack(self) -> None:
