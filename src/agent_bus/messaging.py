@@ -44,7 +44,9 @@ from .firewall import (
 from .identity import (
     model_matches,
     parse_session_id,
+    pid_parent,
     resolve_owner_pid,
+    session_snapshot,
     validate_alias,
     validate_model,
     validate_role,
@@ -62,8 +64,33 @@ from .spool import (
     touch_spool,
 )
 from .tombstone import SessionStores, tombstone_dead_sessions
-from .trust import _require_caller, _require_human_only, annotate_trust, audit_mismatch, check_passcode_tx, owns_caller
+from .trust import attest_consume_tx, attest_op_digest_send, _require_caller, _require_human_only, annotate_trust, audit_mismatch, check_passcode_tx, owns_caller
 from .worktrees import remove_worktree_tx
+
+
+def _snapshot_values(conn: sqlite3.Connection, session_id: str):
+    snap = session_snapshot(conn, session_id)
+    if snap is None:
+        return (None, None, None, None)
+    return (snap["pid"], snap["pid_start"], snap["role"], snap["project"])
+
+
+def _evidence_class(passcode_ok, token_ok: int) -> str:
+    if token_ok:
+        return "structured"
+    if passcode_ok == 1:
+        return "passcode"
+    return "attested"
+
+
+def _is_owner_tree_caller(owner_pid: int) -> bool:
+    me = os.getpid()
+    if me == owner_pid:
+        return True
+    parent = pid_parent(me)
+    if parent == owner_pid:
+        return True
+    return parent is not None and pid_parent(parent) == owner_pid
 
 
 class _BlockedSend(FirewallError):
@@ -492,13 +519,15 @@ def register_session(
         if (
             existing is not None
             and is_pid_alive(int(existing["pid"]), str(existing["pid_start"]))
-            and not owns_caller(int(existing["pid"]))
+            and not _is_owner_tree_caller(int(existing["pid"]))
         ):
-            # Re-registering would repoint PID attestation at the caller; only the live owner's tree may.
+            # Re-registering would repoint PID attestation at the caller; only the live owner
+            # process itself or its direct adapter-spawned CLI may refresh a live slot.
+            # Descendant shells/subagents deeper in the tree are refused.
             raise FirewallError(
                 "SESSION_IN_USE",
                 f"Session {session_id} is owned by live pid {existing['pid']}, which is not this "
-                "process or an ancestor",
+                "process or its direct adapter child; restart the harness adapter instead",
             )
         reg_at = int(existing["registered_at"]) if existing else ts
         if not inherited_pack_id and existing is not None:
@@ -584,7 +613,7 @@ def register_session(
 
         if reclaimed_from is not None:
             cur_direct = conn.execute(
-                "UPDATE messages SET resolved_to = ?, passcode_ok = NULL "
+                "UPDATE messages SET resolved_to = ?, passcode_ok = NULL, sender_pid = NULL, sender_pid_start = NULL, sender_role = NULL, sender_project = NULL, token_ok = 0, evidence_class = NULL "
                 "WHERE project = ? AND resolved_to = ? AND state IN ('queued','delivered')",
                 (session_id, eff_project, reclaimed_from),
             )
@@ -908,6 +937,14 @@ def deregister_session(
                 "UPDATE sessions SET status = 'stopped', stopped_at = ?, listen_mode = 'off', last_seen = ? "
                 "WHERE session_id = ?",
                 (ts, ts, session_id),
+            )
+        elif purge:
+            # Purge also drops the recorded incarnation so a stuck live-slot pid cannot block
+            # re-registration forever; the next register writes a fresh pid tuple.
+            conn.execute(
+                "UPDATE sessions SET status = 'offline', alias = NULL, listen_mode = 'off', "
+                "pid = 0, pid_start = 'unknown', last_seen = ? WHERE session_id = ?",
+                (ts, session_id),
             )
         else:
             conn.execute(
@@ -1284,6 +1321,7 @@ def post_board_message(
     leader_epoch: int | None = None,
     idempotency_key: str | None = None,
     caller_verified: bool | None = None,
+    attest_token: str | None = None,
     now: int | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
@@ -1414,11 +1452,17 @@ def post_board_message(
         artifacts_json = json.dumps(env["artifacts"], separators=(",", ":"))
         mentions_json = json.dumps(canonical_mentions, separators=(",", ":"))
 
+        token_ok = 0
+        if attest_token:
+            digest = attest_op_digest_send(from_session, f"board:{eff_project}", kind, body)
+            token_ok = 1 if attest_consume_tx(conn, session_id=from_session, op_digest=digest, token=attest_token, ts=ts) else 0
+        snap_pid, snap_start, snap_role, snap_proj = _snapshot_values(conn, from_session)
         conn.execute(
             "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
             "from_session, to_target, resolved_to, mentions_json, leader_epoch, context_pack_id, "
-            "subject, body, body_bytes, artifacts_json, state, created_at, sender_verified) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'board', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+            "subject, body, body_bytes, artifacts_json, state, created_at, sender_verified, "
+            "sender_pid, sender_pid_start, sender_role, sender_project, token_ok, evidence_class) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'board', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 msg_id,
                 eff_thread,
@@ -1437,6 +1481,12 @@ def post_board_message(
                 artifacts_json,
                 ts,
                 None if caller_verified is None else int(bool(caller_verified)),
+                snap_pid,
+                snap_start,
+                snap_role,
+                snap_proj,
+                token_ok,
+                "structured" if token_ok else "attested",
             ),
         )
 
@@ -1579,6 +1629,7 @@ def send_message(
     allow_offline: bool = False,
     allow_self: bool = False,
     allow_unreadable_artifacts: bool = False,
+    attest_token: str | None = None,
     now: int | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
@@ -1616,6 +1667,7 @@ def send_message(
             leader_epoch=leader_epoch,
             idempotency_key=idempotency_key,
             caller_verified=caller_verified,
+            attest_token=attest_token,
             now=now,
             root=root,
         )
@@ -1690,6 +1742,7 @@ def send_message(
             ).fetchall()
             created_ids: list[str] = []
             notified: list[str] = []
+            snap_pid, snap_start, snap_role, snap_proj = _snapshot_values(conn, from_session)
             for p in peers:
                 peer_sid = p["session_id"]
                 decision = evaluate_sender_filter(
@@ -1702,8 +1755,8 @@ def send_message(
                 conn.execute(
                     "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
                     "from_session, to_target, resolved_to, leader_epoch, required_model, "
-                    "context_pack_id, verifier_target, subject, body, body_bytes, artifacts_json, state, created_at, sender_verified) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'direct', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                    "context_pack_id, verifier_target, subject, body, body_bytes, artifacts_json, state, created_at, sender_verified, sender_pid, sender_pid_start, sender_role, sender_project, token_ok, evidence_class) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'direct', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         mid,
                         eff_thread,
@@ -1724,6 +1777,12 @@ def send_message(
                         artifacts_json,
                         ts,
                         None if caller_verified is None else int(bool(caller_verified)),
+                        snap_pid,
+                        snap_start,
+                        snap_role,
+                        snap_proj,
+                        0,
+                        "attested",
                     ),
                 )
                 created_ids.append(mid)
@@ -1852,6 +1911,12 @@ def send_message(
             else None
         )
         sender_verified = None if caller_verified is None else int(bool(caller_verified))
+        token_ok = 0
+        if attest_token and resolved_to:
+            digest = attest_op_digest_send(from_session, to_target, kind, body)
+            token_ok = 1 if attest_consume_tx(conn, session_id=from_session, op_digest=digest, token=attest_token, ts=ts) else 0
+        snap_pid, snap_start, snap_role, snap_proj = _snapshot_values(conn, from_session)
+        evidence = _evidence_class(passcode_ok, token_ok)
 
         # Keyless dedupe (direct/alias only; queue:/project: excluded) runs after
         # sender-filter/passcode gates and before the availability rejection, inside
@@ -1889,8 +1954,8 @@ def send_message(
             "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
             "from_session, to_target, resolved_to, leader_epoch, required_model, context_pack_id, "
             "verifier_target, subject, body, body_bytes, artifacts_json, state, created_at, "
-            "compact_after, sender_verified, passcode_ok) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'direct', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
+            "compact_after, sender_verified, passcode_ok, sender_pid, sender_pid_start, sender_role, sender_project, token_ok, evidence_class) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'direct', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 msg_id,
                 eff_thread,
@@ -1913,6 +1978,12 @@ def send_message(
                 1 if compact else 0,
                 sender_verified,
                 passcode_ok,
+                snap_pid,
+                snap_start,
+                snap_role,
+                snap_proj,
+                token_ok,
+                evidence,
             ),
         )
         msg_dict = _decode_msg_json(
@@ -1938,6 +2009,8 @@ def send_message(
             ts,
         )
         msg_dict["notified"] = notified
+        if attest_token:
+            msg_dict["attest_ok"] = bool(token_ok)
         if muted_by_allowlist:
             msg_dict["muted_by_allowlist"] = True
         if artifact_guard_bypassed:
@@ -1966,6 +2039,7 @@ def reply_message(
     allow_unreadable_artifacts: bool = False,
     idempotency_key: str | None = None,
     allow_unregistered_mentions: bool = False,
+    attest_token: str | None = None,
     now: int | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
@@ -2015,6 +2089,7 @@ def reply_message(
             leader_epoch=leader_epoch,
             idempotency_key=idempotency_key,
             caller_verified=caller_verified,
+            attest_token=attest_token,
             now=ts,
             root=root,
         )
@@ -2081,6 +2156,7 @@ def reply_message(
             allow_self=allow_self,
             allow_unreadable_artifacts=allow_unreadable_artifacts,
             idempotency_key=idempotency_key,
+            attest_token=None if rerouted else attest_token,
             now=ts,
             root=root,
         )
@@ -2407,7 +2483,7 @@ def claim_queue_task(
 
         expires_at = ts + ttl
         cur = conn.execute(
-            "UPDATE messages SET state = 'claimed', claimed_by = ?, resolved_to = ?, passcode_ok = NULL, "
+            "UPDATE messages SET state = 'claimed', claimed_by = ?, resolved_to = ?, passcode_ok = NULL, sender_pid = NULL, sender_pid_start = NULL, sender_role = NULL, sender_project = NULL, token_ok = 0, evidence_class = NULL, "
             "claim_expires_at = ?, delivered_at = ? "
             "WHERE id = ? AND state = 'queued'",
             (session_id, session_id, expires_at, ts, chosen["id"]),
@@ -2618,7 +2694,7 @@ def handoff_task(
             "bound_lease_ids": bound_lease_ids,
         }
         conn.execute(
-            "UPDATE messages SET state = 'queued', to_target = ?, resolved_to = ?, passcode_ok = NULL, "
+            "UPDATE messages SET state = 'queued', to_target = ?, resolved_to = ?, passcode_ok = NULL, sender_pid = NULL, sender_pid_start = NULL, sender_role = NULL, sender_project = NULL, token_ok = 0, evidence_class = NULL, "
             "claimed_by = NULL, claim_expires_at = NULL, "
             "required_model = COALESCE(?, required_model), "
             "context_pack_id = COALESCE(?, context_pack_id), "
@@ -2820,11 +2896,13 @@ def fanout_tasks(
                 board_body += f"\nCONTEXT_PACK: {pack_id}"
             board_body = board_body[:4096]
             arts_json = json.dumps(shared_artifacts, separators=(",", ":"))
+            snap_pid, snap_start, snap_role, snap_proj = _snapshot_values(conn, from_session)
             conn.execute(
                 "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
                 "from_session, to_target, resolved_to, mentions_json, leader_epoch, fanout_id, "
-                "context_pack_id, verifier_target, subject, body, body_bytes, artifacts_json, state, created_at) "
-                "VALUES (?, ?, NULL, ?, 'notice', 'low', 'board', ?, ?, NULL, '[]', ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+                "context_pack_id, verifier_target, subject, body, body_bytes, artifacts_json, state, created_at, "
+                "sender_pid, sender_pid_start, sender_role, sender_project, token_ok, evidence_class) "
+                "VALUES (?, ?, NULL, ?, 'notice', 'low', 'board', ?, ?, NULL, '[]', ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
                 (
                     board_id,
                     thread_id,
@@ -2840,6 +2918,12 @@ def fanout_tasks(
                     len(board_body.encode("utf-8")),
                     arts_json,
                     ts,
+                    snap_pid,
+                    snap_start,
+                    snap_role,
+                    snap_proj,
+                    0,
+                    "attested",
                 ),
             )
 
@@ -2879,6 +2963,7 @@ def fanout_tasks(
 
             # 2. Enqueue K sharded task.assign slice messages
             created_slices: list[dict[str, Any]] = []
+            fan_snap = _snapshot_values(conn, from_session)
             notified_all: list[str] = []
             for idx, sl_target in enumerate(slice_list, start=1):
                 mid = gen_id("msg")
@@ -2912,8 +2997,9 @@ def fanout_tasks(
                     "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
                     "from_session, to_target, resolved_to, leader_epoch, required_model, fanout_id, "
                     "slice_index, slice_target, context_pack_id, verifier_target, subject, body, "
-                    "body_bytes, artifacts_json, state, created_at, compact_after) "
-                    "VALUES (?, ?, ?, ?, 'task.assign', ?, 'direct', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                    "body_bytes, artifacts_json, state, created_at, compact_after, "
+                    "sender_pid, sender_pid_start, sender_role, sender_project, token_ok, evidence_class) "
+                    "VALUES (?, ?, ?, ?, 'task.assign', ?, 'direct', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         mid,
                         thread_id,
@@ -2936,6 +3022,12 @@ def fanout_tasks(
                         arts_json,
                         ts,
                         1 if compact else 0,
+                        fan_snap[0],
+                        fan_snap[1],
+                        fan_snap[2],
+                        fan_snap[3],
+                        0,
+                        "attested",
                     ),
                 )
                 mdict = _decode_msg_json(
@@ -3064,11 +3156,13 @@ def cancel_tasks(
                     f"CANCELLED_BY: {actor_session}\n"
                     f"REASON: {clean_reason}"
                 )[:4096]
+                c_snap = _snapshot_values(conn, actor_session)
                 conn.execute(
                     "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
                     "from_session, to_target, resolved_to, leader_epoch, subject, body, body_bytes, "
-                    "artifacts_json, state, created_at) "
-                    "VALUES (?, ?, ?, ?, 'task.cancel', 'urgent', 'direct', ?, ?, ?, ?, ?, ?, ?, '[]', 'queued', ?)",
+                    "artifacts_json, state, created_at, sender_pid, sender_pid_start, sender_role, "
+                    "sender_project, token_ok, evidence_class) "
+                    "VALUES (?, ?, ?, ?, 'task.cancel', 'urgent', 'direct', ?, ?, ?, ?, ?, ?, ?, '[]', 'queued', ?, ?, ?, ?, ?, ?, ?)",
                     (
                         c_mid,
                         r["thread_id"],
@@ -3082,6 +3176,12 @@ def cancel_tasks(
                         c_body,
                         len(c_body.encode("utf-8")),
                         ts,
+                        c_snap[0],
+                        c_snap[1],
+                        c_snap[2],
+                        c_snap[3],
+                        0,
+                        "attested",
                     ),
                 )
                 c_row = row_to_dict(

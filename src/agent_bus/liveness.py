@@ -35,6 +35,27 @@ def is_pid_alive(pid: int, stored_start: str) -> bool:
     return True
 
 
+def alive_for_exclusion(pid: int, stored_start: str) -> bool:
+    """Slot-blocking liveness: unknown start evidence counts as alive (unproven != reusable)."""
+    return is_pid_alive(pid, stored_start)
+
+
+def alive_for_trust(pid: int, stored_start: str | None) -> bool:
+    """Trust-grade liveness: positive evidence only. Unknown/unreadable start != trusted."""
+    if pid <= 0 or not stored_start or stored_start == "unknown":
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    except OSError:
+        return False
+    current_start = pid_start_time(pid)
+    return current_start is not None and current_start == stored_start
+
+
 def check_holder_liveness(
     pid: int,
     pid_start: str,

@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterator
 from .firewall import FirewallError
 from .paths import db_path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -110,7 +110,13 @@ CREATE TABLE IF NOT EXISTS messages (
     acked_at          INTEGER,
     compact_after     INTEGER NOT NULL DEFAULT 0,
     sender_verified   INTEGER,
-    passcode_ok       INTEGER
+    passcode_ok       INTEGER,
+    sender_pid        INTEGER,
+    sender_pid_start  TEXT,
+    sender_role       TEXT,
+    sender_project    TEXT,
+    token_ok          INTEGER,
+    evidence_class    TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_resolved_state
@@ -288,12 +294,27 @@ CREATE TABLE IF NOT EXISTS peer_trust (
     sender_session      TEXT NOT NULL,
     decision            TEXT NOT NULL CHECK (decision IN ('trust','deny')),
     passcode_generation INTEGER,
+    sender_pid          INTEGER,
+    sender_pid_start    TEXT,
+    confirm_message_id  TEXT,
     created_at          INTEGER NOT NULL,
     revoked_at          INTEGER
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_peer_trust_live
     ON peer_trust(recipient_session, sender_session) WHERE revoked_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS attest_nonces (
+    token_hash  TEXT PRIMARY KEY,
+    session_id  TEXT NOT NULL,
+    op_digest   TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    consumed_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_attest_nonces_session
+    ON attest_nonces(session_id, expires_at);
 
 CREATE TABLE IF NOT EXISTS project_trust (
     project     TEXT PRIMARY KEY,
@@ -668,6 +689,39 @@ def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
+    # Sender snapshot + incarnation-bound grants + structured-attestation nonces.
+    # Guarded: fresh SCHEMA_SQL already carries these.
+    mcols = _table_columns(conn, "messages")
+    for col, decl in (
+        ("sender_pid", "INTEGER"),
+        ("sender_pid_start", "TEXT"),
+        ("sender_role", "TEXT"),
+        ("sender_project", "TEXT"),
+        ("token_ok", "INTEGER"),
+        ("evidence_class", "TEXT"),
+    ):
+        if col not in mcols:
+            conn.execute(f"ALTER TABLE messages ADD COLUMN {col} {decl}")
+    pcols = _table_columns(conn, "peer_trust")
+    for col, decl in (
+        ("sender_pid", "INTEGER"),
+        ("sender_pid_start", "TEXT"),
+        ("confirm_message_id", "TEXT"),
+    ):
+        if col not in pcols:
+            conn.execute(f"ALTER TABLE peer_trust ADD COLUMN {col} {decl}")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS attest_nonces ("
+        "token_hash TEXT PRIMARY KEY, session_id TEXT NOT NULL, op_digest TEXT NOT NULL, "
+        "created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, consumed_at INTEGER)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_attest_nonces_session "
+        "ON attest_nonces(session_id, expires_at)"
+    )
+
+
 def _migrate_v9_to_v10(conn: sqlite3.Connection) -> None:
     # Guarded: fresh SCHEMA_SQL already carries these columns.
     cols = _table_columns(conn, "sessions")
@@ -689,6 +743,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (8, _migrate_v7_to_v8),
     (9, _migrate_v8_to_v9),
     (10, _migrate_v9_to_v10),
+    (11, _migrate_v10_to_v11),
 )
 
 

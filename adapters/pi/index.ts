@@ -696,6 +696,171 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
+	// ---- structured attestation tools (schema v11) ----
+	// The model never sees a token: this extension runs as a direct parent of the
+	// `agent-bus attest mint` child (ppid == owner pid), captures the token from its
+	// stdout pipe, and pipes it to the real send/reply/trust CLI via stdin. Shell
+	// descendants cannot mint (their ppid is the shell, not the owner). Sends fall
+	// back to a plain (unattested) send when minting is unavailable; trust decisions
+	// never fall back -- they require UI confirmation plus a minted token.
+	function runBusStdin(args: string[], stdin: string, timeoutMs = 5_000): { ok: boolean; out: string } {
+		try {
+			const out = execFileSync(busBin(), args, {
+				encoding: "utf-8",
+				timeout: timeoutMs,
+				input: stdin,
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+			return { ok: true, out: out.trim() };
+		} catch (e) {
+			const err = e as { stdout?: string; stderr?: string };
+			return { ok: false, out: `${err?.stdout ?? ""}${err?.stderr ?? ""}`.trim() };
+		}
+	}
+
+	function mintSendToken(session: string, toTarget: string, kind: string, body: string): string | null {
+		const r = runBusStdin(
+			["--session", session, "attest", "mint", "--op", "send", "--to", toTarget, "--kind", kind, "--body-file", "-"],
+			body,
+		);
+		return r.ok && r.out ? r.out.split(/\s+/)[0] : null;
+	}
+
+	function mintTrustToken(session: string, decision: string): string | null {
+		// trust digest = (recipient = minting session, sender = minting session, decision)
+		const r = runBusStdin(
+			["--session", session, "attest", "mint", "--op", "trust", "--to", session, "--decision", decision],
+			"",
+		);
+		return r.ok && r.out ? r.out.split(/\s+/)[0] : null;
+	}
+
+	function toolText(text: string, attested: boolean) {
+		return { content: [{ type: "text", text }], details: { attested } };
+	}
+
+	if (typeof pi.registerTool === "function") {
+	pi.registerTool({
+		name: "bus_send",
+		label: "Bus Send (attested)",
+		description:
+			"Send a typed agent-bus message as this session with structured attestation (single-use adapter-minted token bound to recipient+kind+body; falls back to a plain unattested send if minting is unavailable). Prefer this over shelling out to `agent-bus send`.",
+		parameters: {
+			type: "object",
+			properties: {
+				to: { type: "string", description: "Recipient: <harness>:<sid> | @alias | queue:<harness|any>/<role> | board[:<slug>] | project:<slug>" },
+				kind: { type: "string", description: "Message kind: notice, task.assign, task.result, decision.needed, blocker, query, ..." },
+				subject: { type: "string" },
+				body: { type: "string" },
+				priority: { type: "string", enum: ["low", "normal", "high", "urgent"] },
+				project: { type: "string" },
+				thread: { type: "string" },
+				allow_offline: { type: "boolean" },
+			},
+			required: ["to", "kind", "subject", "body"],
+		},
+		async execute(_toolCallId: string, params: any) {
+			if (!sessionId) return toolText("bus_send: no active agent-bus session in this pi process", false);
+			const p = (params ?? {}) as Record<string, any>;
+			const to = String(p.to ?? "");
+			const kind = String(p.kind ?? "notice");
+			const body = String(p.body ?? "");
+			const argv = ["--session", sessionId, "send", "--to", to, "--kind", kind, "--subject", String(p.subject ?? ""), "--body", body];
+			if (p.priority) argv.push("--priority", String(p.priority));
+			if (p.project) argv.push("--project", String(p.project));
+			if (p.thread) argv.push("--thread", String(p.thread));
+			if (p.allow_offline) argv.push("--allow-offline");
+			const token = mintSendToken(sessionId, to, kind, body);
+			const r = token ? runBusStdin([...argv, "--attest-stdin"], token) : runBusStdin(argv, "");
+			return toolText(r.out || (r.ok ? "sent" : "bus_send failed"), !!token && r.ok);
+		},
+	});
+
+	pi.registerTool({
+		name: "bus_reply",
+		label: "Bus Reply (attested)",
+		description:
+			"Reply to an existing agent-bus message id as this session. Mints an attestation token bound to the resolved parent sender (direct) or board project when the parent can be read; otherwise sends a plain unattested reply.",
+		parameters: {
+			type: "object",
+			properties: {
+				parent_id: { type: "string" },
+				body: { type: "string" },
+				kind: { type: "string" },
+				subject: { type: "string" },
+				private: { type: "boolean" },
+				priority: { type: "string", enum: ["low", "normal", "high", "urgent"] },
+			},
+			required: ["parent_id", "body"],
+		},
+		async execute(_toolCallId: string, params: any) {
+			if (!sessionId) return toolText("bus_reply: no active agent-bus session in this pi process", false);
+			const p = (params ?? {}) as Record<string, any>;
+			const parentId = String(p.parent_id ?? "");
+			const kind = String(p.kind ?? "reply");
+			const body = String(p.body ?? "");
+			let token: string | null = null;
+			const th = runBusSync(["--json", "thread", parentId]);
+			if (th) {
+				try {
+					const parsed = JSON.parse(th);
+					const msgs = (parsed?.messages ?? parsed?.thread ?? []) as any[];
+					const parent = msgs.find((m) => m?.id === parentId) ?? msgs[0];
+					if (parent) {
+						const isBoard = String(parent.to_target ?? "").startsWith("board:") || parent.visibility === "board";
+						if (isBoard && !p.private && parent.project) token = mintSendToken(sessionId, `board:${parent.project}`, kind, body);
+						else if (parent.from_session) token = mintSendToken(sessionId, String(parent.from_session), kind, body);
+					}
+				} catch { /* plain reply fallback */ }
+			}
+			const argv = ["--session", sessionId, "reply", parentId, "--body", body, "--kind", kind];
+			if (p.subject) argv.push("--subject", String(p.subject));
+			if (p.priority) argv.push("--priority", String(p.priority));
+			if (p.private) argv.push("--private");
+			const r = token ? runBusStdin([...argv, "--attest-stdin"], token) : runBusStdin(argv, "");
+			return toolText(r.out || (r.ok ? "replied" : "bus_reply failed"), !!token && r.ok);
+		},
+	});
+
+	pi.registerTool({
+		name: "bus_trust_confirm",
+		label: "Bus Trust Confirm",
+		description:
+			"Record a trust decision (trust/deny/revoke) for a peer sender, bound to an optional evidenced message id. Requires interactive human confirmation in this terminal and a single-use adapter-minted token; never falls back to a plain grant.",
+		parameters: {
+			type: "object",
+			properties: {
+				from_session: { type: "string", description: "Sender session to trust/deny/revoke, e.g. claude:<sid>" },
+				decision: { type: "string", enum: ["trust", "deny", "revoke"] },
+				confirm_message_id: { type: "string", description: "Message id evidencing this sender; stale sender snapshots are refused" },
+			},
+			required: ["from_session", "decision"],
+		},
+		async execute(_toolCallId: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+			if (!sessionId) return toolText("bus_trust_confirm: no active agent-bus session in this pi process", false);
+			const p = (params ?? {}) as Record<string, any>;
+			const from = String(p.from_session ?? "");
+			const decision = String(p.decision ?? "");
+			if (!from || !["trust", "deny", "revoke"].includes(decision)) {
+				return toolText("bus_trust_confirm: from_session and decision (trust|deny|revoke) are required", false);
+			}
+			if (!ctx?.hasUI) {
+				return toolText("bus_trust_confirm requires an interactive pi terminal (human confirm); refusing in headless context", false);
+			}
+			const bound = p.confirm_message_id ? `\nBound to evidenced message ${p.confirm_message_id}.` : "";
+			const ok = await ctx.ui.confirm("agent-bus trust decision", `${decision} ${from}?\nYou are ${sessionId}.${bound}`);
+			if (!ok) return toolText("trust decision cancelled by user", false);
+			const token = mintTrustToken(sessionId, decision);
+			if (!token) return toolText("bus_trust_confirm: attestation mint failed; grant refused (no plain fallback)", false);
+			const sub = decision === "trust" ? "add" : decision;
+			const argv = ["--session", sessionId, "trust", sub, "--from", from, "--attest-stdin"];
+			if (p.confirm_message_id) argv.push("--confirm-message-id", String(p.confirm_message_id));
+			const r = runBusStdin(argv, token);
+			return toolText(r.out || (r.ok ? `${sub} ${from}: ok` : "bus_trust_confirm failed"), r.ok);
+		},
+	});
+	}
+
 	pi.registerCommand("bus-listen", {
 		description: "Toggle local agent-bus live delivery: /bus-listen [off|normal|all]",
 		handler: async (args, ctx) => {

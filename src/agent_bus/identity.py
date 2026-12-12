@@ -6,9 +6,12 @@ import ctypes
 import getpass
 import os
 import re
+import sqlite3
 import struct
 import subprocess
 import sys
+from pathlib import Path
+from typing import Any
 
 HARNESS_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 NATIVE_ID_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,128}$")
@@ -225,13 +228,83 @@ def _darwin_proc_info(pid: int) -> tuple[int, str, str] | None:
         return None
 
 
+_LINUX_BOOT_ID: str | None = None
+
+
+def _linux_boot_id() -> str:
+    global _LINUX_BOOT_ID
+    if _LINUX_BOOT_ID is None:
+        try:
+            _LINUX_BOOT_ID = Path("/proc/sys/kernel/boot_id").read_text().strip() or "noboot"
+        except OSError:
+            _LINUX_BOOT_ID = "noboot"
+    return _LINUX_BOOT_ID
+
+
+def _linux_stat_fields(pid: int) -> list[str] | None:
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    rparen = raw.rfind(")")
+    if rparen < 0:
+        return None
+    return raw[rparen + 2:].split()
+
+
+def pid_parent(pid: int) -> int | None:
+    """Parent pid via libproc (macOS), /proc stat (Linux), or ps fallback."""
+    if pid <= 1:
+        return None
+    darwin = _darwin_proc_info(pid)
+    if darwin is not None:
+        return darwin[0]
+    fields = _linux_stat_fields(pid)
+    if fields is not None and len(fields) > 1:
+        try:
+            return int(fields[1])
+        except ValueError:
+            return None
+    try:
+        proc = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "ppid="],
+            capture_output=True, text=True, timeout=2, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    out = proc.stdout.strip()
+    return int(out) if out.isdigit() else None
+
+
+def session_snapshot(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """Sender incarnation snapshot from the sessions row (call inside writer tx)."""
+    row = conn.execute(
+        "SELECT pid, pid_start, role, project FROM sessions WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "pid": int(row["pid"]),
+        "pid_start": str(row["pid_start"]),
+        "role": str(row["role"]),
+        "project": str(row["project"]),
+    }
+
+
 def pid_start_time(pid: int) -> str | None:
-    """Return OS process start timestamp (sandbox-safe libproc on macOS, `ps` fallback elsewhere)."""
+    """Return OS process start timestamp (sandbox-safe libproc on macOS, /proc on Linux, `ps` fallback)."""
     if pid <= 0:
         return None
     darwin = _darwin_proc_info(pid)
     if darwin is not None:
         return darwin[2]
+    if sys.platform.startswith("linux"):
+        fields = _linux_stat_fields(pid)
+        if fields is not None and len(fields) > 19:
+            return f"{_linux_boot_id()}:{fields[19]}"
+        return None
     try:
         proc = subprocess.run(
             ["ps", "-p", str(pid), "-o", "lstart="],

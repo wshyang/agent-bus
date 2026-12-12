@@ -142,6 +142,13 @@ def _read_body(body: str | None, body_file: str | None) -> str:
     raise ValueError("Provide message content via --body, --body-file, or stdin")
 
 
+def _read_attest_token(args: argparse.Namespace) -> str | None:
+    if not getattr(args, "attest_stdin", False):
+        return None
+    token = sys.stdin.read().strip()
+    return token or None
+
+
 def _session_arg(args: argparse.Namespace, *, allow_human_fallback: bool = False) -> str:
     sid, _, _ = detect_identity(
         harness=getattr(args, "harness", None),
@@ -347,6 +354,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--allow-offline", action="store_true", help="Queue for an offline/stopped/dead-pid direct recipient instead of failing with RECIPIENT_OFFLINE")
     sp.add_argument("--allow-self", action="store_true", help="Allow a direct send to self (SELF_REPLY guard override)")
     sp.add_argument("--allow-unreadable-artifacts", action="store_true", help="Skip the artifact readability guard for restricted recipients (bypass is recorded)")
+    sp.add_argument("--attest-stdin", action="store_true", help="Read a structured-attestation token from stdin (adapter-minted; needs --body/--body-file)")
 
     # post (shared project board)
     sp = sub.add_parser("post", help="Publish a canonical Board Post with selective @mention wakeups")
@@ -364,6 +372,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--thread", dest="thread_id")
     sp.add_argument("--epoch", type=int)
     sp.add_argument("--idempotency-key")
+    sp.add_argument("--attest-stdin", action="store_true", help="Read a structured-attestation token from stdin (adapter-minted; needs --body/--body-file)")
 
     # board
     sp = sub.add_parser("board", help="Read paginated shared project board or launch interactive TUI")
@@ -395,6 +404,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--allow-unreadable-artifacts", action="store_true", help="Skip the artifact readability guard for restricted recipients (bypass is recorded)")
     sp.add_argument("--idempotency-key", help="Atomic idempotency key per project")
     sp.add_argument("--allow-unregistered-mentions", action="store_true", help="Skip unknown board mentions instead of failing (board replies only)")
+    sp.add_argument("--attest-stdin", action="store_true", help="Read a structured-attestation token from stdin (adapter-minted; needs --body/--body-file)")
 
     # fanout
     sp = sub.add_parser("fanout", help="Atomically fan out sharded task.assign slices + public brief")
@@ -715,6 +725,8 @@ def _build_parser() -> argparse.ArgumentParser:
     for name in ("add", "deny", "revoke"):
         sp = tsub.add_parser(name)
         sp.add_argument("--from", dest="from_session", required=True, help="Sender session id")
+        sp.add_argument("--attest-stdin", action="store_true", help="Read a structured-attestation token from stdin (adapter-minted)")
+        sp.add_argument("--confirm-message-id", help="Bind this decision to an evidenced message id; stale sender snapshots are refused")
         if name == "deny":
             sp.add_argument("--block", action="store_true", help="Also block the sender on this session (sender_filters)")
     sp = tsub.add_parser("project", help="Human-only: grant/revoke project-wide trust for a slug")
@@ -750,6 +762,16 @@ def _build_parser() -> argparse.ArgumentParser:
     asub.add_parser("off", help="Disable the allow-list and clear its patterns").add_argument("--for", dest="for_recipient")
     sp = asub.add_parser("list", help="Show filter mode and rules")
     sp.add_argument("--for", dest="for_recipient")
+
+    atp = sub.add_parser("attest", help="Structured attestation: adapter-minted single-use tokens (direct child of the session owner process only)")
+    asub = atp.add_subparsers(dest="attest_cmd", required=True)
+    sp = asub.add_parser("mint", help="Mint a token bound to one exact op; printed to stdout only. Requires this CLI to be a direct child of the session owner process")
+    sp.add_argument("--op", choices=("send", "trust"), required=True)
+    sp.add_argument("--to", required=True, help="Digest target: recipient / queue:... / project:... / board:<slug> for send; recipient session for trust")
+    sp.add_argument("--kind", help="Message kind (send op, required)")
+    sp.add_argument("--body")
+    sp.add_argument("--body-file")
+    sp.add_argument("--decision", choices=("trust", "deny", "revoke"), help="Trust decision (trust op, required)")
 
     sp = sub.add_parser("archive", help="Snapshot bus DB and audit log to ~/.local/state/agent-bus/archive")
     sp.add_argument("--dest", help="Override archive base directory")
@@ -896,6 +918,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.cmd == "register":
                 sid = _session_arg(args)
+                if args.pid and int(args.pid) != os.getpid() and not trust.owns_caller(int(args.pid)):
+                    raise FirewallError(
+                        "CALLER_UNVERIFIED",
+                        "--pid must be this process or an ancestor of it; claiming a foreign pid "
+                        "would manufacture PID attestation for a session this process does not own",
+                    )
                 rec = register_session(
                     conn,
                     session_id=sid,
@@ -1093,6 +1121,8 @@ def main(argv: list[str] | None = None) -> int:
 
             if args.cmd == "send":
                 sid = _session_arg(args)
+                if getattr(args, "attest_stdin", False) and args.body is None and not args.body_file:
+                    raise ValueError("--attest-stdin needs --body or --body-file (stdin carries the token)")
                 body = _read_body(args.body, args.body_file)
                 for _w in check_artifact_discipline(args.artifacts, root=root):
                     print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
@@ -1118,6 +1148,7 @@ def main(argv: list[str] | None = None) -> int:
                     allow_unreadable_artifacts=args.allow_unreadable_artifacts,
                     passcode=os.environ.get(trust.PASSCODE_ENV) or None,
                     caller_verified=trust.verify_caller(conn, sid),
+                    attest_token=_read_attest_token(args),
                     root=root,
                 )
                 if res.get("broadcast"):
@@ -1142,6 +1173,8 @@ def main(argv: list[str] | None = None) -> int:
 
             if args.cmd == "post":
                 sid = _session_arg(args, allow_human_fallback=True)
+                if getattr(args, "attest_stdin", False) and args.body is None and not args.body_file:
+                    raise ValueError("--attest-stdin needs --body or --body-file (stdin carries the token)")
                 body = _read_body(args.body, args.body_file)
                 for _w in check_artifact_discipline(args.artifacts, root=root):
                     print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
@@ -1162,6 +1195,7 @@ def main(argv: list[str] | None = None) -> int:
                     leader_epoch=args.epoch,
                     idempotency_key=args.idempotency_key,
                     caller_verified=trust.verify_caller(conn, sid),
+                    attest_token=_read_attest_token(args),
                     root=root,
                 )
                 if res.get("duplicate_of"):
@@ -1205,6 +1239,8 @@ def main(argv: list[str] | None = None) -> int:
 
             if args.cmd == "reply":
                 sid = _session_arg(args, allow_human_fallback=True)
+                if getattr(args, "attest_stdin", False) and args.body is None and not args.body_file:
+                    raise ValueError("--attest-stdin needs --body or --body-file (stdin carries the token)")
                 body = _read_body(args.body, args.body_file)
                 for _w in check_artifact_discipline(args.artifacts, root=root):
                     print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
@@ -1227,6 +1263,7 @@ def main(argv: list[str] | None = None) -> int:
                     leader_epoch=args.epoch,
                     passcode=os.environ.get(trust.PASSCODE_ENV) or None,
                     caller_verified=trust.verify_caller(conn, sid),
+                    attest_token=_read_attest_token(args),
                     root=root,
                 )
                 if res.get("muted_by_allowlist"):
@@ -1869,6 +1906,24 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(rows, args.as_json, "\n".join(lines) if lines else "(no passcodes)")
                 return 0
 
+            if args.cmd == "attest":
+                if args.attest_cmd == "mint":
+                    sid = _session_arg(args)
+                    if args.op == "send":
+                        if not args.kind:
+                            raise ValueError("attest mint --op send requires --kind")
+                        mbody = _read_body(args.body, args.body_file)
+                        digest = trust.attest_op_digest_send(sid, args.to, args.kind, mbody)
+                    else:
+                        if not args.decision:
+                            raise ValueError("attest mint --op trust requires --decision")
+                        digest = trust.attest_op_digest_trust(args.to, sid, args.decision)
+                    token = trust.attest_mint(
+                        conn, session_id=sid, op_digest=digest, minter_pid=os.getppid()
+                    )
+                    print(token)
+                    return 0
+
             if args.cmd == "trust":
                 if args.trust_cmd == "project":
                     sid = _session_arg(args, allow_human_fallback=True)
@@ -1897,6 +1952,8 @@ def main(argv: list[str] | None = None) -> int:
                     conn, recipient=sid, sender=args.from_session, decision=decision,
                     trust_passcode=os.environ.get(trust.PASSCODE_ENV),
                     caller_verified=trust.verify_caller(conn, sid),
+                    attest_token=_read_attest_token(args),
+                    confirm_message_id=getattr(args, "confirm_message_id", None),
                 )
                 if args.trust_cmd == "deny" and getattr(args, "block", False):
                     filters.block_add(

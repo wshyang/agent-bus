@@ -160,8 +160,8 @@ def _broadcast_leader_changed(
         conn.execute(
             "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
             "from_session, to_target, resolved_to, leader_epoch, subject, body, body_bytes, "
-            "artifacts_json, state, created_at) "
-            "VALUES (?, ?, NULL, ?, 'leader.changed', 'urgent', 'direct', ?, ?, ?, ?, ?, ?, ?, '[]', 'queued', ?)",
+            "artifacts_json, state, created_at, evidence_class) "
+            "VALUES (?, ?, NULL, ?, 'leader.changed', 'urgent', 'direct', ?, ?, ?, ?, ?, ?, ?, '[]', 'queued', ?, 'internal')",
             (
                 msg_id,
                 thread_id,

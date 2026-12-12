@@ -514,7 +514,7 @@ def verify_task(
             conn.execute(
                 "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
                 "from_session, to_target, resolved_to, subject, body, body_bytes, artifacts_json, "
-                "state, created_at) VALUES (?, ?, ?, ?, 'task.assign', 'urgent', 'direct', ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+                "state, created_at, evidence_class) VALUES (?, ?, ?, ?, 'task.assign', 'urgent', 'direct', ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
                 (
                     mid,
                     tid,
@@ -528,6 +528,7 @@ def verify_task(
                     len(body.encode("utf-8")),
                     json.dumps([row["artifact_path"]] if row["artifact_path"] else []),
                     ts,
+                    "attested",
                 ),
             )
             mrow = row_to_dict(conn.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone())
@@ -667,8 +668,8 @@ def _enqueue_review_message(
     conn.execute(
         "INSERT INTO messages(id, thread_id, reply_to, project, kind, priority, visibility, "
         "from_session, to_target, resolved_to, context_pack_id, subject, body, body_bytes, "
-        "artifacts_json, state, created_at) "
-        "VALUES (?, ?, ?, ?, 'task.assign', 'normal', 'direct', ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+        "artifacts_json, state, created_at, evidence_class) "
+        "VALUES (?, ?, ?, ?, 'task.assign', 'normal', 'direct', ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         (
             msg_id,
             thread_id,
@@ -683,6 +684,7 @@ def _enqueue_review_message(
             len(body.encode("utf-8")),
             json.dumps(artifacts),
             ts,
+            "attested",
         ),
     )
     v_msg = row_to_dict(conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone())
