@@ -316,12 +316,52 @@ def list_project_trust(conn: sqlite3.Connection, *, project: str | None = None) 
 
 # ---------- delivery-time state ----------
 
+SOLICITED_WINDOW_SECONDS = 7200
+SOLICITED_REPLY_KINDS = frozenset({"reply", "task.result", "blocker", "query", "notice"})
+
+
+def _has_prior_direct_contact(
+    conn: sqlite3.Connection, *, recipient: str, sender: str, reply_created_at: int
+) -> bool:
+    """True iff recipient initiated verified direct contact with sender in-window.
+
+    Prior row must be recipient-initiated (`reply_to IS NULL`), individually
+    addressed (not project/queue fanout, not leader.changed), not handed off,
+    and no earlier sender->recipient direct row exists in the window before it
+    (answering a cold ping via send --to, not reply, must not bootstrap).
+    """
+    row = conn.execute(
+        "SELECT 1 FROM messages m WHERE m.from_session = ? AND m.resolved_to = ? "
+        "AND m.visibility = 'direct' AND m.sender_verified = 1 AND m.reply_to IS NULL "
+        "AND m.to_target NOT LIKE 'project:%' AND m.to_target NOT LIKE 'queue:%' "
+        "AND m.kind != 'leader.changed' "
+        "AND (m.handoff_meta_json IS NULL OR m.handoff_meta_json IN ('', '{}')) "
+        "AND m.created_at >= ? AND m.created_at <= ? "
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM messages p WHERE p.from_session = ? AND p.resolved_to = ? "
+        "AND p.visibility = 'direct' AND p.created_at >= ? AND p.created_at < m.created_at"
+        ") LIMIT 1",
+        (
+            recipient,
+            sender,
+            reply_created_at - SOLICITED_WINDOW_SECONDS,
+            reply_created_at,
+            sender,
+            recipient,
+            reply_created_at - SOLICITED_WINDOW_SECONDS,
+        ),
+    ).fetchone()
+    return row is not None
+
+
 def trust_state(conn: sqlite3.Connection, msg: dict[str, Any]) -> dict[str, Any]:
     """Trust of `msg` from the point of view of its recipient (`resolved_to`).
 
     Precedence: tombstoned/unattested -> unverified; per-peer deny -> declined;
     per-peer allow + verified + passcode -> trusted; human-granted project trust
-    (verified, non-subagent, same project) -> project; else first-contact/unverified.
+    (verified, non-subagent, same project) -> project; solicited reply (recipient
+    initiated verified direct contact within 2h, non-work-directing kind) ->
+    solicited; else first-contact/unverified.
     """
     sender = str(msg.get("from_session") or "")
     recipient = msg.get("resolved_to")
@@ -365,6 +405,29 @@ def trust_state(conn: sqlite3.Connection, msg: dict[str, Any]) -> dict[str, Any]
         ).fetchone() is not None
     ):
         out["state"] = "project"
+        return out
+    # Solicited reply: recipient initiated verified direct contact with sender
+    # within the 2h window; R itself must be direct, non-work-directing, not
+    # handed off, not a passcode failure (passcode_ok==0), and not hiding a
+    # passcode reset (stale grant generation -> first-contact+reset wins below).
+    reset_pending = bool(
+        grant is not None and grant["passcode_generation"] is not None
+        and gen is not None and int(grant["passcode_generation"]) < gen
+    )
+    reply_at = msg.get("created_at")
+    if (
+        not reset_pending
+        and msg.get("passcode_ok") != 0
+        and msg.get("visibility") == "direct"
+        and not str(msg.get("to_target") or "").startswith(("project:", "queue:"))
+        and msg.get("kind") in SOLICITED_REPLY_KINDS
+        and not msg.get("handoff_meta_json")
+        and isinstance(reply_at, int)
+        and _has_prior_direct_contact(
+            conn, recipient=str(recipient), sender=sender, reply_created_at=reply_at
+        )
+    ):
+        out["state"] = "solicited"
         return out
     if msg.get("passcode_ok") != 1:
         return out

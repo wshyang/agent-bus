@@ -539,5 +539,120 @@ class SchemaV8Tests(unittest.TestCase):
         self.assertEqual(ver, SCHEMA_VERSION)
 
 
+class SolicitedReplyTests(_TrustCase):
+    """Session-scoped solicited-reply trust (2h window, initiator-only)."""
+
+    def _direct(self, frm: str, to: str, *, kind: str = "query", verified: bool | None = True,
+                passcode: str | None = None, at: int | None = None, subject: str = "s") -> str:
+        sent = send_message(
+            self.conn, from_session=frm, to_target=to, kind=kind, subject=subject, body="hello",
+            project=PROJ, passcode=passcode, caller_verified=verified, root=self.root,
+        )
+        mid = str(sent["id"])
+        if at is not None:
+            self.conn.execute("UPDATE messages SET created_at = ? WHERE id = ?", (at, mid))
+        return mid
+
+    def _pair(self, *, prior_at: int = 1000, reply_at: int = 2000, reply_kind: str = "reply") -> str:
+        # A (claude:sender-a) initiates verified direct contact with X, then X replies.
+        self._direct(A, X, at=prior_at)
+        return self._direct(X, A, kind=reply_kind, at=reply_at)
+
+    def test_solicited_happy_path_and_framing(self) -> None:
+        rid = self._pair()
+        self.assertEqual(self._state(rid)["state"], "solicited")
+        row = self._row(rid)
+        row["trust"] = trust.trust_state(self.conn, row)
+        out_text = format_untrusted_message(row)
+        head = out_text.splitlines()[0]
+        self.assertIn("trust=solicited", head)
+        self.assertTrue(head.startswith("[agent-bus untrusted-message"))
+        self.assertNotIn("TRUST PROMPT", out_text)
+        self.assertNotIn("FIRST-CONTACT", out_text)
+
+    def test_unattested_reply_never_solicited(self) -> None:
+        self._direct(A, X, at=1000)
+        rid = self._direct(X, A, kind="reply", verified=False, at=2000)
+        self.assertEqual(self._state(rid)["state"], "unverified")
+
+    def test_window_expiry(self) -> None:
+        rid = self._pair(prior_at=1000, reply_at=1000 + 7201)
+        self.assertNotEqual(self._state(rid)["state"], "solicited")
+        rid2 = self._pair(prior_at=1000, reply_at=1000 + 7199)
+        self.assertEqual(self._state(rid2)["state"], "solicited")
+
+    def test_cold_ping_reply_does_not_bootstrap(self) -> None:
+        # X cold-pings A; A answers via send --to X (reply_to NULL) — must not bootstrap.
+        self._direct(X, A, at=1000)
+        self._direct(A, X, at=1100)
+        rid = self._direct(X, A, kind="reply", at=1200)
+        self.assertNotEqual(self._state(rid)["state"], "solicited")
+
+    def test_reply_message_prior_does_not_bootstrap(self) -> None:
+        # A replies (reply_to set) to X's cold ping via reply_message — H1 excludes.
+        cold = self._direct(X, A, at=1000)
+        rep = reply_message(
+            self.conn, from_session=A, parent_msg_id=cold, kind="reply", subject="r",
+            body="who are you?", caller_verified=True, root=self.root,
+        )
+        self.conn.execute("UPDATE messages SET created_at = 1100 WHERE id = ?", (rep["id"],))
+        rid = self._direct(X, A, kind="reply", at=1200)
+        self.assertNotEqual(self._state(rid)["state"], "solicited")
+
+    def test_task_assign_kind_still_prompts(self) -> None:
+        rid = self._pair(reply_kind="task.assign")
+        self.assertNotEqual(self._state(rid)["state"], "solicited")
+
+    def test_broadcast_and_leader_blast_priors_do_not_count(self) -> None:
+        send_message(
+            self.conn, from_session=A, to_target=f"project:{PROJ}", kind="notice",
+            subject="bcast", body="all hands", project=PROJ, caller_verified=True, root=self.root,
+        )
+        rid = self._direct(X, A, kind="reply", at=2000)
+        self.assertNotEqual(self._state(rid)["state"], "solicited")
+        # leader.changed-shaped prior row (direct fanout kind) also excluded.
+        pid_mid = self._direct(A, X, at=1000)
+        self.conn.execute("UPDATE messages SET kind = 'leader.changed' WHERE id = ?", (pid_mid,))
+        self.assertNotEqual(self._state(rid)["state"], "solicited")
+
+    def test_deny_wins_over_solicited(self) -> None:
+        trust.trust_set(
+            self.conn, recipient=A, sender=X, decision="deny",
+            trust_passcode=PW_A, caller_verified=True,
+        )
+        rid = self._pair()
+        self.assertEqual(self._state(rid)["state"], "declined")
+
+    def test_passcode_mismatch_never_solicited(self) -> None:
+        rid = self._pair()
+        self.conn.execute("UPDATE messages SET passcode_ok = 0 WHERE id = ?", (rid,))
+        self.assertNotEqual(self._state(rid)["state"], "solicited")
+
+    def test_passcode_reset_wins_over_solicited(self) -> None:
+        # X establishes a passcode generation with A, then grant generation goes stale.
+        self._direct(X, A, kind="query", passcode=PW_X, at=900)
+        trust.trust_set(
+            self.conn, recipient=A, sender=X, decision="trust",
+            trust_passcode=PW_A, caller_verified=True,
+        )
+        self.conn.execute(
+            "UPDATE peer_trust SET passcode_generation = 0 "
+            "WHERE recipient_session = ? AND sender_session = ?",
+            (A, X),
+        )
+        self._direct(A, X, at=1000)
+        rid = self._direct(X, A, kind="reply", passcode=PW_X, at=2000)
+        state = self._state(rid)
+        self.assertEqual(state["state"], "first-contact")
+        self.assertTrue(state["reset"])
+
+    def test_handoff_row_not_solicited(self) -> None:
+        rid = self._pair()
+        self.conn.execute(
+            "UPDATE messages SET handoff_meta_json = ? WHERE id = ?", ("{\"from\":\"x\"}", rid),
+        )
+        self.assertNotEqual(self._state(rid)["state"], "solicited")
+
+
 if __name__ == "__main__":
     unittest.main()
