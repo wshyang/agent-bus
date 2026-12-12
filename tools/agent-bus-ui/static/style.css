@@ -1,0 +1,26 @@
+body { font-family: system-ui, sans-serif; margin: 1rem; color: #16161a; background: #f7f7f5; }
+header { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
+h1 { font-size: 1.2rem; margin: 0; }
+h2 { font-size: 1rem; margin-top: 1.2rem; }
+.muted { color: #6b6b70; }
+#attention { margin: 0.75rem 0; }
+.attention-item { background: #fff3cd; border: 1px solid #d9a400; border-radius: 6px; padding: 0.4rem 0.7rem; margin: 0.25rem 0; }
+#global-controls { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.75rem 0; }
+button { cursor: pointer; }
+.output { background: #ececea; border-radius: 6px; padding: 0.6rem; overflow-x: auto; font-size: 0.8rem; }
+#peers { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0.6rem; }
+.peer-card { background: #fff; border: 1px solid #ccc; border-radius: 8px; padding: 0.6rem; cursor: pointer; }
+.peer-card.deemph { opacity: 0.55; }
+.peer-card .title { font-weight: 600; word-break: break-all; }
+.peer-card dl { margin: 0.4rem 0 0; font-size: 0.82rem; }
+.peer-card dt { float: left; clear: left; color: #6b6b70; margin-right: 0.4rem; }
+.peer-card dd { margin: 0 0 0.15rem; word-break: break-all; }
+.canvas-run { background: #fff; border: 1px solid #ccc; border-radius: 8px; padding: 0.6rem; margin: 0.5rem 0; }
+.task-chip { display: inline-block; border: 1px solid #999; border-radius: 999px; padding: 0.1rem 0.5rem; margin: 0.15rem; font-size: 0.82rem; }
+.task-chip.blocked { border-color: #b00020; color: #b00020; }
+#inspector { position: fixed; top: 0; right: 0; width: min(560px, 94vw); height: 100vh; overflow-y: auto; background: #fff; border-left: 2px solid #888; padding: 1rem; z-index: 10; }
+#inspector pre { white-space: pre-wrap; word-break: break-word; background: #f0f0ee; padding: 0.5rem; font-size: 0.78rem; }
+#inspector img { max-width: 100%; }
+#status { margin-top: 1rem; color: #6b6b70; font-size: 0.85rem; }
+.row { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; margin: 0.4rem 0; }
+label.small { font-size: 0.82rem; color: #555; }
