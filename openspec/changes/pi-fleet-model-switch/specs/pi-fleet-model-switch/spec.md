@@ -34,8 +34,7 @@ Lets an attested orchestrator/leader (or a human terminal) centrally change the 
 - **THEN** it prints the per-target report and exits 2
 
 ### Requirement: Authorization and Leader Fencing
-The caller SHALL be PID-attested (`caller_verified`) or `human:*` (verified via `_require_human_only`). An agent caller SHALL only target its own registered project. An agent caller switching other Sessions or the fleet SHALL be the live project leader with a matching `--epoch`, else `STALE_EPOCH` (exit 6); self-declared `mode = 'orchestrator'` SHALL NOT satisfy this gate. A `human:*` caller SHALL bypass the leader gate entirely. An attested agent SHALL be permitted a self-switch only (explicit `--to` itself, or a fleet whose acceptable pi set is exactly itself) without a leader or epoch. Targets whose sender filter blocks or mutes the caller SHALL NOT receive a desired-model write.
-
+The caller SHALL be PID-attested or `human:*` (via `_require_human_only`). Agents SHALL only target their own project. Switching other Sessions/the fleet SHALL require live leader + matching `--epoch`, else `STALE_EPOCH` (exit 6); self-declared `mode='orchestrator'` SHALL NOT satisfy this. `human:*` SHALL bypass the leader gate. Attested self-switch SHALL be exempt. Filter-blocked/muted targets SHALL receive no write.
 #### Scenario: Stale master fenced
 - **WHEN** a former leader runs `model set` with an old `--epoch`
 - **THEN** it exits 6 with `STALE_EPOCH` and stores nothing
@@ -88,8 +87,7 @@ For each accepted target the bus SHALL, in one transaction, increment `desired_m
 - **THEN** the new Session row inherits `desired_model` and `desired_model_gen`, and reconcile queues the switch
 
 ### Requirement: Pi Adapter Applies at Idle and Confirms
-The pi adapter SHALL apply a `set_model` record only when idle with no pending messages (retrying on `agent_settled`), keeping only the highest generation. It SHALL resolve the model via `ctx.modelRegistry.find`, call `pi.setModel()`, apply a `:thinking` suffix via `pi.setThinkingLevel()` when present, and confirm via `model applied`/`model failed`/`model cleared`. A manual `/model` change SHALL update the bus model tag; when a desired switch is pending and no bus switch is in flight, it SHALL cancel the pending switch (clearing `desired_model` via the self-only `model cleared` command, audited `model.manual_override`) so the owner's choice is never overridden at next idle. Reconcile SHALL run on `session_start` and on `/bus-listen` toggles to `normal|all`, and SHALL compare thinking level when the desired model carries a `:thinking` suffix.
-
+The pi adapter SHALL apply `set_model` only when idle with no pending messages (retry at `agent_settled`); latest generation wins. It SHALL resolve via `ctx.modelRegistry.find`, call `pi.setModel()` (+ `pi.setThinkingLevel()` for `:thinking`), and confirm `applied`/`failed`/`cleared`. Manual `/model` SHALL update the bus tag and, when a switch is pending (none in flight), cancel it via `model cleared` (`model.manual_override`). Reconcile SHALL run on `session_start`/`/bus-listen normal|all`.
 #### Scenario: Idle pi applies and confirms
 - **WHEN** an idle pi Session drains a `set_model` record for a resolvable model
 - **THEN** its active model changes and the bus records `sessions.model` as the applied `provider/id` with `desired_model` cleared
@@ -119,8 +117,7 @@ The pi adapter SHALL apply a `set_model` record only when idle with no pending m
 - **THEN** the pending desired model is cleared (audited `model.manual_override`), the manual model stays active, and no later idle applies the cancelled switch
 
 ### Requirement: Self-Only Confirmation Commands
-`model applied` and `model failed` SHALL only succeed for the Session they confirm, from a PID-attested caller of that same Session. `applied` with a matching generation SHALL set `sessions.model` and clear `desired_model`; a stale generation SHALL be a no-op success; a future generation SHALL error `MODEL_SWITCH_STALE`. `failed` SHALL audit `model.failed`, retain the desired model, and record the failed generation so reconcile does not retry it. `model cleared` (self-only, attested) SHALL clear the desired model on a generation match and audit `model.manual_override`.
-
+`model applied`/`failed` SHALL succeed only for their own Session from a PID-attested caller of that Session. `applied` (matching generation) SHALL set `sessions.model` and clear desired; stale SHALL no-op succeed; future SHALL error `MODEL_SWITCH_STALE`. `failed` SHALL audit `model.failed`, retain desired, and record the failed generation. `cleared` (self-only, attested) SHALL clear desired on match and audit `model.manual_override`.
 #### Scenario: Confirm by another session refused
 - **WHEN** `pi:w1` runs `model applied --generation 1` naming `pi:w2`'s switch
 - **THEN** it errors and `pi:w2`'s desired model is unchanged
