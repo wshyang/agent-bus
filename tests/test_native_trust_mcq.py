@@ -143,8 +143,8 @@ class RenderedAndMarkTests(_McqCase):
         self.assertEqual(payload["messages"][0]["trust"]["state"], "unverified")
 
     def test_mark_ids_transitions_only_listed(self) -> None:
-        id1 = self._send(passcode=None)["id"]
-        id2 = self._send(passcode=None)["id"]
+        id1 = self._send(passcode=None, subject="s1")["id"]
+        id2 = self._send(passcode=None, subject="s2")["id"]
         self._fetch(mark_message_ids={id1})
         self.assertEqual(self._row_state(id1), "delivered")
         self.assertEqual(self._row_state(id2), "queued")
@@ -155,8 +155,8 @@ class RenderedAndMarkTests(_McqCase):
         self.assertEqual(self._row_state(id1), "queued")
 
     def test_cli_mark_ids_end_to_end(self) -> None:
-        id1 = self._send(passcode=None)["id"]
-        id2 = self._send(passcode=None)["id"]
+        id1 = self._send(passcode=None, subject="s1")["id"]
+        id2 = self._send(passcode=None, subject="s2")["id"]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = cli.main(
