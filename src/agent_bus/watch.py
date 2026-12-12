@@ -259,12 +259,13 @@ def format_status_text(status: dict[str, Any]) -> str:
         for s in status["sessions"]:
             alias = f" @{s['alias']}" if s.get("alias") else ""
             model_bit = f" model={s['model']}" if s.get("model") else ""
+            desired_bit = f" desired={s['desired_model']}#{s.get('desired_model_gen', 0)}" if s.get("desired_model") else ""
             quota_bit = f" quota={s['quota_reason']}" if s.get("quota_reason") else ""
             doing_bit = f' doing="{s["doing"]}"' if s.get("doing") else ""
             lines.append(
                 f"  [{s['project']}] {s['session_id']}{alias} "
                 f"role={s['role']} mode={s['mode']} listen={s['listen_mode']} "
-                f"status={s['status']}{model_bit}{quota_bit} pid={s['pid']}{doing_bit}"
+                f"status={s['status']}{model_bit}{desired_bit}{quota_bit} pid={s['pid']}{doing_bit}"
             )
 
     lines.append(f"\n## Active Leases ({len(status['leases'])})")

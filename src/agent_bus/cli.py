@@ -72,6 +72,9 @@ from .messaging import (
     ack_messages,
     cancel_tasks,
     claim_queue_task,
+    confirm_model_applied,
+    confirm_model_cleared,
+    confirm_model_failed,
     deregister_session,
     fanout_tasks,
     fetch_inbox,
@@ -83,6 +86,7 @@ from .messaging import (
     pause_quota,
     post_board_message,
     register_session,
+    request_model_switch,
     release_claim,
     reply_message,
     resume_quota,
@@ -658,6 +662,22 @@ def _build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("status", help="Show bus overview across projects, sessions, masters, and leases")
     sp.add_argument("--project")
     sp.add_argument("--all", dest="include_offline", action="store_true")
+
+    mp2 = sub.add_parser("model", help="Pi-only fleet model switch (desired-model record + spool wake)")
+    msub = mp2.add_subparsers(dest="model_cmd", required=True)
+    sp = msub.add_parser("set", help="Record a desired model for pi target(s): <provider>/<model-id>[:thinking]")
+    sp.add_argument("model")
+    sp.add_argument("--to", help="Explicit session id or @alias (default: whole project fleet)")
+    sp.add_argument("--project")
+    sp.add_argument("--epoch", type=int)
+    sp = msub.add_parser("applied", help="Pi adapter only: confirm this session applied the switch")
+    sp.add_argument("--generation", type=int, required=True)
+    sp.add_argument("--model")
+    sp = msub.add_parser("failed", help="Pi adapter only: confirm this session failed the switch")
+    sp.add_argument("--generation", type=int, required=True)
+    sp.add_argument("--reason", required=True)
+    sp = msub.add_parser("cleared", help="Pi adapter only: local user overrode a pending switch; cancel it")
+    sp.add_argument("--generation", type=int, required=True)
 
     sp = sub.add_parser("watch", help="Tail live audit events across harnesses")
     sp.add_argument("--project")
@@ -1878,6 +1898,36 @@ def main(argv: list[str] | None = None) -> int:
                         for r in res["block"]
                     ]
                     _emit(res, args.as_json, "\n".join(lines))
+                return 0
+
+            if args.cmd == "model":
+                actor = _session_arg(args, allow_human_fallback=True)
+                if args.model_cmd == "set":
+                    res = request_model_switch(
+                        conn, from_session=actor, model=args.model, project=args.project,
+                        to=args.to, epoch=args.epoch,
+                        caller_verified=True if actor.startswith("human:") else trust.verify_caller(conn, actor),
+                        root=root,
+                    )
+                    lines = [f"model={res['model']} project={res['project']}"]
+                    for t in res["targets"]:
+                        code = f" code={t['code']}" if t.get("code") else ""
+                        alias = f" @{t['alias']}" if t.get("alias") else ""
+                        gen = f" gen={t['generation']}" if t.get("generation") is not None else ""
+                        lines.append(f"{t['session']}{alias} status={t['status']}{gen}{code}")
+                    _emit(res, args.as_json, "\n".join(lines))
+                    accepted = [t for t in res["targets"] if t["status"] in ("queued", "pending_resume")]
+                    return 0 if accepted else 2
+                if actor.startswith("human:"):
+                    raise FirewallError("MODEL_SWITCH_FORBIDDEN", "model confirmations are self-only and PID-attested; human:* cannot confirm")
+                verified = trust.verify_caller(conn, actor)
+                if args.model_cmd == "applied":
+                    res = confirm_model_applied(conn, session_id=actor, generation=args.generation, model=args.model, caller_verified=verified)
+                elif args.model_cmd == "failed":
+                    res = confirm_model_failed(conn, session_id=actor, generation=args.generation, reason=args.reason, caller_verified=verified)
+                else:
+                    res = confirm_model_cleared(conn, session_id=actor, generation=args.generation, caller_verified=verified)
+                _emit(res, args.as_json, f"model {args.model_cmd} {res.get('session_id')} gen={res.get('generation')} status={res.get('status')}")
                 return 0
 
             if args.cmd == "gc":

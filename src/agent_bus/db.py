@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterator
 from .firewall import FirewallError
 from .paths import db_path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     resume_ttl           INTEGER NOT NULL DEFAULT 86400,
     last_context_pack_id TEXT,
     auto_compact         INTEGER NOT NULL DEFAULT 0,
+    desired_model        TEXT,
+    desired_model_gen    INTEGER NOT NULL DEFAULT 0,
+    desired_model_failed_gen INTEGER NOT NULL DEFAULT 0,
     filter_mode          TEXT NOT NULL DEFAULT 'open'
                          CHECK (filter_mode IN ('open','allowlist','allowlist-mute')),
     worktree_path        TEXT,
@@ -665,6 +668,17 @@ def _migrate_v8_to_v9(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v9_to_v10(conn: sqlite3.Connection) -> None:
+    # Guarded: fresh SCHEMA_SQL already carries these columns.
+    cols = _table_columns(conn, "sessions")
+    if "desired_model" not in cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN desired_model TEXT")
+    if "desired_model_gen" not in cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN desired_model_gen INTEGER NOT NULL DEFAULT 0")
+    if "desired_model_failed_gen" not in cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN desired_model_failed_gen INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (2, _migrate_v1_to_v2),
     (3, _migrate_v2_to_v3),
@@ -674,6 +688,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (7, _migrate_v6_to_v7),
     (8, _migrate_v7_to_v8),
     (9, _migrate_v8_to_v9),
+    (10, _migrate_v9_to_v10),
 )
 
 

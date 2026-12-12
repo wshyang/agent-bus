@@ -101,6 +101,11 @@ agent-bus daemon status  # lockfile + DAEMON_VERSION_DRIFT; no socket involved
 agent-bus daemon reap-peer <session_id> --epoch <n>   # enqueue bounded housekeeping (daemon re-verifies at execution)
 agent-bus gc --reap-hung [--dry-run]                  # human terminal only
 
+# Switch models on pi sessions (pi-only, schema v10); fleet form lists non-pi targets as rejected
+agent-bus model set openai/gpt-5.4 --to pi:<sid>     # explicit pi target
+agent-bus model set openai/gpt-5.4:high --project <slug>   # fleet: leader+--epoch for agents, human bypasses; exit 0 iff >=1 pi accepted, 2 if none, 6 STALE_EPOCH
+# `model applied|failed|cleared --generation <n>` are adapter-internal confirmations (attested self only)
+
 # Stream live cross-harness audit events or snapshot DB
 agent-bus watch
 agent-bus archive
@@ -122,6 +127,8 @@ Bounded housekeeping (opt-in, off by default) lets a live project leader enqueue
 ## Optional Local Web UI
 
 `python3 tools/agent-bus-ui/server.py` launches an optional loopback-only web mission control & configurator (peer cards, swarm canvas, inspector, listen/filter/trust/daemon/GC controls) from `tools/agent-bus-ui/` — outside the core package, zero schema changes, human-terminal only (it refuses to start under an agent environment). See `tools/agent-bus-ui/README.md` for launch, threat-model notes, and tests.
+
+Fleet model switch (schema v10) is **pi-only**: `agent-bus model set <provider>/<model-id>[:<thinking>] [--to <session|@alias>] [--project <slug>] [--epoch <n>]` records generation-versioned desired state (`desired_model*`) and spools a `set_model` post_action; `sessions.model` changes only when the target pi adapter confirms `model applied` (self-only, attested; `model failed --reason MODEL_NOT_FOUND|NO_AUTH` retains desired state and blocks same-generation retry; manual `/model` sends `model cleared`). Non-pi targets (incl. pi subagents, incl. via `@alias`) are `MODEL_SWITCH_UNSUPPORTED` — stored nowhere; fleet form lists each as a rejected entry and exits 0 iff at least one pi target accepted (2 if none, 6 on `STALE_EPOCH`). Agent switches to others/fleet need the live leader lease + exact `--epoch` (`human:*` bypasses; attested self-switch exempt; `mode='orchestrator'` grants nothing). Stopped/listen-off pi targets are `pending_resume` and reconcile on `/bus-listen`.
 
 ## Verification & Audit
 
