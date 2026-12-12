@@ -456,6 +456,10 @@ export default function (pi: ExtensionAPI) {
 		} finally {
 			modelSwitchInFlight = false;
 			if (pendingModel?.generation === generation) pendingModel = undefined;
+			// A newer generation may have queued while setModel was awaited;
+			// re-drain it now (applyPendingModel re-checks idle/pending guards)
+			// so it applies without waiting for a subsequent agent turn.
+			else if (pendingModel && pendingModel.generation > generation) void applyPendingModel(ctx);
 		}
 	}
 
