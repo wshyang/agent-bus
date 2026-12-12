@@ -1129,7 +1129,7 @@ def main(argv: list[str] | None = None) -> int:
                 if getattr(args, "attest_stdin", False) and args.body is None and not args.body_file:
                     raise ValueError("--attest-stdin needs --body or --body-file (stdin carries the token)")
                 body = _read_body(args.body, args.body_file)
-                for _w in check_artifact_discipline(args.artifacts):
+                for _w in check_artifact_discipline(args.artifacts, root=root):
                     print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
                 res = send_message(
                     conn,
@@ -1172,7 +1172,7 @@ def main(argv: list[str] | None = None) -> int:
                 if getattr(args, "attest_stdin", False) and args.body is None and not args.body_file:
                     raise ValueError("--attest-stdin needs --body or --body-file (stdin carries the token)")
                 body = _read_body(args.body, args.body_file)
-                for _w in check_artifact_discipline(args.artifacts):
+                for _w in check_artifact_discipline(args.artifacts, root=root):
                     print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
                 res = post_board_message(
                     conn,
@@ -1231,7 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
                 if getattr(args, "attest_stdin", False) and args.body is None and not args.body_file:
                     raise ValueError("--attest-stdin needs --body or --body-file (stdin carries the token)")
                 body = _read_body(args.body, args.body_file)
-                for _w in check_artifact_discipline(args.artifacts):
+                for _w in check_artifact_discipline(args.artifacts, root=root):
                     print(f"agent-bus [HANDOFF]: {_w}", file=sys.stderr)
                 res = reply_message(
                     conn,
