@@ -109,6 +109,12 @@ agent-bus model set openai/gpt-5.4:high --project <slug>   # fleet: leader+--epo
 # Stream live cross-harness audit events or snapshot DB
 agent-bus watch
 agent-bus archive
+
+# Stage files for handoff under <main-repo-root>/.agent-bus/handoff/ (never arbitrary /tmp paths)
+# .agent-bus/ is auto-kept git-ignored (check-ignore first; --local-exclude uses .git/info/exclude)
+agent-bus stage-artifact --from-file report.md          # prints the staged path
+agent-bus handoff-path review.md                          # reserve a path for direct writes
+agent-bus stage-artifact --tmp --from-file raw.log        # legacy /tmp fallback (e.g. sandboxed harnesses)
 agent-bus leader transfer --project <repo> --to <harness>:<native_session_id>
 ```
 
