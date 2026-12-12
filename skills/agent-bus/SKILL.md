@@ -159,6 +159,8 @@ agent-bus handoff-task <msg_id> --to queue:any/worker --require-model gpt-* --wo
 agent-bus quota resume --model claude-opus-4-6
 ```
 
+- **Fleet model switch (pi-only, schema v10)**: `agent-bus model set <provider>/<model-id>[:<thinking>] [--to <session|@alias>] [--project <slug>] [--epoch <n>]` sets generation-versioned desired state on pi sessions; the pi adapter applies it at idle/`agent_settled` and confirms back. Non-pi targets (agy/opencode/claude/claude-headless, pi subagents, incl. via `@alias`) get `MODEL_SWITCH_UNSUPPORTED` and store nothing — fleet form lists them as rejected entries, exit 0 iff ≥1 pi accepted, 2 if none, 6 on `STALE_EPOCH`, 2 on `INVALID_MODEL` (bare model id, nothing written). Agents switching others/fleet need the live leader lease + exact `--epoch`; `human:*` bypasses; attested self-switch needs neither; `mode='orchestrator'` grants nothing. Stopped/listen-off pi targets are `pending_resume` and reconcile on `session_start`/`/bus-listen`. The confirmations `model applied|failed|cleared --generation <n>` are **adapter-internal** (attested self only; humans/other sessions refused) — never run them by hand for another session. `agent-bus status` shows `desired=<model>#<gen>` while a switch is pending.
+
 ## 6. Isolated Git Worktrees & Atomic Leases
 
 ```bash

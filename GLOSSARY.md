@@ -107,6 +107,10 @@ _Avoid_: server, background service, supervisor
 Flag-and-notify probe results recorded per session in `session_health` and surfaced by `agent-bus status`: `WORKER_STALLED` (busy/open work with no worktree changes and no transcript growth past their idle TTLs) and `WORKER_LOG_ERROR` (structured harness error records tailed read-only from the last 64 KB of a pi/claude JSONL transcript). Alerts are edge-triggered `urgent` notices to the live project leader; workers are never killed automatically and raw transcript text is never stored.
 _Avoid_: watchdog, health check kill, supervisor
 
+**Model Switch**:
+A generation-versioned desired-model request (`desired_model`/`desired_model_gen`/`desired_model_failed_gen`, schema v10) spooled to a pi session as `post_action: "set_model"` and applied by the pi adapter at idle. Pi-only: non-pi targets and pi subagents are rejected (`MODEL_SWITCH_UNSUPPORTED`) and store nothing. `sessions.model` changes only on the target's attested `model applied` confirmation; `model failed` retains desired state for reconcile, and a manual `/model` cancels a pending switch (`model cleared`).
+_Avoid_: model pinning (quota resume), forced model change
+
 **Wave**:
 A recorded round of work in a project's swarm run: slices fanned out into one worktree each, merged `--no-ff` into an integration branch, optionally reviewed through the Verifier Gate (implementer vendor set = every slice's vendor), then fast-forwarded into the base branch. The bus does git plumbing only and never runs build or test commands.
 _Avoid_: pipeline, playbook, release train
