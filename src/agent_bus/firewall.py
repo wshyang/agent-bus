@@ -27,7 +27,7 @@ from .identity import (
     validate_model,
     validate_role,
 )
-from .paths import artifacts_dir, normalize_project
+from .paths import artifacts_dir, bus_root, normalize_project
 
 _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _FENCED_CODE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
@@ -357,16 +357,60 @@ def validate_envelope(
     }
 
 
-def stage_artifact(name: str, data: bytes, root: Path | None = None) -> Path:
+def staged_filename(name: str) -> str:
     slug = _SAFE_SLUG_RE.sub("_", name.strip()).strip("_") or "artifact"
-    ts = int(time.time() * 1000)
-    dest = artifacts_dir(root) / f"{ts}_{slug}"
+    return f"{int(time.time() * 1000)}_{slug}"
+
+
+def stage_artifact(name: str, data: bytes, root: Path | None = None, *, dest_dir: Path | None = None) -> Path:
+    if dest_dir is not None:
+        dest_dir = Path(dest_dir)
+        if dest_dir.is_symlink():
+            raise OSError(f"refusing symlinked handoff dir: {dest_dir}")
+        dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dest = dest_dir / staged_filename(name)
+    else:
+        dest = artifacts_dir(root) / staged_filename(name)
     fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.write(fd, data)
     finally:
         os.close(fd)
     return dest.resolve()
+
+
+def check_artifact_discipline(artifacts: list[str], *, strict: bool | None = None) -> list[str]:
+    """Reject /tmp artifacts outside `.agent-bus/handoff/` (default on).
+
+    Enforcement is the default: with strict resolved True (the default, or
+    AGENT_BUS_STRICT_HANDOFF=1) a violation raises FirewallError
+    ARTIFACT_OUTSIDE_HANDOFF. AGENT_BUS_STRICT_HANDOFF=0 opts back out to
+    stderr warnings (returned here). Bus-staged files under the artifacts
+    dir (/tmp/agent-bus-$UID/artifacts/, the stage-artifact --tmp fallback)
+    are exempt so sandboxed harnesses keep a working path.
+    """
+    if strict is None:
+        strict = os.environ.get("AGENT_BUS_STRICT_HANDOFF", "1").strip().lower() not in ("0", "false", "off", "no")
+    warnings: list[str] = []
+    bus_artifacts = (bus_root() / "artifacts").resolve()
+    for a in artifacts or []:
+        try:
+            rp = Path(a).expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        parts = rp.parts
+        in_tmp = parts[1:2] == ("tmp",) or parts[1:3] == ("private", "tmp")
+        in_handoff = any(parts[i:i + 2] == (".agent-bus", "handoff") for i in range(len(parts) - 1))
+        in_bus_artifacts = rp == bus_artifacts or bus_artifacts in rp.parents
+        if in_tmp and not in_handoff and not in_bus_artifacts:
+            warnings.append(
+                f"artifact {a} is under /tmp outside .agent-bus/handoff/; "
+                "prefer `agent-bus stage-artifact` (repo-rooted .agent-bus/handoff/)"
+            )
+    if strict and warnings:
+        raise FirewallError("ARTIFACT_OUTSIDE_HANDOFF", warnings[0]
+                            + " (set AGENT_BUS_STRICT_HANDOFF=0 to allow /tmp artifacts)")
+    return warnings
 
 
 def quote_body(body: str) -> str:
