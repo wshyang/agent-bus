@@ -353,7 +353,7 @@ def claim_leader(
             ).fetchall()
             for orow in orphan_rows:
                 conn.execute(
-                    "UPDATE messages SET resolved_to = ?, passcode_ok = NULL, state = 'queued', delivered_at = NULL "
+                    "UPDATE messages SET resolved_to = ?, passcode_ok = NULL, sender_pid = NULL, sender_pid_start = NULL, sender_role = NULL, sender_project = NULL, token_ok = 0, evidence_class = NULL, state = 'queued', delivered_at = NULL "
                     "WHERE id = ?",
                     (session_id, orow["id"]),
                 )

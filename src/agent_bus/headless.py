@@ -57,7 +57,6 @@ class HeadlessConfig:
     extra_args: tuple[str, ...] = field(default_factory=tuple)
     root: Path | None = None
     accept_from: tuple[str, ...] | None = None  # None = run any sender (legacy, warned)
-    pinned_generation: dict[str, int | None] = field(default_factory=dict)
 
     @property
     def claude_session(self) -> str:
@@ -87,8 +86,7 @@ def _spawn(cfg: HeadlessConfig, prompt: str, session_flag: str, keepalive: Calla
         session_flag, cfg.claude_session,
         *cfg.extra_args,
     ]
-    # Never hand the launcher's passcode to the model-driven child.
-    env = {k: v for k, v in os.environ.items() if k != trust.PASSCODE_ENV} | {"AGENT_BUS_BRIDGE": "1"}
+    env = {**os.environ, "AGENT_BUS_BRIDGE": "1"}
     try:
         proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -172,16 +170,28 @@ def _reply(
 
 
 def _rejection(conn: sqlite3.Connection, cfg: HeadlessConfig, msg: dict[str, Any]) -> str | None:
-    """Why --accept-from refuses this message, or None to run it."""
+    """Why --accept-from refuses this message, or None to run it.
+
+    Gate (passcodes retired, schema v12): sender in --accept-from, PID-attested
+    at send time, and the send-time snapshot tuple (pid, pid_start) still matches
+    the sender's current registration — a restarted or re-registered sender
+    incarnation never executes.
+    """
     if cfg.accept_from is None:
         return None
     sender = str(msg["from_session"])
-    if sender not in cfg.accept_from or msg.get("sender_verified") != 1 or msg.get("passcode_ok") != 1:
-        return f"UNTRUSTED_SENDER: {sender} is not an attested, passcode-verified sender in --accept-from"
-    gen = trust.current_generation(conn, sender, cfg.session_id)
-    # Pin the first verified generation: a later `passcode reset` (possible hijack) never runs here.
-    if cfg.pinned_generation.setdefault(sender, gen) != gen:
-        return f"PASSCODE_RESET_REJECTED: {sender}'s passcode was reset; restart this worker to accept it"
+    if sender not in cfg.accept_from or msg.get("sender_verified") != 1:
+        return f"UNTRUSTED_SENDER: {sender} is not a PID-attested sender in --accept-from"
+    row = conn.execute(
+        "SELECT pid, pid_start FROM sessions WHERE session_id = ?", (sender,)
+    ).fetchone()
+    if (
+        row is None
+        or msg.get("sender_pid") is None
+        or int(msg["sender_pid"]) != int(row["pid"])
+        or str(msg.get("sender_pid_start")) != str(row["pid_start"])
+    ):
+        return f"UNTRUSTED_SENDER: {sender} snapshot does not match its current pid/start incarnation"
     return None
 
 

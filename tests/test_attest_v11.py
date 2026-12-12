@@ -50,7 +50,7 @@ class _AttestCase(unittest.TestCase):
     def _send(self, token: str | None = None, body: str = BODY, **kw) -> dict:
         return send_message(
             self.conn, from_session=A, to_target=X, kind="query", subject="s", body=body,
-            project=PROJ, passcode=None, caller_verified=True, attest_token=token,
+            project=PROJ, caller_verified=True, attest_token=token,
             root=self.root, **kw,
         )
 
@@ -62,7 +62,7 @@ class _AttestCase(unittest.TestCase):
         token = trust.attest_mint(self.conn, session_id=X, op_digest=digest, minter_pid=os.getpid())
         return trust.trust_set(
             self.conn, recipient=X, sender=A, decision=None if decision == "revoke" else decision,
-            trust_passcode=None, caller_verified=True, attest_token=token, confirm_message_id=confirm,
+            caller_verified=True, attest_token=token, confirm_message_id=confirm,
         )
 
 
@@ -152,13 +152,14 @@ class SendAttestationTests(_AttestCase):
 
 
 class GrantBindingTests(_AttestCase):
-    def test_token_grant_renders_trusted_only_with_separator(self) -> None:
+    def test_token_grant_renders_trusted(self) -> None:
         self._grant_via_token()
         plain = self._send()
-        self.assertEqual(trust.trust_state(self.conn, self._row(plain["id"]))["state"], "attested")
+        # Tuple match is the separator now (passcodes retired): a plain
+        # PID-attested send to a granting recipient renders trusted.
+        self.assertEqual(trust.trust_state(self.conn, self._row(plain["id"]))["state"], "trusted")
         attested = self._send(token=self._mint_send())
         self.assertEqual(trust.trust_state(self.conn, self._row(attested["id"]))["state"], "trusted")
-
     def test_revoke_via_token(self) -> None:
         self._grant_via_token()
         attested = self._send(token=self._mint_send())

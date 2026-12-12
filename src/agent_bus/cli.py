@@ -606,7 +606,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--timeout", type=float, default=1800.0, help="Per-task claude -p timeout in seconds")
     sp.add_argument(
         "--accept-from", default=None,
-        help="Comma-separated sender sessions; only their attested, passcode-verified tasks run",
+        help="Comma-separated sender sessions; only their PID-attested tasks (snapshot tuple still current) run",
     )
     sp.add_argument("extra_args", nargs=argparse.REMAINDER, help="Extra claude args after --")
 
@@ -693,13 +693,7 @@ def _build_parser() -> argparse.ArgumentParser:
     gcp.add_argument("--older-than-hours", type=int, default=24, help="Age threshold in hours for --prune-targets (default 24)")
     gcp.add_argument("--dry-run", action="store_true", help="Report only; send no signal and delete nothing")
 
-    pcp = sub.add_parser("passcode", help=f"Manage this session's per-recipient passcodes (secret via ${trust.PASSCODE_ENV})")
-    pcsub = pcp.add_subparsers(dest="passcode_cmd", required=True)
-    sp = pcsub.add_parser("reset", help="Set/replace a passcode without the old one; voids the recipient's grant")
-    sp.add_argument("--to", required=True, help=f"Recipient session id, or {trust.TRUST_TARGET} for your own grant passcode")
-    pcsub.add_parser("list", help="List targets you hold passcodes for (never the secrets)")
-
-    tp = sub.add_parser("trust", help=f"Record trust decisions for peers (needs your {trust.TRUST_TARGET} passcode)")
+    tp = sub.add_parser("trust", help="Record trust decisions for peers (PID-attested caller; grants bind sender incarnation)")
     tsub = tp.add_subparsers(dest="trust_cmd", required=True)
     for name in ("add", "deny", "revoke"):
         sp = tsub.add_parser(name)
@@ -1071,7 +1065,6 @@ def main(argv: list[str] | None = None) -> int:
                     compact=args.compact,
                     allow_offline=args.allow_offline,
                     allow_self=args.allow_self,
-                    passcode=os.environ.get(trust.PASSCODE_ENV) or None,
                     caller_verified=trust.verify_caller(conn, sid),
                     attest_token=_read_attest_token(args),
                     root=root,
@@ -1165,7 +1158,6 @@ def main(argv: list[str] | None = None) -> int:
                     allow_offline=args.allow_offline,
                     allow_self=args.allow_self,
                     leader_epoch=args.epoch,
-                    passcode=os.environ.get(trust.PASSCODE_ENV) or None,
                     caller_verified=trust.verify_caller(conn, sid),
                     attest_token=_read_attest_token(args),
                     root=root,
@@ -1754,21 +1746,6 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(st, args.as_json, format_status_text(st))
                 return 0
 
-            if args.cmd == "passcode":
-                sid = _session_arg(args)
-                verified = trust.verify_caller(conn, sid)
-                if args.passcode_cmd == "reset":
-                    res = trust.passcode_reset(
-                        conn, owner=sid, target=args.to,
-                        new_passcode=os.environ.get(trust.PASSCODE_ENV), caller_verified=verified,
-                    )
-                    _emit(res, args.as_json, f"passcode for {res['target']} set (generation {res['generation']})")
-                    return 0
-                rows = trust.passcode_list(conn, owner=sid, caller_verified=verified)
-                lines = [f"{r['target']} generation={r['generation']}" for r in rows]
-                _emit(rows, args.as_json, "\n".join(lines) if lines else "(no passcodes)")
-                return 0
-
             if args.cmd == "attest":
                 if args.attest_cmd == "mint":
                     sid = _session_arg(args)
@@ -1800,7 +1777,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.trust_cmd == "list":
                     rows = trust.trust_list(conn, recipient=sid)
                     proj_trust = trust.list_project_trust(conn)
-                    lines = [f"{r['sender_session']} {r['decision']} generation={r['passcode_generation']}" for r in rows]
+                    lines = [f"{r['sender_session']} {r['decision']}" for r in rows]
                     lines += [
                         f"project {r['project']} trusted granted_by={r['granted_by']} granted_at={r['granted_at']}"
                         for r in proj_trust
@@ -1813,7 +1790,6 @@ def main(argv: list[str] | None = None) -> int:
                 decision = {"add": "trust", "deny": "deny", "revoke": None}[args.trust_cmd]
                 res = trust.trust_set(
                     conn, recipient=sid, sender=args.from_session, decision=decision,
-                    trust_passcode=os.environ.get(trust.PASSCODE_ENV),
                     caller_verified=trust.verify_caller(conn, sid),
                     attest_token=_read_attest_token(args),
                     confirm_message_id=getattr(args, "confirm_message_id", None),

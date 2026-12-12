@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterator
 from .firewall import FirewallError
 from .paths import db_path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -276,17 +276,6 @@ CREATE TABLE IF NOT EXISTS audit_events (
 
 CREATE INDEX IF NOT EXISTS idx_audit_project_seq
     ON audit_events(project, seq);
-
-CREATE TABLE IF NOT EXISTS passcodes (
-    owner_session TEXT NOT NULL,
-    target        TEXT NOT NULL,
-    salt          BLOB NOT NULL,
-    hash          BLOB NOT NULL,
-    generation    INTEGER NOT NULL DEFAULT 1,
-    created_at    INTEGER NOT NULL,
-    updated_at    INTEGER NOT NULL,
-    PRIMARY KEY (owner_session, target)
-);
 
 CREATE TABLE IF NOT EXISTS peer_trust (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -733,6 +722,17 @@ def _migrate_v9_to_v10(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE sessions ADD COLUMN desired_model_failed_gen INTEGER NOT NULL DEFAULT 0")
 
 
+
+def _migrate_v11_to_v12(conn: sqlite3.Connection) -> None:
+    """Passcodes retired: PID/process-start attestation is the only authn.
+
+    Drops the passcodes table. messages.passcode_ok and
+    peer_trust.passcode_generation columns stay (always NULL on new rows) for
+    backward-compatible rendering of pre-v12 rows.
+    """
+    conn.execute("DROP TABLE IF EXISTS passcodes")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (2, _migrate_v1_to_v2),
     (3, _migrate_v2_to_v3),
@@ -744,6 +744,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (9, _migrate_v8_to_v9),
     (10, _migrate_v9_to_v10),
     (11, _migrate_v10_to_v11),
+    (12, _migrate_v11_to_v12),
 )
 
 

@@ -355,7 +355,6 @@ class CliTests(_FilterCase):
     def test_trust_deny_block_synergy(self) -> None:
         code, _, _ = self._cli(
             "--session", X, "trust", "deny", "--from", A, "--block",
-            env={trust.PASSCODE_ENV: PW_X},
         )
         self.assertEqual(code, 0)
         rows = filters.block_list(self.conn, actor_session=X, recipient_session=X)
@@ -395,8 +394,8 @@ class SchemaMigrationTests(unittest.TestCase):
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_filters'"
             ).fetchone() is not None
             conn.close()
-        self.assertEqual(SCHEMA_VERSION, 11)
-        self.assertEqual(ver, 11)
+        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(ver, 12)
         self.assertIn("filter_mode", cols)
         self.assertTrue(has_table)
 

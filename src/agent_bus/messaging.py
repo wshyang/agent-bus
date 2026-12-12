@@ -62,7 +62,7 @@ from .spool import (
     touch_spool,
 )
 from .tombstone import SessionStores, tombstone_dead_sessions
-from .trust import attest_consume_tx, attest_op_digest_send, _require_caller, _require_human_only, annotate_trust, audit_mismatch, check_passcode_tx, owns_caller
+from .trust import attest_consume_tx, attest_op_digest_send, _require_caller, _require_human_only, annotate_trust, owns_caller
 from .worktrees import remove_worktree_tx
 
 
@@ -73,11 +73,10 @@ def _snapshot_values(conn: sqlite3.Connection, session_id: str):
     return (snap["pid"], snap["pid_start"], snap["role"], snap["project"])
 
 
-def _evidence_class(passcode_ok, token_ok: int) -> str:
+def _evidence_class(token_ok: int) -> str:
+    # shortcut: passcode evidence retired (schema v12); structured tokens only.
     if token_ok:
         return "structured"
-    if passcode_ok == 1:
-        return "passcode"
     return "attested"
 
 
@@ -1349,7 +1348,6 @@ def list_board_posts(
 
 
 @_audit_blocked_send
-@audit_mismatch
 def send_message(
     conn: sqlite3.Connection,
     *,
@@ -1369,9 +1367,7 @@ def send_message(
     leader_epoch: int | None = None,
     idempotency_key: str | None = None,
     compact: bool = False,
-    passcode: str | None = None,
     caller_verified: bool | None = None,
-    passcode_check: bool = True,
     allow_offline: bool = False,
     allow_self: bool = False,
     attest_token: str | None = None,
@@ -1629,22 +1625,14 @@ def send_message(
                 eff_priority = "low"
                 muted_by_allowlist = True
 
-        # Passcodes bind sender -> one resolved recipient; queue targets stay unverified.
-        passcode_ok = (
-            check_passcode_tx(
-                conn, owner=from_session, target=resolved_to, passcode=passcode, project=eff_project, ts=ts,
-                may_create=caller_verified is True,
-            )
-            if resolved_to and passcode_check
-            else None
-        )
+        passcode_ok = None  # passcodes retired (schema v12); column kept for compat
         sender_verified = None if caller_verified is None else int(bool(caller_verified))
         token_ok = 0
         if attest_token and resolved_to:
             digest = attest_op_digest_send(from_session, to_target, kind, body)
             token_ok = 1 if attest_consume_tx(conn, session_id=from_session, op_digest=digest, token=attest_token, ts=ts) else 0
         snap_pid, snap_start, snap_role, snap_proj = _snapshot_values(conn, from_session)
-        evidence = _evidence_class(passcode_ok, token_ok)
+        evidence = _evidence_class(token_ok)
 
         msg_id = gen_id("msg")
         conn.execute(
@@ -1727,7 +1715,6 @@ def reply_message(
     artifacts: list[str] | None = None,
     private: bool = False,
     leader_epoch: int | None = None,
-    passcode: str | None = None,
     caller_verified: bool | None = None,
     allow_offline: bool = False,
     allow_self: bool = False,
@@ -1839,9 +1826,7 @@ def reply_message(
             reply_to=parent_msg_id,
             artifacts=artifacts,
             leader_epoch=leader_epoch,
-            passcode=None if rerouted else passcode,
             caller_verified=caller_verified,
-            passcode_check=not rerouted,
             allow_offline=allow_offline,
             allow_self=allow_self,
             attest_token=None if rerouted else attest_token,
