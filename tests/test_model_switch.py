@@ -500,5 +500,99 @@ class AdapterStaticTests(unittest.TestCase):
         self.assertIn("ctx.model.provider", self.text)
 
 
+MODEL_SWITCH_DRIVER = r"""
+import { pathToFileURL } from "node:url";
+import fs from "node:fs";
+import path from "node:path";
+const handlers = {};
+const setModelCalls = [];
+const notifies = [];
+const plan = JSON.parse(fs.readFileSync(process.argv[6], "utf-8"));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const pi = {
+  on: (e, h) => { handlers[e] = h; },
+  registerCommand: (name, def) => {},
+  sendMessage: (msg, opts) => {},
+  setModel: async (found) => {
+    setModelCalls.push({ id: found.provider + "/" + found.id, at: Date.now() });
+    await sleep(plan.setModelDelayMs ?? 3000);
+    return true;
+  },
+  setThinkingLevel: (lvl) => {},
+};
+const ctx = {
+  hasUI: true,
+  cwd: process.argv[3],
+  sessionManager: { getSessionId: () => process.argv[5] },
+  isIdle: () => true,
+  hasPendingMessages: () => false,
+  model: { provider: "prov", id: "model-0" },
+  modelRegistry: { find: (provider, id) => ({ provider, id }) },
+  ui: { notify: (msg, kind) => { notifies.push({ msg: String(msg), kind }); }, select: async () => undefined, input: async () => undefined },
+  compact: () => {},
+};
+const mod = await import(pathToFileURL(process.argv[2]).href);
+mod.default(pi);
+await handlers.session_start({}, ctx);
+const sessionId = process.env.AGENT_BUS_SESSION_ID || "";
+function safeName(s) { return s.replace(/[^A-Za-z0-9._-]/g, "_"); }
+const spool = path.join(process.env.AGENT_BUS_DIR, "spools", safeName(sessionId) + ".ndjson");
+const t0 = Date.now();
+let sent1 = false, sent2 = false;
+while (Date.now() - t0 < (plan.waitMs ?? 15000)) {
+  const el = Date.now() - t0;
+  if (!sent1 && el > 300) {
+    sent1 = true;
+    fs.appendFileSync(spool, JSON.stringify({ id: "ms-1", post_action: "set_model", model: "prov/model-a", generation: 1 }) + "\n");
+  }
+  if (!sent2 && el > 900) {
+    sent2 = true;
+    fs.appendFileSync(spool, JSON.stringify({ id: "ms-2", post_action: "set_model", model: "prov/model-b", generation: 2 }) + "\n");
+  }
+  if (setModelCalls.length >= 2) { await sleep(800); break; }
+  await sleep(150);
+}
+try { await handlers.session_shutdown?.({}, ctx); } catch {}
+console.log(JSON.stringify({ sessionId, setModelCalls, notifies }));
+process.exit(0);
+"""
+
+
+class PiModelSwitchDriverTests(unittest.TestCase):
+    def test_newer_generation_applies_after_inflight_settles(self) -> None:
+        # Regression: gen2 queues while gen1's pi.setModel is still awaited.
+        # The gen1 finally must re-drain gen2 (idle guards re-checked) or the
+        # idle peer stalls until some later agent turn.
+        import subprocess as _sp
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "bus"
+            conn = open_db(root)
+            recip = "pi:recipient-pi"
+            register_session(conn, session_id=recip, project=PROJ, cwd=str(root), alias="recipient-pi", pid=os.getpid(), root=root)
+            conn.execute("UPDATE sessions SET desired_model='prov/model-a', desired_model_gen=1 WHERE session_id=?", (recip,))
+            conn.close()
+            shim_dir = base / "shim"; shim_dir.mkdir()
+            shim = shim_dir / "agent-bus"
+            shim.write_text(f"#!/bin/sh\nexec {sys.executable} {REPO_ROOT / 'bin' / 'agent-bus'} \"$@\"\n", encoding="utf-8")
+            os.chmod(shim, 0o755)
+            (base / "fakehome").mkdir()
+            driver = base / "ms_driver.mjs"
+            driver.write_text(MODEL_SWITCH_DRIVER, encoding="utf-8")
+            plan_path = base / "plan.json"
+            plan_path.write_text(json.dumps({"setModelDelayMs": 3000, "waitMs": 15000}), encoding="utf-8")
+            env = dict(os.environ)
+            env.update({"AGENT_BUS_DIR": str(root), "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}", "HOME": str(base / "fakehome")})
+            for k in ("AGENT_BUS_SESSION_ID", "AGENT_BUS_SUBAGENT", "AGENT_BUS_LISTEN", "AGENT_BUS_ROLE", "AGENT_BUS_MODE", "AGENT_BUS_ALIAS", "AGENT_BUS_PASSCODE", "PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "OPENCODE_SESSION_ID"):
+                env.pop(k, None)
+            proc = _sp.run(["node", "--experimental-strip-types", str(driver), str(REPO_ROOT / "adapters" / "pi" / "index.ts"), str(root), "ui", "recipient-pi", str(plan_path)], capture_output=True, text=True, timeout=90, env=env, cwd=str(root))
+            self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+            lines = [ln for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
+            self.assertTrue(lines, proc.stdout[-1000:])
+            out = json.loads(lines[-1])
+            calls = [c["id"] for c in out["setModelCalls"]]
+            self.assertEqual(calls, ["prov/model-a", "prov/model-b"])
+
+
 if __name__ == "__main__":
     unittest.main()
