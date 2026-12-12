@@ -17,8 +17,8 @@ from typing import Any, Callable, TypeVar
 
 from .db import immediate_tx, record_audit
 from .firewall import FirewallError
-from .identity import _parent_and_comm
-from .liveness import is_pid_alive
+from .identity import _parent_and_comm, pid_parent, session_snapshot
+from .liveness import alive_for_trust, is_pid_alive
 from .paths import normalize_project
 
 PASSCODE_ENV = "AGENT_BUS_PASSCODE"
@@ -32,6 +32,10 @@ HUMAN_ONLY_ENV_KEYS = (
 MIN_PASSCODE_LEN = 16
 TRUST_TARGET = "@trust"
 MAX_ANCESTOR_DEPTH = 32
+ATTEST_PREFIX = "agent-bus-attest-v1"
+ATTEST_TTL_SECONDS = 10
+ATTEST_MAX_OUTSTANDING = 16
+PID_PARENT = pid_parent  # re-exported for messaging register checks
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -99,7 +103,7 @@ def verify_caller(conn: sqlite3.Connection, session_id: str, caller_pid: int | N
     if row is None or row["tombstoned_at"] is not None:
         return False
     pid = int(row["pid"])
-    if not is_pid_alive(pid, str(row["pid_start"])):
+    if not alive_for_trust(pid, str(row["pid_start"])):
         return False
     return owns_caller(pid, caller_pid)
 
@@ -176,6 +180,88 @@ def current_generation(conn: sqlite3.Connection, owner: str, target: str) -> int
     return int(row["generation"]) if row else None
 
 
+# ---------- structured attestation (adapter-minted single-use nonces) ----------
+
+def _db_now(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT CAST(strftime('%s','now') AS INTEGER)").fetchone()
+    return int(row[0])
+
+
+def attest_op_digest_send(from_session: str, to_target: str, kind: str, body: str) -> str:
+    payload = "\n".join([ATTEST_PREFIX, "send", from_session, to_target, kind, body])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def attest_op_digest_trust(recipient: str, sender: str, decision: str) -> str:
+    payload = "\n".join([ATTEST_PREFIX, "trust", recipient, sender, decision])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def attest_mint(
+    conn: sqlite3.Connection, *, session_id: str, op_digest: str, minter_pid: int, now: int | None = None
+) -> str:
+    """Mint a single-use attestation token. `minter_pid` must be the registered owner process
+    itself (the adapter spawns this CLI directly, so ppid == owner pid); a shell/tool descendant
+    minting gets a different ppid and is refused."""
+    ts = int(time.time()) if now is None else now
+    with immediate_tx(conn):
+        row = conn.execute(
+            "SELECT pid, pid_start, tombstoned_at FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None or row["tombstoned_at"] is not None:
+            raise FirewallError("ATTEST_REFUSED", f"Unknown or tombstoned session {session_id!r}")
+        if int(row["pid"]) != int(minter_pid) or not alive_for_trust(int(minter_pid), str(row["pid_start"])):
+            raise FirewallError(
+                "ATTEST_REFUSED",
+                "Attestation mint requires the session owner's own process (adapter-spawned CLI); "
+                "a shell or subagent descendant cannot mint for another session",
+            )
+        now_db = _db_now(conn)
+        conn.execute(
+            "DELETE FROM attest_nonces WHERE session_id = ? AND expires_at < ?",
+            (session_id, now_db - 60),
+        )
+        outstanding = conn.execute(
+            "SELECT COUNT(*) FROM attest_nonces WHERE session_id = ? AND consumed_at IS NULL AND expires_at > ?",
+            (session_id, now_db),
+        ).fetchone()[0]
+        if int(outstanding) >= ATTEST_MAX_OUTSTANDING:
+            raise FirewallError(
+                "ATTEST_BUSY",
+                f"Too many outstanding attestation tokens for {session_id}; retry after a send completes",
+            )
+        token = secrets.token_urlsafe(32)
+        conn.execute(
+            "INSERT INTO attest_nonces(token_hash, session_id, op_digest, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+            (hashlib.sha256(token.encode("utf-8")).hexdigest(), session_id, op_digest, ts, ts + ATTEST_TTL_SECONDS),
+        )
+    return token
+
+
+def attest_consume_tx(
+    conn: sqlite3.Connection, *, session_id: str, op_digest: str, token: str | None, ts: int
+) -> bool:
+    """Inside a writer tx: atomically consume a minted token bound to session + exact op."""
+    if not token:
+        return False
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    row = conn.execute(
+        "SELECT session_id, op_digest, expires_at, consumed_at FROM attest_nonces WHERE token_hash = ?",
+        (token_hash,),
+    ).fetchone()
+    if row is None or row["consumed_at"] is not None:
+        return False
+    if str(row["session_id"]) != session_id or not hmac.compare_digest(str(row["op_digest"]), op_digest):
+        return False
+    if int(row["expires_at"]) <= _db_now(conn):
+        return False
+    cur = conn.execute(
+        "UPDATE attest_nonces SET consumed_at = ? WHERE token_hash = ? AND consumed_at IS NULL",
+        (ts, token_hash),
+    )
+    return cur.rowcount == 1
+
+
 def _project_of(conn: sqlite3.Connection, session_id: str) -> str:
     row = conn.execute("SELECT project FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
     return str(row["project"]) if row else "unknown"
@@ -222,19 +308,59 @@ def passcode_list(conn: sqlite3.Connection, *, owner: str, caller_verified: bool
 def trust_set(
     conn: sqlite3.Connection, *, recipient: str, sender: str, decision: str | None,
     trust_passcode: str | None, caller_verified: bool | None, now: int | None = None,
+    attest_token: str | None = None, confirm_message_id: str | None = None,
 ) -> dict[str, Any]:
-    """decision 'trust'|'deny' records a grant; None revokes. Requires the recipient's @trust passcode."""
+    """decision 'trust'|'deny' records a grant; None revokes. Requires the recipient's @trust
+    passcode or a structured-attestation token bound to this exact grant op. When
+    `confirm_message_id` is given, the evidenced message's sender snapshot tuple must still
+    equal the sender's current registration (stale confirmations are refused)."""
     if decision not in ("trust", "deny", None):
         raise ValueError(f"Invalid decision {decision!r}")
     _require_caller(caller_verified, recipient)
-    if not trust_passcode:
+    if not trust_passcode and not attest_token:
         raise FirewallError(
-            "PASSCODE_REQUIRED", f"Grant commands need your own @trust passcode in ${PASSCODE_ENV}"
+            "PASSCODE_REQUIRED",
+            f"Grant commands need your own @trust passcode in ${PASSCODE_ENV} or structured attestation (--attest-stdin)",
         )
     ts = int(time.time()) if now is None else now
     project = _project_of(conn, recipient)
     with immediate_tx(conn):
-        check_passcode_tx(conn, owner=recipient, target=TRUST_TARGET, passcode=trust_passcode, project=project, ts=ts)
+        if attest_token:
+            digest = attest_op_digest_trust(recipient, sender, decision or "revoke")
+            if not attest_consume_tx(conn, session_id=recipient, op_digest=digest, token=attest_token, ts=ts):
+                raise FirewallError(
+                    "ATTEST_INVALID",
+                    "Structured attestation token missing, expired, replayed, or bound to a different grant op",
+                )
+        else:
+            check_passcode_tx(conn, owner=recipient, target=TRUST_TARGET, passcode=trust_passcode, project=project, ts=ts)
+        snap = session_snapshot(conn, sender)
+        if confirm_message_id:
+            mrow = conn.execute(
+                "SELECT from_session, resolved_to, sender_pid, sender_pid_start FROM messages WHERE id = ?",
+                (confirm_message_id,),
+            ).fetchone()
+            ok = (
+                mrow is not None
+                and str(mrow["from_session"]) == sender
+                and snap is not None
+                and mrow["sender_pid"] is not None
+                and int(mrow["sender_pid"]) == snap["pid"]
+                and str(mrow["sender_pid_start"]) == snap["pid_start"]
+            )
+            if ok and mrow["resolved_to"] is not None:
+                ok = str(mrow["resolved_to"]) == recipient
+            if ok and mrow["resolved_to"] is None:
+                ok = conn.execute(
+                    "SELECT 1 FROM board_mentions WHERE message_id = ? AND session_id = ?",
+                    (confirm_message_id, recipient),
+                ).fetchone() is not None
+            if not ok:
+                raise FirewallError(
+                    "STALE_CONFIRMATION",
+                    f"Message {confirm_message_id} no longer evidences {sender}'s current incarnation "
+                    f"for {recipient}; answer the current first-contact prompt instead",
+                )
         revoked = conn.execute(
             "UPDATE peer_trust SET revoked_at = ? "
             "WHERE recipient_session = ? AND sender_session = ? AND revoked_at IS NULL",
@@ -243,9 +369,15 @@ def trust_set(
         gen = current_generation(conn, sender, recipient)
         if decision is not None:
             conn.execute(
-                "INSERT INTO peer_trust(recipient_session, sender_session, decision, passcode_generation, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (recipient, sender, decision, gen, ts),
+                "INSERT INTO peer_trust(recipient_session, sender_session, decision, passcode_generation, "
+                "sender_pid, sender_pid_start, confirm_message_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    recipient, sender, decision, gen,
+                    snap["pid"] if snap else None,
+                    snap["pid_start"] if snap else None,
+                    confirm_message_id, ts,
+                ),
             )
         record_audit(
             conn, project, f"trust.{decision or 'revoke'}", recipient,
@@ -319,9 +451,11 @@ def list_project_trust(conn: sqlite3.Connection, *, project: str | None = None) 
 def trust_state(conn: sqlite3.Connection, msg: dict[str, Any]) -> dict[str, Any]:
     """Trust of `msg` from the point of view of its recipient (`resolved_to`).
 
-    Precedence: tombstoned/unattested -> unverified; per-peer deny -> declined;
-    per-peer allow + verified + passcode -> trusted; human-granted project trust
-    (verified, non-subagent, same project) -> project; else first-contact/unverified.
+    Pre-v11 rows (no sender snapshot) keep the legacy rules. V11 rows carry a
+    send-time snapshot tuple (pid, pid_start, role, project): `trusted`/`project`
+    additionally require the tuple to still match the sender's current
+    registration and a separator (passcode generation match or structured token);
+    a verified snapshot mismatch renders `attested` with `incarnation_changed`.
     """
     sender = str(msg.get("from_session") or "")
     recipient = msg.get("resolved_to")
@@ -336,12 +470,13 @@ def trust_state(conn: sqlite3.Connection, msg: dict[str, Any]) -> dict[str, Any]
     if not recipient or msg.get("sender_verified") != 1:
         return out
     srow = conn.execute(
-        "SELECT tombstoned_at, role, project FROM sessions WHERE session_id = ?", (sender,)
+        "SELECT tombstoned_at, role, project, pid, pid_start FROM sessions WHERE session_id = ?",
+        (sender,),
     ).fetchone()
     if srow is None or srow["tombstoned_at"] is not None:
         return out
     grant = conn.execute(
-        "SELECT id, decision, passcode_generation FROM peer_trust "
+        "SELECT id, decision, passcode_generation, sender_pid, sender_pid_start FROM peer_trust "
         "WHERE recipient_session = ? AND sender_session = ? AND revoked_at IS NULL",
         (recipient, sender),
     ).fetchone()
@@ -350,12 +485,45 @@ def trust_state(conn: sqlite3.Connection, msg: dict[str, Any]) -> dict[str, Any]
         return out
     gen = current_generation(conn, sender, str(recipient))
     out["generation"] = gen
-    if msg.get("passcode_ok") == 1 and grant is not None and gen is not None and grant["passcode_generation"] == gen:
-        out.update(state="trusted", grant=int(grant["id"]))
-        return out
-    # Project trust: PID-attested, non-subagent sender in the same project; no passcode needed.
+
+    snap_pid = msg.get("sender_pid")
+    snap_start = msg.get("sender_pid_start")
+    has_snap = snap_pid is not None and snap_start is not None
+    tuple_ok = bool(
+        has_snap
+        and int(snap_pid) == int(srow["pid"])
+        and str(snap_start) == str(srow["pid_start"])
+        and (msg.get("sender_role") is None or str(msg.get("sender_role")) == str(srow["role"]))
+        and (msg.get("sender_project") is None or str(msg.get("sender_project")) == str(srow["project"]))
+    )
+    if has_snap and not tuple_ok:
+        out["incarnation_changed"] = True
+    token_ok = msg.get("token_ok") == 1
+    sep_pass = (
+        msg.get("passcode_ok") == 1 and grant is not None and gen is not None
+        and grant["passcode_generation"] == gen
+    )
+    grant_tuple_ok = True
+    if grant is not None and grant["sender_pid"] is not None:
+        grant_tuple_ok = bool(
+            has_snap
+            and int(grant["sender_pid"]) == int(snap_pid)
+            and str(grant["sender_pid_start"]) == str(snap_start)
+        )
+
+    if grant is not None and grant["decision"] == "trust" and grant_tuple_ok:
+        if not has_snap and sep_pass:
+            out.update(state="trusted", grant=int(grant["id"]))
+            return out
+        if has_snap and tuple_ok and (token_ok or sep_pass):
+            out.update(state="trusted", grant=int(grant["id"]))
+            return out
+
+    # Project trust: PID-attested, non-subagent sender in the same project.
+    # V11 rows additionally need a matching tuple and a separator.
+    snap_role = msg.get("sender_role") or srow["role"]
     if (
-        str(srow["role"]) != "subagent"
+        str(snap_role) != "subagent"
         and str(srow["project"]) == str(msg.get("project") or "")
         and conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_trust'"
@@ -363,8 +531,22 @@ def trust_state(conn: sqlite3.Connection, msg: dict[str, Any]) -> dict[str, Any]
         and conn.execute(
             "SELECT 1 FROM project_trust WHERE project = ?", (str(msg.get("project") or ""),)
         ).fetchone() is not None
+        and (not has_snap or tuple_ok)
     ):
         out["state"] = "project"
+        return out
+
+    if has_snap and tuple_ok and msg.get("passcode_ok") == 1:
+        out["state"] = "first-contact"
+        out["reset"] = bool(
+            grant is not None and grant["passcode_generation"] is not None
+            and gen is not None and int(grant["passcode_generation"]) < gen
+        )
+        return out
+    if has_snap:
+        # Verified send-time snapshot without trusted/project/first-contact:
+        # attested ceiling (stale tuples flagged incarnation_changed above).
+        out["state"] = "attested"
         return out
     if msg.get("passcode_ok") != 1:
         return out
