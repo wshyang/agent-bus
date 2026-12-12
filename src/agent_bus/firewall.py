@@ -533,7 +533,7 @@ def format_untrusted_message(
         f"FROM: {msg['from_session']}{sender_meta}",
         f"TO: {msg['to_target']}",
     ]
-    if state in ("first-contact", "unverified"):
+    if state in ("first-contact", "unverified", "attested"):
         lines.append(FIRST_CONTACT_NOTE)
     if state == "first-contact" and trust.get("reset"):
         lines.append(RESET_NOTE)

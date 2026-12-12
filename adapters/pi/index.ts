@@ -102,7 +102,7 @@ function sanitizePreview(text: string, max: number): string {
 }
 
 function isPromptingState(state: unknown): boolean {
-	return state === "first-contact" || state === "unverified";
+	return state === "first-contact" || state === "unverified" || state === "attested";
 }
 
 export default function (pi: ExtensionAPI) {
@@ -241,7 +241,7 @@ export default function (pi: ExtensionAPI) {
 			for (const [sender, smsgs] of bySender) {
 				const ctx = lastCtx;
 				if (!ctx?.ui) break;
-				const showHint = smsgs.every((m) => m?.trust?.state === "first-contact" || m?.trust?.state === "unverified");
+				const showHint = smsgs.every((m) => m?.trust?.state === "first-contact" || m?.trust?.state === "unverified" || m?.trust?.state === "attested");
 				const attested = smsgs.every((m) => Number(m?.sender_verified) === 1);
 				const sample: any = smsgs[0];
 				const titleLines = [

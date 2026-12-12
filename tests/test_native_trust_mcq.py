@@ -80,9 +80,11 @@ class _McqCase(unittest.TestCase):
 
 class PromptNoteTests(_McqCase):
     def test_unverified_state_carries_tool_named_note(self) -> None:
+        # V11: snapshot-verified sender without a trust separator renders
+        # "attested" (was "unverified" pre-v11); still promptable, note carried.
         mid = self._send(passcode=None)["id"]
         msg, rendered = self._rendered(mid)
-        self.assertEqual(msg["trust"]["state"], "unverified")
+        self.assertEqual(msg["trust"]["state"], "attested")
         self.assertIn("TRUST PROMPT:", rendered)
         self.assertIn(NOTE_MARK, rendered)
         self.assertIn("Never answer on the user's behalf", rendered)
@@ -124,7 +126,7 @@ class PromptNoteTests(_McqCase):
         digest = format_coalesced_digest(msgs, senders)
         self.assertEqual(digest.count("TRUST PROMPT:"), 1)  # only the unverified one
         states = {m["id"]: m["trust"]["state"] for m in msgs}
-        self.assertEqual(sorted(states.values()), ["trusted", "trusted", "unverified"])  # states are computed at fetch time
+        self.assertEqual(sorted(states.values()), ["attested", "trusted", "trusted"])  # states are computed at fetch time; unverified-from-C is attested under v11
 
 
 class RenderedAndMarkTests(_McqCase):
@@ -140,7 +142,7 @@ class RenderedAndMarkTests(_McqCase):
         self.assertEqual(payload["count"], 1)
         rendered = payload["messages"][0]["rendered"]
         self.assertIn(rendered, payload["digest"])
-        self.assertEqual(payload["messages"][0]["trust"]["state"], "unverified")
+        self.assertEqual(payload["messages"][0]["trust"]["state"], "attested")  # v11 snapshot ceiling, promptable like unverified
 
     def test_mark_ids_transitions_only_listed(self) -> None:
         id1 = self._send(passcode=None, subject="s1")["id"]
