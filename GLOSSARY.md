@@ -12,6 +12,10 @@ _Avoid_: agent-bus Session, bus daemon, plugin manager
 An independent AI coding runtime (such as `pi`, `claude`, `agy`, or `opencode`) hosting interactive or background coding conversations.
 _Avoid_: client, IDE, provider, tool wrapper
 
+**Sandboxed Harness**:
+A Harness whose Sessions cannot read files outside their registered `cwd` (currently `agy`; see `artifact-readability-guard`). To mark a new harness as sandboxed: add it to `RESTRICTED_HARNESSES` plus a registration-default test asserting `read_outside_cwd=false` for it.
+_Avoid_: restricted client, jailed agent
+
 **Session**:
 A single conversation instance within a Harness (`<harness>:<native_session_id>`) registered on the bus as an orchestrator, peer, or subagent-host.
 _Avoid_: worker node, agent process, connection
