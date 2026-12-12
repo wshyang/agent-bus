@@ -98,6 +98,11 @@ agent-bus daemon status  # lockfile + DAEMON_VERSION_DRIFT; no socket involved
 agent-bus daemon reap-peer <session_id> --epoch <n>   # enqueue bounded housekeeping (daemon re-verifies at execution)
 agent-bus gc --reap-hung [--dry-run]                  # human terminal only
 
+# Switch models on pi sessions (pi-only, schema v10); fleet form lists non-pi targets as rejected
+agent-bus model set openai/gpt-5.4 --to pi:<sid>     # explicit pi target
+agent-bus model set openai/gpt-5.4:high --project <slug>   # fleet: leader+--epoch for agents, human bypasses; exit 0 iff >=1 pi accepted, 2 if none, 6 STALE_EPOCH
+# `model applied|failed|cleared --generation <n>` are adapter-internal confirmations (attested self only)
+
 # Stream live cross-harness audit events or snapshot DB
 agent-bus watch
 agent-bus archive
@@ -115,6 +120,8 @@ Each session can block senders (`agent-bus block add|remove|list`) or switch to 
 Worker health is flag-and-notify only: sessions bind a worktree at `register`/`heartbeat --worktree <path>` (or via linked-worktree `cwd` auto-detection), and probes combine a bounded worktree mtime scan with a read-only 64 KB tail of pi/claude JSONL transcripts (offset cursor; shrink resets to EOF; partial lines held). Only structured error records are classified (`quota_429`, `out_of_credits`, `network_timeout`, `api_5xx`, `harness_error`) — raw transcript text is never stored. Edge-triggered `WORKER_STALLED` / `WORKER_LOG_ERROR` alerts go once to the live project leader; nothing is killed automatically. Disable log tailing with `agent-bus daemon start --no-probe-logs`.
 
 Bounded housekeeping (opt-in, off by default) lets a live project leader enqueue `daemon reap-peer <session_id> --epoch <n>`, `daemon prune-worktree <name> --merged-into <ref> --epoch <n>`, and `daemon prune-targets --project <slug> --epoch <n> [--dry-run]`; enqueueing prints a request id and executes nothing. The human enables execution at `daemon start` with `--allow-leader-reap` / `--allow-leader-cleanup` (plus `--reap-grace-seconds`, `--stale-target-hours`). Because `daemon_requests` rows are unauthenticated same-uid DB writes, the daemon re-verifies at execution time: live leader holder + exact epoch + non-subagent role, same-project `pi`/`claude`/`opencode` target (never `agy`, never a pid shared with another live session), positive `pid_start` equality and allowlisted `comm`. Reap is two-tick (`SIGTERM`, re-verify on a later tick, then single-PID `SIGKILL`; pid reuse aborts), worktree pruning only removes clean merged linked worktrees (never the primary checkout), and target pruning only deletes stale non-symlink `target/` dirs in linked worktrees. Outcomes return as `system:daemon` notices. Human terminals can also run `gc --reap-hung [--project <slug>] [--dry-run]` and `gc --prune-targets --project <slug> [--older-than-hours 24] [--dry-run]` directly (agents get `HUMAN_ONLY`).
+
+Fleet model switch (schema v10) is **pi-only**: `agent-bus model set <provider>/<model-id>[:<thinking>] [--to <session|@alias>] [--project <slug>] [--epoch <n>]` records generation-versioned desired state (`desired_model*`) and spools a `set_model` post_action; `sessions.model` changes only when the target pi adapter confirms `model applied` (self-only, attested; `model failed --reason MODEL_NOT_FOUND|NO_AUTH` retains desired state and blocks same-generation retry; manual `/model` sends `model cleared`). Non-pi targets (incl. pi subagents, incl. via `@alias`) are `MODEL_SWITCH_UNSUPPORTED` — stored nowhere; fleet form lists each as a rejected entry and exits 0 iff at least one pi target accepted (2 if none, 6 on `STALE_EPOCH`). Agent switches to others/fleet need the live leader lease + exact `--epoch` (`human:*` bypasses; attested self-switch exempt; `mode='orchestrator'` grants nothing). Stopped/listen-off pi targets are `pending_resume` and reconcile on `/bus-listen`.
 
 ## Verification & Audit
 

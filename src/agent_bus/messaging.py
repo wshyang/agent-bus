@@ -27,13 +27,16 @@ from .firewall import (
     COMPACT_HARNESSES,
     FirewallError,
     check_compact_target,
+    check_model_switch_target,
     compact_claimable,
     compute_idempotency_hash,
     extract_mentions,
     format_coalesced_digest,
     parse_target,
     stage_artifact,
+    split_model_thinking,
     validate_envelope,
+    validate_model_switch_ref,
 )
 from .identity import (
     model_matches,
@@ -43,7 +46,7 @@ from .identity import (
     validate_model,
     validate_role,
 )
-from .leader import get_leader_status, renew_leader_if_held, verify_leader_epoch
+from .leader import StaleEpochError, get_leader_status, renew_leader_if_held, verify_leader_epoch
 from .liveness import is_pid_alive, reap_stale
 from .paths import _git_stdout, detect_project, normalize_project, spool_path
 from .spool import (
@@ -56,7 +59,7 @@ from .spool import (
     touch_spool,
 )
 from .tombstone import SessionStores, tombstone_dead_sessions
-from .trust import annotate_trust, audit_mismatch, check_passcode_tx, owns_caller
+from .trust import _require_caller, _require_human_only, annotate_trust, audit_mismatch, check_passcode_tx, owns_caller
 from .worktrees import remove_worktree_tx
 
 
@@ -301,9 +304,11 @@ def register_session(
 
         reclaimed_from: str | None = None
         inherited_pack_id: str | None = None
+        inherited_desired: tuple[str | None, int, int] | None = None
         if clean_alias:
             conflict = conn.execute(
-                "SELECT session_id, status, last_context_pack_id FROM sessions "
+                "SELECT session_id, status, last_context_pack_id, desired_model, desired_model_gen, "
+                "desired_model_failed_gen FROM sessions "
                 "WHERE project = ? AND alias = ? AND status != 'offline' AND session_id != ?",
                 (eff_project, clean_alias, session_id),
             ).fetchone()
@@ -315,9 +320,16 @@ def register_session(
                     )
                 reclaimed_from = str(conflict["session_id"])
                 inherited_pack_id = conflict["last_context_pack_id"]
+                if "desired_model" in conflict.keys():
+                    inherited_desired = (
+                        conflict["desired_model"],
+                        int(conflict["desired_model_gen"] or 0),
+                        int(conflict["desired_model_failed_gen"] or 0),
+                    )
 
         existing = conn.execute(
-            "SELECT registered_at, last_context_pack_id, pid, pid_start, auto_compact FROM sessions WHERE session_id = ?",
+            "SELECT registered_at, last_context_pack_id, pid, pid_start, auto_compact, desired_model, "
+            "desired_model_gen, desired_model_failed_gen FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         if (
@@ -335,6 +347,14 @@ def register_session(
         if not inherited_pack_id and existing is not None:
             inherited_pack_id = existing["last_context_pack_id"]
 
+        if inherited_desired is not None:
+            eff_desired_model, eff_desired_gen, eff_desired_failed_gen = inherited_desired
+        elif existing is not None and "desired_model" in existing.keys():
+            eff_desired_model = existing["desired_model"]
+            eff_desired_gen = int(existing["desired_model_gen"] or 0)
+            eff_desired_failed_gen = int(existing["desired_model_failed_gen"] or 0)
+        else:
+            eff_desired_model, eff_desired_gen, eff_desired_failed_gen = None, 0, 0
         eff_auto_compact = (
             (1 if auto_compact else 0) if auto_compact is not None
             else (int(existing["auto_compact"]) if existing is not None and "auto_compact" in existing.keys() else 0)
@@ -342,14 +362,17 @@ def register_session(
         conn.execute(
             "INSERT INTO sessions(session_id, harness, native_session_id, alias, role, mode, "
             "project, cwd, worktree_path, pid, pid_start, listen_mode, status, model, stopped_at, resume_ttl, "
-            "last_context_pack_id, auto_compact, last_seen, registered_at, meta_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, NULL, ?, ?, ?, ?, ?, ?) "
+            "last_context_pack_id, auto_compact, desired_model, desired_model_gen, desired_model_failed_gen, "
+            "last_seen, registered_at, meta_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(session_id) DO UPDATE SET "
             "alias = COALESCE(excluded.alias, sessions.alias), "
             "role = excluded.role, mode = excluded.mode, project = excluded.project, "
             "cwd = excluded.cwd, worktree_path = COALESCE(excluded.worktree_path, sessions.worktree_path), "
             "pid = excluded.pid, pid_start = excluded.pid_start, "
             "listen_mode = excluded.listen_mode, status = 'online', auto_compact = excluded.auto_compact, "
+            "desired_model = excluded.desired_model, desired_model_gen = excluded.desired_model_gen, "
+            "desired_model_failed_gen = excluded.desired_model_failed_gen, "
             "model = COALESCE(excluded.model, sessions.model), "
             "quota_reason = NULL, paused_at = NULL, resume_after = NULL, "
             "stopped_at = NULL, resume_ttl = excluded.resume_ttl, "
@@ -372,6 +395,9 @@ def register_session(
                 resume_ttl,
                 inherited_pack_id,
                 eff_auto_compact,
+                eff_desired_model,
+                eff_desired_gen,
+                eff_desired_failed_gen,
                 ts,
                 reg_at,
                 meta_json,
@@ -487,6 +513,188 @@ def register_session(
     if resume_brief is not None:
         out["resume_brief"] = resume_brief
     return out
+
+
+def request_model_switch(
+    conn: sqlite3.Connection,
+    *,
+    from_session: str,
+    model: str,
+    project: str | None = None,
+    to: str | None = None,
+    epoch: int | None = None,
+    caller_verified: bool | None = None,
+    now: int | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Record a desired model for pi targets; non-pi targets fail closed (never skipped)."""
+    clean_model = validate_model_switch_ref(model)  # before any DB/spool write
+    ts = int(time.time()) if now is None else now
+    is_human = from_session.startswith("human:")
+    if is_human:
+        _require_human_only(from_session)
+        eff_project = normalize_project(project) if project else detect_project()
+    else:
+        if caller_verified is not True:
+            raise FirewallError("MODEL_SWITCH_FORBIDDEN", "model set requires a PID-attested caller or human:*")
+        caller_row = conn.execute("SELECT * FROM sessions WHERE session_id = ?", (from_session,)).fetchone()
+        if caller_row is None:
+            raise FirewallError("MODEL_SWITCH_FORBIDDEN", f"unknown caller session {from_session!r}")
+        caller_project = str(caller_row["project"])
+        if project and normalize_project(project) != caller_project:
+            raise FirewallError("CROSS_PROJECT", f"agent caller may only target its own project {caller_project!r}")
+        eff_project = caller_project
+
+    explicit = to is not None and str(to).strip() != ""
+    if explicit:
+        raw_target = str(to).strip()
+        row = None
+        if raw_target.startswith("@"):
+            try:
+                alias = validate_alias(raw_target[1:])
+            except ValueError:
+                alias = None
+            if alias:
+                row = conn.execute(
+                    "SELECT * FROM sessions WHERE project = ? AND alias = ? "
+                    "ORDER BY CASE WHEN status != 'offline' THEN 0 ELSE 1 END, last_seen DESC LIMIT 1",
+                    (eff_project, alias),
+                ).fetchone()
+        else:
+            try:
+                harness, native_id = parse_session_id(raw_target)
+            except ValueError:
+                harness = None
+            if harness:
+                row = conn.execute(
+                    "SELECT * FROM sessions WHERE session_id = ?", (f"{harness}:{native_id}",)
+                ).fetchone()
+                if row is not None and str(row["project"]) != eff_project:
+                    row = None
+        if row is None:
+            raise FirewallError("MODEL_SWITCH_UNREACHABLE", f"no session {raw_target!r} in project {eff_project!r}")
+        candidate_rows = [dict(row)]
+    else:
+        candidate_rows = [
+            dict(r) for r in conn.execute("SELECT * FROM sessions WHERE project = ? ORDER BY session_id", (eff_project,))
+        ]
+
+    accepted: list[tuple[dict[str, Any], str]] = []
+    rejected: list[dict[str, Any]] = []
+    for cand in candidate_rows:
+        sid = str(cand["session_id"])
+        entry_alias = cand.get("alias")
+        try:
+            check_model_switch_target(harness=str(cand["harness"]), role=str(cand["role"]))
+        except FirewallError as exc:
+            if explicit:
+                raise
+            rejected.append({"session": sid, "alias": entry_alias, "status": "rejected", "code": exc.code})
+            continue
+        if str(cand["status"]) == "offline":
+            err = FirewallError("MODEL_SWITCH_UNREACHABLE", f"session {sid} is offline with no resume slot")
+            if explicit:
+                raise err
+            rejected.append({"session": sid, "alias": entry_alias, "status": "rejected", "code": err.code})
+            continue
+        if sid != from_session:
+            decision = evaluate_sender_filter(
+                conn, recipient_session=sid, sender_session=from_session,
+                sender_verified=caller_verified, project=eff_project, now=ts,
+            )
+            if decision.action != "allow":
+                if explicit:
+                    raise FirewallError("MODEL_SWITCH_FORBIDDEN", f"sender filter {decision.action} by {sid} blocks this switch")
+                rejected.append({"session": sid, "alias": entry_alias, "status": "rejected", "code": "FILTERED"})
+                continue
+        status = "pending_resume" if str(cand["status"]) == "stopped" or str(cand["listen_mode"]) == "off" else "queued"
+        accepted.append((cand, status))
+
+    result_epoch = epoch
+    if not is_human:
+        self_only = len(accepted) == 1 and str(accepted[0][0]["session_id"]) == from_session
+        if not self_only:
+            leader = get_leader_status(conn, eff_project, ts)
+            if leader is None or not leader.get("alive"):
+                raise FirewallError("MODEL_SWITCH_FORBIDDEN", "no live project leader; agent model switches for other sessions require one")
+            if str(leader["holder_session_id"]) != from_session or epoch is None or int(epoch) != int(leader["epoch"]):
+                raise StaleEpochError(eff_project, int(epoch) if epoch is not None else -1, int(leader["epoch"]), str(leader["holder_session_id"]))
+            result_epoch = int(leader["epoch"])
+
+    entries: list[dict[str, Any]] = list(rejected)
+    with immediate_tx(conn):
+        for cand, status in accepted:
+            sid = str(cand["session_id"])
+            fresh = conn.execute("SELECT desired_model_gen FROM sessions WHERE session_id = ?", (sid,)).fetchone()
+            gen = (int(fresh["desired_model_gen"] or 0) + 1) if fresh else 1
+            conn.execute(
+                "UPDATE sessions SET desired_model = ?, desired_model_gen = ? WHERE session_id = ?",
+                (clean_model, gen, sid),
+            )
+            append_spool(
+                sid,
+                {"id": f"{sid}:modelset:{gen}", "post_action": "set_model", "model": clean_model,
+                 "generation": gen, "from_session": from_session, "priority": "normal", "created_at": ts},
+                root, conn=conn,
+            )
+            record_audit(conn, eff_project, "model.set_requested", from_session,
+                         f"model switch requested for {sid}: {clean_model} (gen {gen})",
+                         {"session_id": sid, "model": clean_model, "generation": gen, "status": status}, ts)
+            entries.append({"session": sid, "alias": cand.get("alias"), "status": status, "generation": gen})
+    entries.sort(key=lambda e: str(e["session"]))
+    return {"model": clean_model, "project": eff_project, "epoch": result_epoch, "targets": entries}
+
+
+def _model_confirm_row(conn: sqlite3.Connection, session_id: str, generation: int, caller_verified: bool | None) -> sqlite3.Row:
+    _require_caller(caller_verified, session_id)
+    row = conn.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if row is None:
+        raise FirewallError("MODEL_SWITCH_UNREACHABLE", f"unknown session {session_id!r}")
+    if int(generation) > int(row["desired_model_gen"] or 0):
+        raise FirewallError("MODEL_SWITCH_STALE", f"generation {generation} is ahead of desired_model_gen {row['desired_model_gen']}")
+    return row
+
+
+def confirm_model_applied(conn: sqlite3.Connection, *, session_id: str, generation: int, model: str | None = None, caller_verified: bool | None = None, now: int | None = None) -> dict[str, Any]:
+    ts = int(time.time()) if now is None else now
+    gen = int(generation)
+    with immediate_tx(conn):
+        row = _model_confirm_row(conn, session_id, gen, caller_verified)
+        if gen < int(row["desired_model_gen"] or 0):
+            return {"status": "stale", "session_id": session_id, "generation": gen}
+        actual = validate_model(model, allow_wildcard=False) if model else None
+        if not actual:
+            actual = split_model_thinking(str(row["desired_model"] or ""))[0] or row["model"]
+        conn.execute("UPDATE sessions SET model = ?, desired_model = NULL WHERE session_id = ?", (actual, session_id))
+        record_audit(conn, str(row["project"]), "model.applied", session_id,
+                     f"{session_id} applied model {actual} (gen {gen})", {"generation": gen, "model": actual}, ts)
+        return {"status": "applied", "session_id": session_id, "generation": gen, "model": actual}
+
+
+def confirm_model_failed(conn: sqlite3.Connection, *, session_id: str, generation: int, reason: str, caller_verified: bool | None = None, now: int | None = None) -> dict[str, Any]:
+    ts = int(time.time()) if now is None else now
+    gen = int(generation)
+    with immediate_tx(conn):
+        row = _model_confirm_row(conn, session_id, gen, caller_verified)
+        if gen < int(row["desired_model_gen"] or 0):
+            return {"status": "stale", "session_id": session_id, "generation": gen}
+        conn.execute("UPDATE sessions SET desired_model_failed_gen = ? WHERE session_id = ?", (gen, session_id))
+        record_audit(conn, str(row["project"]), "model.failed", session_id,
+                     f"{session_id} failed model switch (gen {gen}): {reason}", {"generation": gen, "reason": reason}, ts)
+        return {"status": "failed", "session_id": session_id, "generation": gen, "reason": reason}
+
+
+def confirm_model_cleared(conn: sqlite3.Connection, *, session_id: str, generation: int, caller_verified: bool | None = None, now: int | None = None) -> dict[str, Any]:
+    ts = int(time.time()) if now is None else now
+    gen = int(generation)
+    with immediate_tx(conn):
+        row = _model_confirm_row(conn, session_id, gen, caller_verified)
+        if gen < int(row["desired_model_gen"] or 0):
+            return {"status": "stale", "session_id": session_id, "generation": gen}
+        conn.execute("UPDATE sessions SET desired_model = NULL WHERE session_id = ?", (session_id,))
+        record_audit(conn, str(row["project"]), "model.manual_override", session_id,
+                     f"{session_id} cleared pending model switch (gen {gen})", {"generation": gen}, ts)
+        return {"status": "cleared", "session_id": session_id, "generation": gen}
 
 
 def deregister_session(

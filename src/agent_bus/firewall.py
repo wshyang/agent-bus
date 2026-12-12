@@ -128,6 +128,42 @@ def check_compact_target(*, kind: str, target_type: str, harness: str | None) ->
     )
 
 
+MODEL_SWITCH_HARNESSES = frozenset({"pi"})
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def split_model_thinking(model: str) -> tuple[str, str | None]:
+    """Split a trailing `:thinking` level off a model ref, only when it is a known pi level."""
+    base, sep, suffix = str(model).rpartition(":")
+    if sep and suffix in THINKING_LEVELS:
+        return base, suffix
+    return str(model), None
+
+
+def validate_model_switch_ref(model: str) -> str:
+    """Synchronous `<provider>/<model-id>[:thinking]` validation; raises INVALID_MODEL."""
+    try:
+        value = validate_model(model, allow_wildcard=False)
+    except ValueError as exc:
+        raise FirewallError("INVALID_MODEL", str(exc)) from exc
+    if not value or "/" not in value:
+        raise FirewallError("INVALID_MODEL", f"Model {model!r} must be <provider>/<model-id>[:thinking]")
+    base, _level = split_model_thinking(value)
+    provider, _, base_id = base.partition("/")
+    if not provider or not base_id:
+        raise FirewallError("INVALID_MODEL", f"Model {model!r} must be <provider>/<model-id>[:thinking]")
+    return value
+
+
+def check_model_switch_target(*, harness: str, role: str | None) -> None:
+    """Pi-only capability rule: non-pi harnesses and pi subagents are hard errors."""
+    if harness not in MODEL_SWITCH_HARNESSES or role == "subagent":
+        raise FirewallError(
+            "MODEL_SWITCH_UNSUPPORTED",
+            f"Model switch is pi-only (non-subagent); target harness={harness!r} role={role!r} is unsupported",
+        )
+
+
 def compute_idempotency_hash(payload: dict[str, Any]) -> str:
     canonical = json.dumps(payload, separators=(",", ":"), sort_keys=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

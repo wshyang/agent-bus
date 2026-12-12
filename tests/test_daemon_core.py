@@ -138,7 +138,7 @@ class SchemaDaemonTests(_DaemonCase):
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(sessions)")}
         tables = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         ver = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
-        self.assertEqual((SCHEMA_VERSION, ver), (9, 9))
+        self.assertEqual((SCHEMA_VERSION, ver), (10, 10))
         self.assertIn("worktree_path", cols)
         self.assertIn("daemon_requests", tables)
         self.assertIn("session_health", tables)
@@ -157,7 +157,8 @@ class SchemaDaemonTests(_DaemonCase):
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
             conn.close()
-        self.assertEqual(ver, 9)
+        self.assertEqual(ver, 10)
+        self.assertIn("desired_model", cols)
         self.assertIn("worktree_path", cols)
         self.assertIn("daemon_requests", tables)
         self.assertIn("session_health", tables)
