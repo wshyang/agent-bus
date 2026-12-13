@@ -6,6 +6,7 @@ Runs against a temp HOME, a temp bus dir, and fake harness CLIs that only log th
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,10 @@ class InstallerTest(unittest.TestCase):
         self.fakebin.mkdir()
         self.log = tmp / "calls.log"
         (self.fakebin / "python3").symlink_to(sys.executable)
+        # Shipped bins are Node launchers (TS port); the scrubbed PATH needs node.
+        _node = shutil.which("node")
+        if _node:
+            (self.fakebin / "node").symlink_to(_node)
         self.env = {
             "HOME": str(self.home),
             "PATH": f"{self.fakebin}:/usr/bin:/bin",

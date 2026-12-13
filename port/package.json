@@ -1,0 +1,17 @@
+{
+  "name": "agent-bus-ts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "description": "Greenfield TypeScript port of agent-bus (matches Python spec in ../src/agent_bus, schema v14). Zero runtime dependencies; erasable-syntax TS run directly by Node >=24 type stripping.",
+  "scripts": {
+    "smoke": "node -e \"await import('./src/cli.ts'); console.log('cli import ok')\""
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}

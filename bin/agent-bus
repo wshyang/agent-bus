@@ -1,7 +1,11 @@
-#!/usr/bin/env python3
-"""Executable entry point for agent-bus (pure Python 3 stdlib, zero external deps)."""
-
-from __future__ import annotations
+#!/usr/bin/env node
+0//1;"""
+/*
+//"""
+# TypeScript port entry: the shipped runtime is port/src/cli.ts (Node >= 24).
+# This file is a JS/Python polyglot: executed directly (shebang) it runs the
+# TS port; run via `python3 bin/agent-bus` it runs the original Python
+# implementation below (retained as reference/fallback).
 
 import sys
 from pathlib import Path
@@ -14,3 +18,21 @@ from agent_bus.cli import main  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(main())
+"""
+*/
+const _launch = async () => {
+  try {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const url = await import("node:url");
+    const self = fs.realpathSync(process.argv[1]);
+    const cli = path.join(path.dirname(self), "..", "port", "src", "cli.ts");
+    const mod = await import(url.pathToFileURL(cli).href);
+    process.exitCode = await mod.main(process.argv.slice(2));
+  } catch (err) {
+    console.error(err && err.stack ? err.stack : String(err));
+    process.exitCode = 1;
+  }
+};
+void _launch();
+//"""
