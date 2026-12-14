@@ -50,14 +50,20 @@ import {
 import { buildContext } from "./context.ts";
 import { NOTIFY_EVENTS, registerNotifyRaw } from "./events.ts";
 
-// Deadline scope (M5-remainder): bounds the factory execution /
-// registration window only. The staged entry module import above
-// the race is NOT deadline-bounded (bounded instead by the staged
-// file-size cap and local FS), and an async factory that outlives
-// the deadline cannot be cancelled in-process — after the race
-// rejects, its staged registrations are discarded, `settled`
-// refuses late registration, and the orphaned promise's eventual
-// rejection is observed by the race (no unhandled rejection).
+// Deadline scope (M5-remainder, cooperative only): the timer
+// applies only when it wins the Promise.race — it can fire only
+// while the factory yields to the event loop, at which point
+// `settled` refuses registration at the registration points. A
+// factory that blocks without yielding is not preempted: the
+// timer cannot fire, startup stalls, and it may still register
+// after the deadline in wall-clock terms. The staged entry
+// module import/eval above the race is NOT deadline-bounded
+// (bounded instead by the staged file-size cap and local FS),
+// and an async factory that outlives the deadline cannot be
+// cancelled in-process — after the race rejects, its staged
+// registrations are discarded and the orphaned promise's
+// eventual rejection is observed by the race (no unhandled
+// rejection).
 export const LOAD_DEADLINE_MS = 5000;
 const MAX_FILE_BYTES = 2_000_000;
 const EXTERNAL_CAPABILITIES: readonly Capability[] = [

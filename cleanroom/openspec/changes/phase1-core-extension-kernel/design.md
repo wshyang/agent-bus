@@ -101,7 +101,7 @@ What derives from it:
 - **Read/write**: `access` replaces `reads` and the auto-ack derivation at `service.ts:444`.
 - **Mode fence**: `modes` replaces the regex. A refusal reads "managed workflow disabled" or "standalone only" and happens before scope and handler.
 - **Scope allowlists**: `scopes` replaces `who.kind === "view"`/`"adapter"` lists. Adapter `inbox` is `read-form` (today's `!a["auto-ack"]`).
-- **MCP**: `tools/list` comes from `mcp`-flagged defs that the caller's kind may call, with `inputSchema = z.toJSONSchema(def.args)` and annotations from `access`. Writes need an explicit `op` (ticket 20).
+- **MCP**: `tools/list` comes from `mcp`-flagged defs that the caller's kind may call, with `inputSchema = z.toJSONSchema(transportShape)` — the preserved transport schema built from the transport contract (`src/mcp.ts`), not raw `z.toJSONSchema(def.args)` — and annotations from `access`. Building that shape checks every contract field except the transport-only `op` exists in `def.args`; for legacy actions `assertLegacyCompat` then guards the generated transport schema and the domain schema (`z.toJSONSchema(def.args)`) against `legacyFrozen` (exact required set, identical frozen-field properties and primitive types, new fields only as optional additions). Writes need an explicit `op` (ticket 20).
 - **Supervisor**: `bin/extensions.ts` validates frames through the registry, and the package grant is intersected with `allowed("adapter")`/`allowed("view")`.
 
 Checkpoint 1 defaults: every arg schema is `z.strictObject` of optional non-empty strings plus `z.literal("true")` flags, the same checks as `validate()` (`commands.ts:87-100`). Typed coercion comes later, per command.
