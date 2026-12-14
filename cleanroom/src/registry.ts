@@ -129,6 +129,7 @@ export const defs: readonly CommandDef[] = [
     access: "read",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full", adapter: "full" },
+    mcp: { description: "Show the caller's peer record" },
   },
   {
     action: "heartbeat",
@@ -158,6 +159,7 @@ export const defs: readonly CommandDef[] = [
     access: "write",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { tool: "quota_pause", description: "Pause push delivery to the caller" },
   },
   {
     action: "quota.resume",
@@ -167,6 +169,7 @@ export const defs: readonly CommandDef[] = [
     access: "write",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { tool: "quota_resume", description: "Resume push delivery to the caller" },
   },
   {
     action: "listen",
@@ -178,6 +181,7 @@ export const defs: readonly CommandDef[] = [
     access: "write",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { description: "Turn push hints on or off for the caller" },
   },
   {
     action: "peers",
@@ -187,6 +191,7 @@ export const defs: readonly CommandDef[] = [
     access: "read",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { description: "List project peers" },
   },
   {
     action: "status",
@@ -269,6 +274,7 @@ export const defs: readonly CommandDef[] = [
     access: "write",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { description: "Reply to a message by id" },
   },
   {
     action: "post",
@@ -284,6 +290,7 @@ export const defs: readonly CommandDef[] = [
     access: "write",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { description: "Post a message to the project board" },
   },
   {
     action: "inbox",
@@ -314,6 +321,7 @@ export const defs: readonly CommandDef[] = [
     access: "read",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { description: "List project board messages" },
   },
   {
     action: "thread",
@@ -327,6 +335,7 @@ export const defs: readonly CommandDef[] = [
     access: "read",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { description: "List messages in a thread" },
   },
   {
     action: "ack",
@@ -412,6 +421,7 @@ export const defs: readonly CommandDef[] = [
     access: "read",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { tool: "block_list", description: "List senders blocked by the caller" },
   },
   {
     action: "allowlist.set",
@@ -463,6 +473,7 @@ export const defs: readonly CommandDef[] = [
     access: "read",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { tool: "allowlist_list", description: "List the caller's sender allowlist" },
   },
   {
     action: "trust.add",
@@ -517,6 +528,7 @@ export const defs: readonly CommandDef[] = [
     access: "read",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
+    mcp: { tool: "trust_list", description: "List the caller's trust state" },
   },
   {
     action: "attest.mint",
@@ -931,6 +943,20 @@ export const defs: readonly CommandDef[] = [
     access: "read",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full", adapter: "full" },
+  },
+  {
+    // Metadata only until kernel wait (task 4.1): CLI and MCP poll inbox.
+    action: "wait",
+    owner: "kernel",
+    args: z.strictObject({
+      "timeout": z.string().min(1).optional(),
+      "parent": z.string().min(1).optional(),
+    }),
+    positional: ["timeout", "parent"],
+    access: "read",
+    modes: { standalone: true, managed: true },
+    scopes: { owner: "full", session: "full" },
+    mcp: { description: "Wait for caller-visible mail" },
   },
   {
     action: "view.revoke",

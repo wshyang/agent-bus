@@ -97,8 +97,8 @@ async function run() {
     }
   }
   if (k === "mcp") {
-    check(c.mode === "managed" && c.kind === "session");
-    return mcp(call);
+    check(c.kind === "session" || c.kind === "owner");
+    return mcp(call, c.kind);
   }
   if (k === "wait") {
     const until = performance.now() + num(a["timeout"], 300, 0) * 1000;
