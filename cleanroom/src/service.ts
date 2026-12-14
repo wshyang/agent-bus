@@ -386,27 +386,18 @@ export function service(
     const invoke = (): Data => {
       if (store.m.mode === "managed")
         check(
-          !registry.fenced("managed", a).has(k),
+          registry.permitsMode(k, "managed", a),
           "managed workflow disabled",
         );
       const who = scope(store, token, a["project"] ?? "");
-      if (who.kind === "view") check(k === "projection", "projection only");
-      if (who.kind === "adapter")
-        check(
-          [
-            "status",
-            "inbox",
-            "send",
-            "ack",
-            "heartbeat",
-            "whoami",
-            "attest.mint",
-            "demand",
-            "signal",
-            "publish",
-          ].includes(k) && !a["auto-ack"],
-          "adapter scope",
-        );
+      check(
+        registry.permitsScope(k, who.kind, a),
+        who.kind === "view"
+          ? "projection only"
+          : who.kind === "adapter"
+            ? "adapter scope"
+            : "denied",
+      );
       const row = db
         .prepare("SELECT body FROM project WHERE name=?")
         .get(who.project);
