@@ -37,7 +37,8 @@ export const sid = z
 export const digest = z.string().regex(/^[0-9a-f]{64}$/);
 export const mode = z.enum(["standalone", "managed"]);
 export const marker = z.strictObject({
-  schema: z.literal(1),
+  // Schema 2 (task 5.6): State gained per-extension ext slices.
+  schema: z.literal(2),
   phase: z.enum(["INITIALIZING", "READY"]),
   mode,
   root: name,

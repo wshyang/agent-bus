@@ -21,12 +21,10 @@ import {
   digest,
   fail,
   hash,
-  id,
   json,
   modeOk,
   uidOk,
 } from "../common.ts";
-import type { Context } from "../domain.ts";
 import {
   defs as staticDefs,
   freezeRegistry,
@@ -37,13 +35,12 @@ import {
 import {
   API_VERSION,
   type Capability,
-  type CommandContext,
   type ExtensionApi,
   type Factory,
   type Log,
   type Manifest,
-  type Snapshot,
 } from "./api.ts";
+import { buildContext } from "./context.ts";
 
 export const LOAD_DEADLINE_MS = 5000;
 const MAX_FILE_BYTES = 2_000_000;
@@ -58,7 +55,6 @@ const NOOP_LOG: Log = {
   warn() {},
   error() {},
 };
-const EMPTY_VIEW: Snapshot = Object.freeze({});
 
 export type LoadEntry = {
   name: string;
@@ -137,27 +133,6 @@ function safeDir(path: string): boolean {
   } catch {
     return false;
   }
-}
-
-function commandContext(
-  c: Context,
-  mode: "standalone" | "managed",
-): CommandContext {
-  return {
-    caller: {
-      principal: c.caller.principal,
-      kind: c.caller.kind,
-      project: c.caller.project,
-      session: c.caller.session,
-      verified: c.caller.verified,
-    },
-    mode,
-    clock: c.clock,
-    newId: () => id(),
-    view: EMPTY_VIEW,
-    emit: () => {},
-    fail: (message, code) => fail(message, code),
-  };
 }
 
 const dataSchema = z.record(z.string(), z.json());
@@ -282,10 +257,15 @@ async function loadExternal(
         handler: (c, args) => {
           // Args were validated by the kernel pipeline; parse again
           // here so the external handler sees its schema's output.
-          const r: unknown = extHandler(
-            commandContext(c, mode),
-            def.args.parse(args),
-          );
+          // The handler context is the full task-5.6 builder: frozen
+          // redacted snapshot, MailOps/OwnState/CoreOps over the
+          // transaction draft, effects recorded per applied op.
+          const built = buildContext(c, {
+            owner: s.name,
+            mode,
+            capabilities: s.manifest.capabilities,
+          });
+          const r: unknown = extHandler(built.context, def.args.parse(args));
           // A thenable counts as an extension fault (design D6):
           // refuse inside the transaction so nothing is stored.
           if (
@@ -294,6 +274,12 @@ async function loadExternal(
             "then" in r
           )
             fail(`extension fault: ${s.name} handler returned a promise`);
+          // A rejected op rolls the whole transaction back (design
+          // D3), even if the handler caught it and returned normally.
+          if (built.failed !== null)
+            fail(
+              `extension fault: ${s.name} rejected op rolled back: ${built.failed}`,
+            );
           return dataSchema.parse(r);
         },
       });

@@ -1,0 +1,473 @@
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { owner } from "../src/common.ts";
+import {
+  empty,
+  peer as peerSchema,
+  type Context,
+  type Mail,
+  type Peer,
+} from "../src/domain.ts";
+import { OWN_STATE_CAP_BYTES, buildContext } from "../src/ext/context.ts";
+import { lab, ready } from "./util.ts";
+
+// Task 5.6 handler context: frozen redacted snapshot, MailOps,
+// OwnState cap, CoreOps section ownership, effects and atomic
+// rollback. Unit tests drive buildContext directly; the dual-mode
+// fixture drives a staged external through both front doors.
+
+const START = owner(String(process.pid));
+const at = 1000;
+
+function mkPeer(over: Partial<Peer> = {}): Peer {
+  return peerSchema.parse({
+    id: "pi:x",
+    alias: "a",
+    source: "test",
+    grant: "grant-v",
+    observation: "obs-v",
+    adapter: "pi",
+    inc: "inc-a",
+    pid: String(process.pid),
+    start: START,
+    role: "dev",
+    vendor: "pi",
+    seen: at,
+    stopped: 0,
+    paused: false,
+    busy: false,
+    listen: true,
+    nested: false,
+    block: [],
+    allow: null,
+    trust: [],
+    deny: [],
+    model: "",
+    desired: "",
+    generation: 1,
+    ...over,
+  });
+}
+
+function mkMail(over: Partial<Mail> = {}): Mail {
+  return {
+    id: "m1",
+    from: "claude:y",
+    at: 900,
+    to: "pi:x",
+    subject: "s",
+    body: "for-a",
+    kind: "notice",
+    priority: "normal",
+    thread: "m1",
+    parent: null,
+    recipients: ["pi:x"],
+    ack: [],
+    delivered: [],
+    muted: [],
+    granted: [],
+    attested: false,
+    claim: "",
+    until: 0,
+    cancelled: false,
+    artifact: "",
+    batch: "",
+    ...over,
+  };
+}
+
+function fakeCtx() {
+  const me = mkPeer({
+    pid: "sentinel-pid",
+    start: "e".repeat(64),
+    grant: "sentinel-grant",
+    observation: "sentinel-obs",
+    adapter: "sentinel-adapter",
+    inc: "sentinel-inc",
+  });
+  const other = mkPeer({ id: "claude:y", alias: "b", inc: "inc-b" });
+  const s = empty();
+  s.peers = [me, other];
+  s.messages = [
+    mkMail(),
+    mkMail({ id: "m2", thread: "m2", to: "board:lab", body: "board-post", recipients: [] }),
+    mkMail({ id: "m3", thread: "m3", to: "opencode:z", body: "hidden", recipients: ["opencode:z"] }),
+  ];
+  s.ext = { "acme.ext": { mine: 1 }, "other.ext": { secret: 2 } };
+  const hints: string[] = [];
+  const c: Context = {
+    s,
+    who: {
+      project: "lab",
+      principal: "pi:x",
+      kind: "session",
+      session: "sentinel-inc",
+      inc: "sentinel-inc",
+      package: "pkg",
+      generation: "1",
+    },
+    caller: {
+      principal: "pi:x",
+      kind: "session",
+      project: "lab",
+      session: "sentinel-inc",
+      verified: true,
+    },
+    me,
+    at,
+    clock: { now: at, mono: at },
+    cmd: { action: "acme.ext.ping", op: "op1", args: {} },
+    hint: (t, r) => {
+      hints.push(`${t}:${r}`);
+    },
+    pledge: () => {},
+    consume: () => {},
+  };
+  return { c, me, other, hints };
+}
+
+const EXTERNAL_CAPS = ["state.own", "mail.send", "mail.read", "peers.read"];
+
+function rec(v: unknown): Record<string, unknown> {
+  assert.ok(typeof v === "object" && v !== null);
+  const out: Record<string, unknown> = {};
+  Object.assign(out, v);
+  return out;
+}
+
+test("external snapshot is frozen and redacted", () => {
+  const { c } = fakeCtx();
+  const built = buildContext(c, {
+    owner: "acme.ext",
+    mode: "standalone",
+    capabilities: EXTERNAL_CAPS,
+  });
+  const view = built.context.view;
+  assert.ok(Object.isFrozen(view), "view frozen");
+  const peers = view["peers"];
+  assert.ok(Array.isArray(peers));
+  assert.ok(Object.isFrozen(peers), "peers frozen");
+  assert.ok(Object.isFrozen(peers[0]), "peer summary frozen");
+  const summary = peers[0];
+  assert.ok(typeof summary === "object" && summary !== null);
+  assert.deepEqual(Object.keys(summary).sort(), [
+    "alias",
+    "id",
+    "listen",
+    "live",
+    "role",
+    "vendor",
+  ]);
+  const json = JSON.stringify(view);
+  for (const leaked of [
+    "sentinel-pid",
+    "e".repeat(64),
+    "sentinel-grant",
+    "sentinel-obs",
+    "sentinel-adapter",
+    "sentinel-inc",
+  ])
+    assert.ok(!json.includes(leaked), `snapshot leaks ${leaked}`);
+  assert.ok(!json.includes("secret"), "other extension slice withheld");
+  assert.ok(json.includes('"mine":1'), "own slice present");
+  assert.equal(rec(view["caller"])["alias"], "a");
+  const mail = view["mail"];
+  assert.ok(Array.isArray(mail));
+  assert.deepEqual(
+    mail.map((m) => (typeof m === "object" && m !== null ? m["id"] : "?")),
+    ["m1", "m2"],
+  );
+});
+
+test("builtin snapshot is the full frozen project snapshot", () => {
+  const { c } = fakeCtx();
+  const built = buildContext(c, {
+    owner: "builtin:usage",
+    mode: "managed",
+    capabilities: ["core.write"],
+  });
+  const view = built.context.view;
+  assert.ok(Object.isFrozen(view));
+  const peers = view["peers"];
+  assert.ok(Array.isArray(peers));
+  const first = peers[0];
+  assert.ok(typeof first === "object" && first !== null);
+  assert.equal(first["pid"], "sentinel-pid", "full peer row for builtins");
+  assert.ok("tasks" in view && "usage" in view && "messages" in view);
+  const json = JSON.stringify(view);
+  assert.ok(!json.includes("secret"), "other slices still withheld");
+  assert.ok(!json.includes('"mine"'), "foreign slice not present");
+});
+
+test("own state round-trips frozen and enforces the byte cap", () => {
+  const { c } = fakeCtx();
+  const built = buildContext(c, {
+    owner: "acme.ext",
+    mode: "standalone",
+    capabilities: EXTERNAL_CAPS,
+  });
+  const own = built.context.own;
+  assert.ok(own);
+  assert.deepEqual(own.get(), { mine: 1 });
+  assert.ok(Object.isFrozen(own.get()), "get returns a frozen clone");
+  own.set({ v: "x".repeat(OWN_STATE_CAP_BYTES - 8) });
+  const sliceV = rec(c.s.ext["acme.ext"])["v"];
+  assert.ok(typeof sliceV === "string");
+  assert.equal(sliceV.length, OWN_STATE_CAP_BYTES - 8);
+  assert.throws(
+    () => own.set({ v: "x".repeat(OWN_STATE_CAP_BYTES - 7) }),
+    /cap exceeded/,
+  );
+  assert.ok(built.failed !== null && built.failed.includes("cap exceeded"));
+  assert.deepEqual(
+    built.effects.map((e) => e.op),
+    ["own.set"],
+  );
+});
+
+test("mail ops are caller-scoped, capability-gated and recorded", () => {
+  const { c } = fakeCtx();
+  const built = buildContext(c, {
+    owner: "acme.ext",
+    mode: "standalone",
+    capabilities: EXTERNAL_CAPS,
+  });
+  const mail = built.context.mail;
+  assert.ok(mail);
+  assert.deepEqual(
+    mail.find({}).map((m) => m.id),
+    ["m1", "m2"],
+  );
+  const sent = mail.send({ to: "@b", body: "hello-b", kind: "notice" });
+  assert.equal(typeof sent.id, "string");
+  const replied = mail.reply("m1", { body: "back" });
+  assert.equal(typeof replied.id, "string");
+  mail.ack("m1");
+  assert.deepEqual(c.s.messages[0]?.ack, ["pi:x"]);
+  assert.deepEqual(
+    built.effects.map((e) => e.op),
+    ["mail.send", "mail.reply", "mail.ack"],
+  );
+  assert.equal(built.failed, null);
+});
+
+test("undeclared capabilities omit ops and reject calls", () => {
+  const { c } = fakeCtx();
+  const none = buildContext(c, {
+    owner: "acme.ext",
+    mode: "standalone",
+    capabilities: [],
+  });
+  assert.equal(none.context.mail, undefined);
+  assert.equal(none.context.own, undefined);
+  assert.equal(none.context.core, undefined);
+  const coreOnly = buildContext(c, {
+    owner: "acme.ext",
+    mode: "standalone",
+    capabilities: ["core.write"],
+  });
+  assert.equal(coreOnly.context.core, undefined, "externals never get core");
+  const readOnly = buildContext(c, {
+    owner: "acme.ext",
+    mode: "standalone",
+    capabilities: ["mail.read"],
+  });
+  const mail = readOnly.context.mail;
+  assert.ok(mail);
+  assert.throws(() => mail.send({ to: "@b", body: "x" }), /mail\.send/);
+  assert.ok(readOnly.failed !== null);
+});
+
+test("core ops enforce section ownership and record effects", () => {
+  const { c, me, hints } = fakeCtx();
+  const built = buildContext(c, {
+    owner: "builtin:leader",
+    mode: "managed",
+    capabilities: ["core.write"],
+  });
+  const core = built.context.core;
+  assert.ok(core);
+  assert.throws(() => core.section("tasks").get(), /owned by builtin:work/);
+  core.section("lead").set("inc-b");
+  assert.equal(c.s.lead, "inc-b");
+  assert.equal(core.section("lead").get(), "inc-b");
+  core.peers.setFlags(me.inc, { paused: true });
+  assert.equal(me.paused, true);
+  core.peers.setLists(me.inc, { block: ["claude:y"] });
+  assert.deepEqual(me.block, ["claude:y"]);
+  core.claims.claim("m1", 5000);
+  assert.equal(c.s.messages[0]?.claim, me.inc);
+  assert.equal(c.s.messages[0]?.until, 5000);
+  core.claims.release("m1");
+  assert.equal(c.s.messages[0]?.claim, "");
+  core.claims.claim("m1", 5000);
+  core.claims.cancel("m1");
+  assert.equal(c.s.messages[0]?.cancelled, true);
+  core.hint("claude:y", "m1");
+  assert.deepEqual(hints, ["claude:y:m1"]);
+  assert.deepEqual(
+    built.effects.map((e) => e.op),
+    [
+      "core.section",
+      "core.peers.flags",
+      "core.peers.lists",
+      "core.claims",
+      "core.claims",
+      "core.claims",
+      "core.claims",
+      "core.hint",
+    ],
+  );
+});
+
+// --- Dual-mode fixture over a staged external ---------------------
+
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const NL = String.fromCharCode(10);
+
+const FIXTURE = [
+  "export default (api) => {",
+  "  const reg = (action, access, handler) =>",
+  "    api.registerCommand({",
+  "      action,",
+  "      args: api.z.strictObject({ value: api.z.string().optional() }),",
+  '      positional: ["value"],',
+  "      access,",
+  "      modes: { standalone: true, managed: true },",
+  '      scopes: { owner: "full", session: "full" },',
+  "      handler,",
+  "    });",
+  '  reg("ctx.read", "read", (ctx) => {',
+  "    const own = ctx.own.get();",
+  "    return { own: own === undefined ? null : own, view: ctx.view, frozen: Object.isFrozen(ctx.view) };",
+  "  });",
+  '  reg("ctx.store", "write", (ctx, args) => {',
+  "    ctx.own.set({ value: args.value });",
+  '    const sent = ctx.mail.send({ to: "@b", body: "stored:" + args.value, kind: "notice" });',
+  "    return { stored: args.value, sent: sent.id };",
+  "  });",
+  '  reg("ctx.storefail", "write", (ctx, args) => {',
+  "    ctx.own.set({ value: args.value });",
+  '    ctx.mail.send({ to: "@ghost", body: "x" });',
+  "    return { stored: args.value };",
+  "  });",
+  '  reg("ctx.storecatch", "write", (ctx, args) => {',
+  "    ctx.own.set({ value: args.value });",
+  '    try { ctx.mail.send({ to: "@ghost", body: "x" }); } catch { return { caught: true }; }',
+  "    return { caught: false };",
+  "  });",
+  '  reg("ctx.probe", "read", (ctx) => {',
+  "    let threw = false;",
+  "    try { ctx.view.peers.push({}); } catch { threw = true; }",
+  "    return { threw, frozen: Object.isFrozen(ctx.view) && Object.isFrozen(ctx.view.peers) };",
+  "  });",
+  "};",
+  "",
+].join(NL);
+
+const home = realpathSync(mkdtempSync(join(tmpdir(), "ext-ctx-")));
+chmodSync(home, 0o700);
+{
+  const manifest = {
+    name: "ctx",
+    version: "0.1.0",
+    apiVersion: 1,
+    kind: "external",
+    host: "inproc",
+    entry: "main.ts",
+    capabilities: ["state.own", "mail.send", "mail.read"],
+    files: { "main.ts": sha(FIXTURE) },
+  };
+  const raw = JSON.stringify(manifest),
+    pin = sha(raw),
+    dir = join(home, "extensions", "ctx", pin);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "extension.json"), raw, { mode: 0o400 });
+  writeFileSync(join(dir, "main.ts"), FIXTURE, { mode: 0o400 });
+  chmodSync(dir, 0o500);
+  writeFileSync(
+    join(home, "settings.json"),
+    JSON.stringify({ extensions: [`ctx@${pin}`] }),
+    { mode: 0o600 },
+  );
+}
+process.env["AGENT_BUS_TS_HOME"] = home;
+
+async function exercise(t: TestContext, mode: string) {
+  const { child, call, run, issue } = lab(mode);
+  if (mode === "managed") {
+    const d = child("op", "daemon", "start");
+    t.after(() => d.kill());
+    await ready(d);
+  }
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  call("b", "listen", "on");
+
+  if (mode === "managed") {
+    // Design D9: managed front doors parse with the static catalogue;
+    // external actions arrive via describe (task 5.5). Until then the
+    // front door refuses ctx.* here, while the daemon worker has
+    // loaded the extension (loaded-settings enforcement in managed
+    // mode is covered by the dual-mode -builtin:usage test).
+    const refused = run("a", ["ctx", "store", "hello"], 2);
+    assert.match(JSON.stringify(refused), /unsupported/);
+    const peers = call("a", "peers");
+    assert.ok(Array.isArray(peers["peers"]));
+    return;
+  }
+
+  const stored = call("a", "ctx", "store", "hello");
+  assert.equal(stored["stored"], "hello");
+  assert.equal(typeof stored["sent"], "string");
+
+  const read1 = call("a", "ctx", "read");
+  assert.deepEqual(read1["own"], { value: "hello" });
+  assert.equal(read1["frozen"], true);
+  const view1 = JSON.stringify(read1["view"]);
+  assert.ok(!view1.includes('"pid"'), "snapshot carries no pid");
+  assert.ok(!view1.includes('"grant"'), "snapshot carries no grant");
+  assert.ok(view1.includes('"alias":"a"'), "caller summary present");
+  assert.ok(view1.includes("stored:hello"), "own sent mail visible");
+
+  const probe = call("a", "ctx", "probe");
+  assert.equal(probe["threw"], true);
+  assert.equal(probe["frozen"], true);
+
+  const inbox = call("b", "inbox");
+  assert.match(JSON.stringify(inbox), /stored:hello/);
+
+  // Atomic rollback: a failing op discards the earlier own.set.
+  const failRun = run("a", ["ctx", "storefail", "boom"], 2);
+  assert.match(JSON.stringify(failRun), /unknown or ambiguous peer/);
+  assert.deepEqual(call("a", "ctx", "read")["own"], { value: "hello" });
+
+  // A caught rejection still rolls back whole (design D3).
+  const catchRun = run("a", ["ctx", "storecatch", "boom2"], 2);
+  assert.match(JSON.stringify(catchRun), /rolled back/);
+  assert.deepEqual(call("a", "ctx", "read")["own"], { value: "hello" });
+
+  // Slice cap: oversized own-state is refused, nothing stored.
+  const huge = "x".repeat(OWN_STATE_CAP_BYTES);
+  const capRun = run("a", ["ctx", "store", huge], 2);
+  assert.match(JSON.stringify(capRun), /cap exceeded/);
+  assert.deepEqual(call("a", "ctx", "read")["own"], { value: "hello" });
+}
+
+test("handler context fixture, standalone", async (t) => {
+  await exercise(t, "standalone");
+});
+
+test("handler context fixture, managed", async (t) => {
+  await exercise(t, "managed");
+});
