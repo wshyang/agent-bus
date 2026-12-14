@@ -266,7 +266,10 @@ async function loadExternal(
         positional: def.positional ?? [],
         ...(def.flags ? { flags: def.flags } : {}),
         ...(def.internal ? { internal: def.internal } : {}),
-        access: def.access ?? "read",
+        // HIGH3: omitted access defaults to write, never read — a
+        // read-classified command runs outside the write txn and
+        // its mutations would silently vanish (or worse, leak).
+        access: def.access ?? "write",
         modes: def.modes ?? { standalone: true, managed: true },
         scopes: def.scopes ?? { owner: "full", session: "full" },
         ...(def.mcp ? { mcp: def.mcp } : {}),
@@ -277,10 +280,14 @@ async function loadExternal(
           // The handler context is the full task-5.6 builder: frozen
           // redacted snapshot, MailOps/OwnState/CoreOps over the
           // transaction draft, effects recorded per applied op.
+          const accessArgs: Record<string, string> = {};
+          for (const [key, value] of Object.entries(args))
+            if (value !== undefined) accessArgs[key] = value;
           const built = buildContext(c, {
             owner: s.name,
             mode,
             capabilities: s.manifest.capabilities,
+            write: registry.access(def.action, accessArgs) === "write",
           });
           c.emitted = built.emitted;
           const r: unknown = extHandler(built.context, def.args.parse(args));

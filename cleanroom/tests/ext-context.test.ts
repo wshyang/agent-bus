@@ -152,6 +152,7 @@ test("external snapshot is frozen and redacted", () => {
     owner: "acme.ext",
     mode: "standalone",
     capabilities: EXTERNAL_CAPS,
+    write: true,
   });
   const view = built.context.view;
   assert.ok(Object.isFrozen(view), "view frozen");
@@ -196,6 +197,7 @@ test("builtin snapshot is the full frozen project snapshot", () => {
     owner: "builtin:usage",
     mode: "managed",
     capabilities: ["core.write"],
+    write: true,
   });
   const view = built.context.view;
   assert.ok(Object.isFrozen(view));
@@ -216,6 +218,7 @@ test("own state round-trips frozen and enforces the byte cap", () => {
     owner: "acme.ext",
     mode: "standalone",
     capabilities: EXTERNAL_CAPS,
+    write: true,
   });
   const own = built.context.own;
   assert.ok(own);
@@ -242,6 +245,7 @@ test("mail ops are caller-scoped, capability-gated and recorded", () => {
     owner: "acme.ext",
     mode: "standalone",
     capabilities: EXTERNAL_CAPS,
+    write: true,
   });
   const mail = built.context.mail;
   assert.ok(mail);
@@ -268,6 +272,7 @@ test("undeclared capabilities omit ops and reject calls", () => {
     owner: "acme.ext",
     mode: "standalone",
     capabilities: [],
+    write: true,
   });
   assert.equal(none.context.mail, undefined);
   assert.equal(none.context.own, undefined);
@@ -276,17 +281,39 @@ test("undeclared capabilities omit ops and reject calls", () => {
     owner: "acme.ext",
     mode: "standalone",
     capabilities: ["core.write"],
+    write: true,
   });
   assert.equal(coreOnly.context.core, undefined, "externals never get core");
   const readOnly = buildContext(c, {
     owner: "acme.ext",
     mode: "standalone",
     capabilities: ["mail.read"],
+    write: false,
   });
   const mail = readOnly.context.mail;
   assert.ok(mail);
   assert.throws(() => mail.send({ to: "@b", body: "x" }), /mail\.send/);
   assert.ok(readOnly.failed !== null);
+});
+
+test("read context rejects mutating mail/own ops but allows find (HIGH3)", () => {
+  const { c } = fakeCtx();
+  const built = buildContext(c, {
+    owner: "acme.ext",
+    mode: "standalone",
+    capabilities: EXTERNAL_CAPS,
+    write: false,
+  });
+  const mail = built.context.mail;
+  const own = built.context.own;
+  assert.ok(mail);
+  assert.ok(own);
+  assert.throws(() => mail.send({ to: "@b", body: "x" }), /read context/);
+  assert.throws(() => mail.reply("m1", { body: "x" }), /read context/);
+  assert.throws(() => mail.ack("m1"), /read context/);
+  assert.throws(() => own.set({ v: 1 }), /read context/);
+  assert.ok(Array.isArray(mail.find({})));
+  assert.ok(built.failed !== null);
 });
 
 test("core ops enforce section ownership and record effects", () => {
@@ -295,6 +322,7 @@ test("core ops enforce section ownership and record effects", () => {
     owner: "builtin:leader",
     mode: "managed",
     capabilities: ["core.write"],
+    write: true,
   });
   const core = built.context.core;
   assert.ok(core);
@@ -337,6 +365,7 @@ test("caller is frozen: verified/session cannot be forged (task 3.3)", () => {
     owner: "acme.ext",
     mode: "standalone",
     capabilities: EXTERNAL_CAPS,
+    write: true,
   });
   const caller = built.context.caller;
   assert.equal(Object.isFrozen(caller), true);
@@ -356,6 +385,7 @@ test("an extension cannot mint proofs (task 3.3)", () => {
     owner: "acme.ext",
     mode: "standalone",
     capabilities: EXTERNAL_CAPS,
+    write: true,
   });
   assert.throws(
     () =>
@@ -406,6 +436,14 @@ const FIXTURE = [
   "    let threw = false;",
   "    try { ctx.view.peers.push({}); } catch { threw = true; }",
   "    return { threw, frozen: Object.isFrozen(ctx.view) && Object.isFrozen(ctx.view.peers) };",
+  "  });",
+  '  reg("ctx.argaccess", (a) => (a["value"] === "mutate" ? "write" : "read"), (ctx, args) => {',
+  "    ctx.own.set({ value: args.value });",
+  "    return { value: args.value };",
+  "  });",
+  '  reg("ctx.defaultwrite", undefined, (ctx, args) => {',
+  "    ctx.own.set({ value: args.value });",
+  "    return { value: args.value };",
   "  });",
   '  reg("ctx.forgecaller", "read", (ctx) => {',
   "    const before = { verified: ctx.caller.verified, session: ctx.caller.session };",
@@ -512,6 +550,18 @@ async function exercise(t: TestContext, mode: string) {
     assert.match(JSON.stringify(capRun), /cap exceeded/);
     assert.deepEqual(call("a", "ctx", "read")["own"], { value: "hello" });
   }
+
+  // HIGH3: classification follows actual args, once. argaccess is
+  // read unless value=mutate: the read form rejects own.set outside
+  // a write txn and stores nothing; the mutate form persists.
+  // Omitted access defaults to write, so defaultwrite persists too.
+  const argRun = run("a", ["ctx", "argaccess", "peek"], 2);
+  assert.match(JSON.stringify(argRun), /read context/);
+  assert.deepEqual(call("a", "ctx", "read")["own"], { value: "hello" });
+  call("a", "ctx", "argaccess", "mutate");
+  assert.deepEqual(call("a", "ctx", "read")["own"], { value: "mutate" });
+  call("a", "ctx", "defaultwrite", "dw");
+  assert.deepEqual(call("a", "ctx", "read")["own"], { value: "dw" });
 }
 
 test("handler context fixture, standalone", async (t) => {
