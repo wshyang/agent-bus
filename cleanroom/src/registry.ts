@@ -364,7 +364,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -375,7 +375,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -386,7 +386,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["body"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -397,7 +397,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -601,7 +601,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -612,7 +612,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -624,7 +624,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["to", "epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -635,7 +635,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -647,7 +647,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["body", "epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -658,7 +658,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["resource"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -669,7 +669,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["resource"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -680,7 +680,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["resource"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -691,7 +691,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["resource"],
     access: "read",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -700,7 +700,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -714,7 +714,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id", "epoch", "request", "verifier"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -723,7 +723,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -734,7 +734,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -748,7 +748,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id", "title", "depends-on", "epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -757,7 +757,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -772,7 +772,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id", "epoch", "depends-on", "state", "revision"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {
@@ -786,7 +786,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id", "verdict", "revision", "project"],
     access: "write",
-    modes: { standalone: true, managed: false },
+    modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
   },
   {

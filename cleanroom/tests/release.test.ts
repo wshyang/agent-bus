@@ -12,7 +12,8 @@ test("crossed Unix socket sends no business operation, disabled managed routes",
   symlinkSync(b.root + "/bus.sock", a.root + "/bus.sock");
   assert.equal(a.run("op", ["status"], 1)["error"], "managed unavailable");
   b.issue("bob", "pi:b");
-  b.run("bob", ["claim"], 2);
+  // Claim is unfenced in managed since 2.3: empty queue reads "no claim".
+  b.run("bob", ["claim"], 1);
   b.run("bob", ["send", "queue:any/dev", "wrong"], 2);
   b.run("op", ["daemon", "prune-targets"], 2);
 });

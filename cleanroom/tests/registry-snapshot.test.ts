@@ -119,7 +119,10 @@ const FROZEN_READS = [
   "watch",
   "whoami",
 ];
-const FROZEN_FENCED = [
+// Pre-2.3 managed fence (legacy regex set). Task 2.3 flips exactly
+// FLIPPED_2_3 (builtin:work + builtin:leader) to managed:true; the
+// model.* defs stay standalone-only (phase 2+).
+const LEGACY_FENCED = [
   "cancel",
   "claim",
   "fanout",
@@ -137,6 +140,29 @@ const FROZEN_FENCED = [
   "model.cleared",
   "model.failed",
   "model.set",
+  "release-claim",
+  "swarm.close",
+  "swarm.init",
+  "swarm.status",
+  "tasks.add",
+  "tasks.list",
+  "tasks.update",
+  "tasks.verify",
+];
+const FLIPPED_2_3 = [
+  "cancel",
+  "claim",
+  "fanout",
+  "leader.checkpoint",
+  "leader.claim",
+  "leader.release",
+  "leader.status",
+  "leader.transfer",
+  "lease.acquire",
+  "lease.check",
+  "lease.list",
+  "lease.release",
+  "lease.renew",
   "release-claim",
   "swarm.close",
   "swarm.init",
@@ -183,9 +209,22 @@ test("frozen forms and reads equal legacy exports and registry derivation", () =
   assert.deepEqual(sorted(registry.reads()), FROZEN_READS);
 });
 
-test("derived managed fence equals the legacy regex set, incl. to=queue:", () => {
-  assert.deepEqual(sorted(registry.fenced("managed")), FROZEN_FENCED);
+test("derived managed fence after 2.3 equals legacy set minus flipped work/leader actions, incl. to=queue:", () => {
+  const expected = LEGACY_FENCED.filter((a) => !FLIPPED_2_3.includes(a));
+  assert.deepEqual(expected, [
+    "model.applied",
+    "model.cleared",
+    "model.failed",
+    "model.set",
+  ]);
+  assert.deepEqual(sorted(registry.fenced("managed")), expected);
   assert.deepEqual(sorted(registry.fenced("standalone")), []);
+  for (const a of FLIPPED_2_3) {
+    const d = registry.get(a);
+    assert.ok(d?.owner === "builtin:work" || d?.owner === "builtin:leader", a);
+    assert.equal(d?.modes.managed, true, a);
+  }
+  for (const a of expected) assert.equal(registry.get(a)?.modes.managed, false, a);
   assert.ok(registry.fenced("managed", { to: "queue:any/worker" }).has("send"));
   assert.ok(!registry.fenced("managed", { to: "@peer" }).has("send"));
   assert.ok(!registry.fenced("managed", {}).has("send"));
