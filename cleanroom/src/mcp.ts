@@ -12,6 +12,7 @@ import { registry, type CommandDef, type Kind } from "./registry.ts";
 import { describedCatalogue } from "./describe.ts";
 import { recoveryActions } from "./identity.ts";
 import { once } from "node:events";
+import { isDeepStrictEqual } from "node:util";
 // Transport contracts (task 1.6/H1): the registry derives which actions
 // are MCP tools and their tool -> action mapping; the specs below derive
 // each tool's input shape from its registry def. The legacy four
@@ -62,6 +63,86 @@ const transport: readonly Transport[] = [
   { action: "allowlist.list", fields: [], required: [] },
   { action: "trust.list", fields: [], required: [] },
 ];
+// Legacy MCP schema compatibility (FIX-D/H1) — the defined rule:
+// Wire acceptance need not equal domain acceptance: the wire may be
+// stricter (required vs domain-optional) and narrower (legacy inbox
+// exposes no domain-only fields). Compatibility is the generated
+// wire schema vs these frozen legacy shapes, plus the registry
+// primitive types:
+//  - every frozen field stays present with its identical JSON-schema
+//    property (same primitive type and pattern);
+//  - the required set is exactly the frozen required set (dropping
+//    a field, making it optional, or adding a required field is
+//    incompatible);
+//  - new fields are allowed only as optional additions;
+//  - every frozen non-`op` field stays defined in def.args with the
+//    same primitive type (`op` is transport-only, never in def.args).
+// Removing/renaming a frozen field or changing its type at either
+// place rejects via check() -> MCP -32602 (existing error path); no
+// fallback. Deliberate evolution updates this table, the transport
+// spec, and the tests together.
+const legacyFrozen: Record<
+  string,
+  {
+    required: readonly string[];
+    properties: Record<string, Record<string, string>>;
+  }
+> = {
+  inbox: { required: [], properties: {} },
+  status: { required: [], properties: {} },
+  send: {
+    required: ["to", "body", "op"],
+    properties: {
+      to: { type: "string" },
+      body: { type: "string" },
+      op: {
+        type: "string",
+        pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$",
+      },
+      kind: { type: "string" },
+      subject: { type: "string" },
+      priority: { type: "string" },
+    },
+  },
+  ack: {
+    required: ["id", "op"],
+    properties: {
+      id: { type: "string", pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$" },
+      op: { type: "string", pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$" },
+    },
+  },
+};
+const wireSchema = z.object({
+  properties: z
+    .record(z.string(), z.record(z.string(), z.unknown()))
+    .optional(),
+  required: z.array(z.string()).optional(),
+});
+export function assertLegacyCompat(
+  action: string,
+  generated: unknown,
+  domain: unknown,
+) {
+  const frozen = legacyFrozen[action];
+  if (!frozen) return;
+  const gen = wireSchema.parse(generated),
+    dom = wireSchema.parse(domain),
+    props = gen.properties ?? {},
+    bad = "legacy MCP schema incompatible";
+  check(
+    isDeepStrictEqual([...(gen.required ?? [])].sort(), [
+      ...frozen.required,
+    ].sort()),
+    bad,
+  );
+  for (const [f, prop] of Object.entries(frozen.properties)) {
+    check(isDeepStrictEqual(props[f], prop), bad);
+    // Domain requiredness/minLength may differ (wire != domain);
+    // the primitive type of a frozen field may not.
+    if (f !== "op")
+      check(dom.properties?.[f]?.["type"] === prop["type"], bad);
+  }
+}
 function transportShape(def: CommandDef, spec: Transport) {
   // Schema-acceptance compat guard (task F2/H1 remainder): every
   // contract field except the transport-only `op` must be accepted
@@ -83,7 +164,14 @@ function transportShape(def: CommandDef, spec: Transport) {
             : z.string();
     fields[f] = required ? s : s.optional();
   }
-  return z.strictObject(fields);
+  const shape = z.strictObject(fields);
+  if (Object.hasOwn(legacyFrozen, spec.action))
+    assertLegacyCompat(
+      spec.action,
+      z.toJSONSchema(shape),
+      z.toJSONSchema(def.args),
+    );
+  return shape;
 }
 function toolList() {
   return transport.flatMap((spec) => {

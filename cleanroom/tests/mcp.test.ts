@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { z } from "zod";
 import { lab, ready, val } from "./util.ts";
+import { assertLegacyCompat } from "../src/mcp.ts";
+import { registry } from "../src/registry.ts";
 
 type Call = { name: string; arguments: unknown };
 type Out = {
@@ -94,6 +96,98 @@ const TICKET20 = [
   "allowlist_list",
   "trust_list",
 ];
+
+// FIX-D/H1 rule (see src/mcp.ts): frozen fields keep identical
+// property schemas, required set is exact, additions optional-only,
+// registry (def.args) primitive types for frozen fields unchanged.
+// The LEGACY snapshot above remains the exact current wire freeze.
+test("legacy MCP compat guard rejects drift, allows optional addition", () => {
+  const domainOf = (action: string) => {
+    const def = registry.get(action);
+    assert.ok(def, action);
+    return z.toJSONSchema(def.args);
+  };
+  for (const n of ["inbox", "status", "send", "ack"] as const)
+    assert.doesNotThrow(() =>
+      assertLegacyCompat(n, LEGACY[n], domainOf(n)),
+    );
+  const send = LEGACY.send,
+    without = (k: string) =>
+      Object.fromEntries(
+        Object.entries(send.properties).filter(([f]) => f !== k),
+      );
+  // Drop a required field / a frozen optional field from the wire.
+  assert.throws(() =>
+    assertLegacyCompat(
+      "send",
+      { ...send, properties: without("to") },
+      domainOf("send"),
+    ),
+  );
+  assert.throws(() =>
+    assertLegacyCompat(
+      "send",
+      { ...send, properties: without("kind") },
+      domainOf("send"),
+    ),
+  );
+  // Required field made optional; new required field added.
+  assert.throws(() =>
+    assertLegacyCompat(
+      "send",
+      { ...send, required: ["body", "op"] },
+      domainOf("send"),
+    ),
+  );
+  assert.throws(() =>
+    assertLegacyCompat(
+      "send",
+      {
+        ...send,
+        properties: { ...send.properties, extra: { type: "string" } },
+        required: [...send.required, "extra"],
+      },
+      domainOf("send"),
+    ),
+  );
+  // Primitive type changed in the generated wire schema.
+  assert.throws(() =>
+    assertLegacyCompat(
+      "send",
+      {
+        ...send,
+        properties: { ...send.properties, to: { type: "number" } },
+      },
+      domainOf("send"),
+    ),
+  );
+  // Primitive type changed / field dropped in registry def.args.
+  const domainProps = {
+    body: { type: "string" },
+    kind: { type: "string" },
+    subject: { type: "string" },
+    priority: { type: "string" },
+  };
+  assert.throws(() =>
+    assertLegacyCompat("send", send, {
+      properties: { ...domainProps, to: { type: "number" } },
+    }),
+  );
+  assert.throws(() =>
+    assertLegacyCompat("send", send, { properties: domainProps }),
+  );
+  // Adding an optional field is compatible.
+  assert.doesNotThrow(() =>
+    assertLegacyCompat(
+      "send",
+      {
+        ...send,
+        properties: { ...send.properties, extra: { type: "string" } },
+      },
+      domainOf("send"),
+    ),
+  );
+});
 
 function batch(
   args: (p: string, ...a: string[]) => string[],
