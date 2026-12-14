@@ -954,7 +954,8 @@ export const defs: readonly CommandDef[] = [
     scopes: { owner: "full", session: "full", adapter: "full" },
   },
   {
-    // Metadata only until kernel wait (task 4.1): CLI and MCP poll inbox.
+    // Kernel wait (task 4.1): serviceWait long-poll/coalesce loop in
+    // service.ts; front doors (CLI arg, MCP tool) delegate one call.
     action: "wait",
     owner: "kernel",
     args: z.strictObject({

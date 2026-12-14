@@ -1,9 +1,9 @@
 import { hub } from "./hub.ts";
 import { parentPort, workerData } from "node:worker_threads";
 import { z } from "zod";
-import { name, digest, hash, check, request } from "./common.ts";
+import { name, digest, hash, check, error, request } from "./common.ts";
 import { open } from "./storage.ts";
-import { service } from "./service.ts";
+import { service, serviceWait } from "./service.ts";
 const x = z
   .strictObject({ root: name, path: z.string(), token: digest })
   .parse(workerData);
@@ -26,6 +26,21 @@ port.on("message", (v: unknown) => {
       peerPid: z.int().positive().optional(),
     })
     .parse(v);
-  port.postMessage({ ref, response: service(store, r, undefined, undefined, peerPid) });
+  if (r.cmd.action === "wait") {
+    // Kernel long-poll (4.1): async, so other frames on this worker
+    // keep flowing while the wait holds its RPC reply.
+    void serviceWait(
+      r,
+      (raw) => service(store, raw, undefined, undefined, peerPid),
+      undefined,
+    )
+      .then((response) => port.postMessage({ ref, response }))
+      .catch((e: unknown) => port.postMessage({ ref, response: error(e) }));
+    return;
+  }
+  port.postMessage({
+    ref,
+    response: service(store, r, undefined, undefined, peerPid),
+  });
 });
 port.postMessage("ready");

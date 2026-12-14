@@ -3,7 +3,6 @@ import {
   check,
   name,
   num,
-  owner,
   command,
   type Command,
   type Reply,
@@ -11,7 +10,6 @@ import {
 import { lines } from "./wire.ts";
 import { registry, type Kind } from "./registry.ts";
 import { once } from "node:events";
-import { setTimeout as sleep } from "node:timers/promises";
 // Transport contracts: these shapes, not the registry arg schemas, define
 // what MCP accepts. The first four are the frozen legacy shapes (op
 // handling, trim, empty-input and auto-ack semantics included); the
@@ -163,44 +161,17 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
               .parse(shape.parse(params.arguments ?? {})),
             op = args["op"] ?? "read";
           delete args["op"];
-          let r: Reply;
-          if (params.name === "wait") {
-            // Front-door wait (as in bin/bus.ts) until kernel wait (4.1):
-            // poll inbox, honouring an optional parent pid.
-            const until =
-              Date.now() + num(args["timeout"] ?? "30", 300, 0) * 1000;
-            r = { code: 0, data: { messages: [] } };
-            for (;;) {
-              if (args["parent"]) {
-                try {
-                  owner(args["parent"]);
-                } catch {
-                  r = { code: 3, data: { error: "parent gone" } };
-                  break;
-                }
-              }
-              r = await call(
-                command.parse({ action: "inbox", op: "read", args: {} }),
-              );
-              if (
-                r.code ||
-                (Array.isArray(r.data["messages"]) &&
-                  r.data["messages"].length > 0) ||
-                Date.now() >= until
-              )
-                break;
-              await sleep(250);
-            }
-            if (!r.code && !r.data["messages"]) r.data["messages"] = [];
-          } else {
-            r = await call(
-              command.parse({
-                action: actions.get(params.name) ?? params.name,
-                op,
-                args,
-              }),
-            );
-          }
+          // Kernel wait (4.1) handles timeout/parent/coalescing; keep
+          // the transport-level -32602 for a malformed timeout (H1).
+          if (params.name === "wait" && args["timeout"] !== undefined)
+            num(args["timeout"], 300, 0);
+          const r = await call(
+            command.parse({
+              action: actions.get(params.name) ?? params.name,
+              op,
+              args,
+            }),
+          );
           await respond({
             content: [{ type: "text", text: JSON.stringify(r.data) }],
             isError: r.code !== 0,

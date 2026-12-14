@@ -55,9 +55,21 @@ export function managedFailure(
     };
   return { code: 1, data: { error: "managed unavailable", op } };
 }
+// Connection timers (ticket 14): lifted for kernel wait long-polls,
+// bounded by the wait timeout (max 300 s) plus slack; every other
+// frame keeps the 5 s client / 3 s server deadlines.
+function waitMs(cmd: Command, slack: number): number {
+  const t = /^\d+$/.test(cmd.args["timeout"] ?? "")
+    ? Number(cmd.args["timeout"])
+    : 30;
+  return Math.min(t, 300) * 1000 + slack;
+}
 export async function rpc(p: Profile, cmd: Command): Promise<Reply> {
   const socket = createConnection(p.path + "/bus.sock"),
-    timer = setTimeout(() => socket.destroy(), 5000);
+    timer = setTimeout(
+      () => socket.destroy(),
+      cmd.action === "wait" ? waitMs(cmd, 10000) : 5000,
+    );
   let submitted = false;
   try {
     const challenge = JSON.stringify({ wire: 1, root: p.root, nonce: id() });
@@ -119,7 +131,10 @@ export async function daemon(p: Profile) {
     check(lstatSync(path).isSocket());
     unlinkSync(path);
   }
-  async function handle(socket: Socket) {
+  async function handle(
+    socket: Socket,
+    timer: { t: ReturnType<typeof setTimeout> },
+  ) {
     // Attest concurrently with the hello exchange; nothing is forwarded
     // to the executor until the attestation promise resolves (fail-closed
     // on reject, via the catch in the connection callback).
@@ -136,6 +151,11 @@ export async function daemon(p: Profile) {
     );
     const r = request.parse(JSON.parse((await incoming.next()).value ?? ""));
     check(!stopping && r.root === p.root);
+    clearTimeout(timer.t);
+    timer.t = setTimeout(
+      () => socket.destroy(),
+      r.cmd.action === "wait" ? waitMs(r.cmd, 10000) : 3000,
+    );
     const peerPid = await attesting;
     const control = ["status", "ack", "heartbeat"].includes(r.cmd.action);
     if (pending.size >= (control ? 32 : 24)) {
@@ -154,9 +174,9 @@ export async function daemon(p: Profile) {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
     socket.on("error", () => socket.destroy());
-    const deadline = setTimeout(() => socket.destroy(), 6000);
-    socket.once("close", () => clearTimeout(deadline));
-    void handle(socket).catch(() => socket.destroy());
+    const timer = { t: setTimeout(() => socket.destroy(), 6000) };
+    socket.once("close", () => clearTimeout(timer.t));
+    void handle(socket, timer).catch(() => socket.destroy());
   });
   server.maxConnections = 64;
   server.once("error", () => {

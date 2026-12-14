@@ -69,6 +69,9 @@ const mail = z.strictObject({
   parent: text.nullable(),
   recipients: sid.array(),
   ack: sid.array(),
+  // Wait-delivered (ticket 14): marked by kernel wait, distinct from ack.
+  // Default keeps pre-4.1 states decodable.
+  delivered: sid.array().default([]),
   muted: sid.array(),
   granted: sid.array(),
   attested: z.boolean(),
@@ -353,6 +356,7 @@ export function send(c: Context, a: Command["args"], batch = "") {
     attested,
     batch,
     recipients: targets.map((p) => p.id),
+    delivered: [],
     muted: [],
     granted: [],
     ack: [],
@@ -396,6 +400,28 @@ export function ack(c: Context, m: Mail) {
   }
   return { acked: m.id };
 }
+function envelope(m: Mail, p: Peer): Data {
+  return {
+    id: m.id,
+    at: m.at,
+    thread: m.thread,
+    parent: m.parent,
+    kind: m.kind,
+    from: m.from,
+    to: m.to,
+    priority: m.priority,
+    subject: m.subject,
+    data: { untrustedText: m.body, artifact: m.artifact || null },
+    provenance: m.muted.includes(p.id)
+      ? "muted"
+      : m.granted.includes(p.id)
+        ? "granted"
+        : m.attested
+          ? "attested"
+          : "unverified",
+    cancelled: m.cancelled,
+  };
+}
 export function read(c: Context): Data {
   const { cmd, s } = c,
     p = required(c),
@@ -420,28 +446,26 @@ export function read(c: Context): Data {
     })
     .slice(offset, offset + limit);
   if (a["auto-ack"] === "true") for (const m of selected) ack(c, m);
-  return {
-    messages: selected.map((m) => ({
-      id: m.id,
-      at: m.at,
-      thread: m.thread,
-      parent: m.parent,
-      kind: m.kind,
-      from: m.from,
-      to: m.to,
-      priority: m.priority,
-      subject: m.subject,
-      data: { untrustedText: m.body, artifact: m.artifact || null },
-      provenance: m.muted.includes(p.id)
-        ? "muted"
-        : m.granted.includes(p.id)
-          ? "granted"
-          : m.attested
-            ? "attested"
-            : "unverified",
-      cancelled: m.cancelled,
-    })),
-  };
+  return { messages: selected.map((m) => envelope(m, p)) };
+}
+// Kernel wait snapshot (task 4.1, ticket 14): caller-visible mail that is
+// unacked, not yet wait-delivered, and not low priority; marks the batch
+// delivered (never acked) and counts as a heartbeat. The async long-poll
+// loop lives in service.ts (serviceWait); persistence of these marks is
+// handled there too (service() special-cases action "wait").
+export function waitMail(c: Context): Data {
+  const p = required(c);
+  p.seen = c.at;
+  const selected = c.s.messages.filter(
+    (m) =>
+      m.recipients.includes(p.id) &&
+      !m.ack.includes(p.id) &&
+      !m.delivered.includes(p.id) &&
+      m.priority !== "low" &&
+      !m.cancelled,
+  );
+  for (const m of selected) m.delivered.push(p.id);
+  return { messages: selected.map((m) => envelope(m, p)) };
 }
 export function findMail(c: Context) {
   return (
