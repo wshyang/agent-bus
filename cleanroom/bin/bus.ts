@@ -2,7 +2,6 @@
 import { join, resolve } from "node:path";
 import { realpathSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { setTimeout as sleep } from "node:timers/promises";
 import { parse, forms, validate } from "../src/commands.ts";
 import {
   allowUnpinned,
@@ -12,7 +11,6 @@ import {
   key,
   save,
   hash,
-  owner,
   bounded,
   num,
   projectFrame,
@@ -21,7 +19,7 @@ import {
   type Reply,
 } from "../src/common.ts";
 import { credentials, init, open, repair, inspect } from "../src/storage.ts";
-import { service } from "../src/service.ts";
+import { service, serviceWait } from "../src/service.ts";
 import { daemon, rpc } from "../src/wire.ts";
 import { mcp } from "../src/mcp.ts";
 process.umask(0o077);
@@ -89,6 +87,21 @@ async function run() {
   async function call(command: Command) {
     validate(command);
     if (c.mode === "managed") return rpc(c, command);
+    if (command.action === "wait")
+      // Kernel wait (4.1), standalone: fresh store per snapshot (no DB
+      // handle held while asleep), hint-dir events + 2 s backstop.
+      return serviceWait(
+        { token: c.token, root: c.root, cmd: command },
+        (r) => {
+          const store = open(p, c.root, false);
+          try {
+            return service(store, r);
+          } finally {
+            store.close();
+          }
+        },
+        p + "/hints",
+      );
     const store = open(p, c.root, false);
     try {
       return service(store, { token: c.token, root: c.root, cmd: command });
@@ -99,27 +112,6 @@ async function run() {
   if (k === "mcp") {
     check(c.kind === "session" || c.kind === "owner");
     return mcp(call, c.kind);
-  }
-  if (k === "wait") {
-    const until = performance.now() + num(a["timeout"], 300, 0) * 1000;
-    do {
-      if (a["parent"]) {
-        try {
-          owner(a["parent"]);
-        } catch {
-          fail("parent gone", 3);
-        }
-      }
-      const r = await call({ action: "inbox", op: cmd.op, args: {} });
-      if (
-        r.code ||
-        (Array.isArray(r.data["messages"]) && r.data["messages"].length)
-      )
-        return output(r);
-      if (performance.now() >= until) break;
-      await sleep(250);
-    } while (true);
-    return output({ code: 1, data: { messages: [] } });
   }
   if (
     [

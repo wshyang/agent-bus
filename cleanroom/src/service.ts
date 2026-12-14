@@ -1,5 +1,13 @@
 import { hub } from "./hub.ts";
-import { mkdirSync, existsSync, appendFileSync, truncateSync } from "node:fs";
+import {
+  mkdirSync,
+  existsSync,
+  appendFileSync,
+  renameSync,
+  watch,
+  type FSWatcher,
+} from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import {
   check,
@@ -10,6 +18,7 @@ import {
   owner,
   id,
   bytes,
+  num,
   fault,
   name,
   sid,
@@ -29,6 +38,7 @@ import {
   required,
   resolve,
   verified,
+  waitMail,
   type Binding,
   type Context,
   type Peer,
@@ -281,6 +291,8 @@ function execute(store: Store, c: Context): Data {
   }
   const p = required(c);
   switch (k) {
+    case "wait":
+      return waitMail(c);
     case "whoami":
       return {
         id: p.id,
@@ -343,7 +355,10 @@ function flush({ db, m }: Store) {
   if (!existsSync(dir)) mkdirSync(dir, { mode: 0o700 });
   for (const r of rows) {
     const f = dir + "/" + hash(r.target);
-    if (existsSync(f) && file(f, 66000).size > 65000) truncateSync(f);
+    // Ticket 14: rotate at 65000 bytes keeping one previous file,
+    // instead of truncating (which could drop unobserved hints).
+    if (existsSync(f) && file(f, 66000).size > 65000)
+      renameSync(f, f + ".prev");
     appendFileSync(f, JSON.stringify({ v: 1, id: r.ref, seq: r.seq }) + "\n", {
       mode: 0o600,
     });
@@ -502,6 +517,19 @@ export function service(
       const output = result.parse(execute(store, ctx)),
         encoded = JSON.stringify(output);
       check(bytes(encoded) < 200000, "response limit");
+      if (k === "wait") {
+        // Kernel wait (4.1): persist delivered marks + heartbeat seen
+        // without a receipt (op is a front-door constant; a receipt
+        // would replay the first snapshot forever). Not audited.
+        const body = JSON.stringify(s);
+        check(bytes(body) <= 8388608, "project capacity", 1);
+        db.prepare("INSERT OR REPLACE INTO project VALUES(?,?)").run(
+          who.project,
+          body,
+        );
+        changed = true;
+        return output;
+      }
       if (write) {
         const body = JSON.stringify(s);
         check(bytes(body) <= 8388608, "project capacity", 1);
@@ -548,7 +576,8 @@ export function service(
       }
       return output;
     };
-    const data = write ? transaction(db, invoke) : invoke();
+    const data =
+      write || k === "wait" ? transaction(db, invoke) : invoke();
     if (changed) {
       fault("committed");
       try {
@@ -561,4 +590,111 @@ export function service(
   } catch (e) {
     return error(e);
   }
+}
+// Kernel wait loop (task 4.1, ticket 14). One snapshot = one service()
+// call with action "wait" (domain.waitMail: filter low/delivered,
+// mark delivered, heartbeat). This loop adds the timing policy:
+// urgent mail returns immediately; the first normal arrival anchors a
+// 1500 ms coalesce window (later arrivals never extend it); overall
+// timeout returns {code:1, messages:[]} so callers can tell "timed
+// out" from both delivery (code 0) and unavailability (error data).
+// Managed (watchDir undefined): daemon holds the request and polls the
+// DB every 50 ms. Standalone: hint-dir events wake the loop at once
+// (DB recheck is authoritative), with a 2 s poll backstop covering
+// missed events and crash-after-commit. `snap` abstracts store
+// ownership: managed reuses the daemon store; standalone opens a fresh
+// store per snapshot and holds no DB handle while asleep. Parent-pid
+// liveness is rechecked every iteration (code 3, "parent gone").
+const COALESCE_MS = 1500,
+  BACKSTOP_MS = 2000,
+  MANAGED_POLL_MS = 50,
+  waitOut = z.strictObject({
+    messages: z.array(
+      z.looseObject({
+        id: name,
+        priority: z.enum(["urgent", "normal", "low"]),
+      }),
+    ),
+  });
+
+async function nap(ms: number, watchDir: string | undefined): Promise<void> {
+  if (!watchDir || ms <= 0) {
+    if (ms > 0) await sleep(ms);
+    return;
+  }
+  let w: FSWatcher | undefined,
+    wake: () => void = () => {};
+  const event = new Promise<void>((r) => {
+    wake = r;
+  });
+  try {
+    w = watch(watchDir, { persistent: false }, () => wake());
+  } catch {
+    try {
+      // Hints dir is created lazily by flush(); create it (0700, the
+      // flush mode) and watch again so the first hint is not missed
+      // behind a whole backstop interval.
+      mkdirSync(watchDir, { recursive: true, mode: 0o700 });
+      w = watch(watchDir, { persistent: false }, () => wake());
+    } catch {
+      w = undefined;
+    }
+  }
+  try {
+    await Promise.race([sleep(ms), event]);
+  } finally {
+    w?.close();
+  }
+}
+export async function serviceWait(
+  raw: unknown,
+  snap: (r: unknown) => Reply,
+  watchDir: string | undefined,
+): Promise<Reply> {
+  let timeoutMs = 30000,
+    parent: string | undefined;
+  try {
+    const { cmd } = request.parse(raw);
+    timeoutMs = num(cmd.args["timeout"] ?? "30", 300, 0) * 1000;
+    parent = cmd.args["parent"];
+  } catch (e) {
+    return error(e);
+  }
+  const deadline = systemClock().mono + timeoutMs;
+  let firstArrival: number | undefined;
+  const collected: Data[] = [];
+  for (;;) {
+    if (parent) {
+      try {
+        owner(parent);
+      } catch {
+        return { code: 3, data: { error: "parent gone" } };
+      }
+    }
+    const r = snap(raw);
+    if (r.code) return r;
+    const batch = waitOut.parse(r.data).messages;
+    if (batch.length) {
+      collected.push(...batch.map((m) => result.parse(m)));
+      if (batch.some((m) => m.priority === "urgent")) break;
+      firstArrival ??= systemClock().mono;
+    }
+    const now = systemClock().mono;
+    if (
+      (firstArrival !== undefined && now >= firstArrival + COALESCE_MS) ||
+      now >= deadline
+    )
+      break;
+    const until = Math.min(
+      deadline,
+      firstArrival === undefined ? deadline : firstArrival + COALESCE_MS,
+    );
+    await nap(
+      Math.min(until - now, watchDir ? BACKSTOP_MS : MANAGED_POLL_MS),
+      watchDir,
+    );
+  }
+  return collected.length
+    ? { code: 0, data: { messages: collected } }
+    : { code: 1, data: { messages: [] } };
 }
