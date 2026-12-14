@@ -131,7 +131,7 @@ export interface Manifest {                 // extension.json
   capabilities: readonly Capability[];      // shown to the operator at enable; ctx omits undeclared ops
   files: Readonly<Record<string, string>>;  // relative path -> sha256 (externals; builtins pinned by release SHA256SUMS)
 }
-export type Factory = (api: ExtensionApi) => void | Promise<void>;  // async only at load; the load deadline bounds factory execution only, not module import (see D6)
+export type Factory = (api: ExtensionApi) => void | Promise<void>;  // async only at load; cooperative registration timeout only — deadline checked at yield/registration points, blocking factory not preempted, module import/eval not covered (see D6)
 export interface ExtensionApi {
   readonly manifest: Manifest;
   readonly mode: "standalone" | "managed";
@@ -229,7 +229,7 @@ Alternatives: full design A (a mutable `Draft` of shared state) was rejected bec
 1. Kernel defs register first.
 2. Enabled builtins register in a fixed release order, topologically sorted on `requires`.
 3. Externals register in settings order, topologically sorted on `requires`. An extension whose `requires` is missing or failed is skipped.
-4. Each factory runs under a staged registrar. Its registrations are committed only if the factory settles without throwing within the load deadline (named constant). The deadline bounds factory execution / the registration window only: the staged entry module import that precedes the factory call is NOT deadline-bounded (it is bounded instead by the staged file-size cap and the local filesystem), and an async factory that outlives the deadline cannot be cancelled in-process — its staged registrations are discarded, `settled` refuses late registration, and the orphaned promise's eventual rejection is observed by the race (no unhandled rejection). Otherwise the whole extension is dropped and reported, and its dependents are skipped.
+4. Each factory runs under a staged registrar with a cooperative registration timeout only (named constant; `Promise.race` in `src/ext/load.ts`): the deadline timer can fire only when the factory yields to the event loop, and once it has fired `settled` refuses registration at the registration points. A yielding async factory that outlives the deadline is dropped and reported, its staged registrations are discarded, late registration throws, and the orphaned promise's eventual rejection is observed by the race (no unhandled rejection); otherwise (throw) the whole extension is likewise dropped and reported, and its dependents are skipped. A factory that blocks the event loop without yielding is NOT preempted: the timer cannot fire, startup stalls, and it may still register after exceeding the deadline in wall-clock terms. The staged entry module import/evaluation preceding the factory call is not covered at all — the staged file-size cap bounds bytes, not evaluation time.
 5. `apiVersion !== API_VERSION`, `host: "worker"`, an undeclared capability use (for example `gate` without `events.gate`), or a builtin-only capability on an external all mean the extension is skipped and reported.
 6. The registry is frozen.
 

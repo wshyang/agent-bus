@@ -25,7 +25,7 @@ Every extension command SHALL pass through kernel authorization, operation recei
 - **THEN** the second call returns the stored result without running the handler again, and a retry with different arguments is refused as an operation conflict
 
 ### Requirement: Extension module contract
-An extension SHALL be a TypeScript or JavaScript module whose default export is a factory receiving the extension API. During the factory call it MAY register commands and notify handlers, and, as a builtin with the declared capability, gates and views. The factory MAY be asynchronous and SHALL settle within a bounded load deadline that covers factory execution / the registration window only. The preceding module import SHALL NOT be assumed deadline-bounded (it is bounded instead by the staged file-size cap and the local filesystem), and an async factory that outlives the deadline cannot be cancelled in-process: its staged registrations SHALL be discarded and late registration refused. Registration after settling SHALL be refused. Registrations SHALL take effect only if the factory settles successfully.
+An extension SHALL be a TypeScript or JavaScript module whose default export is a factory receiving the extension API. During the factory call it MAY register commands and notify handlers, and, as a builtin with the declared capability, gates and views. The factory MAY be asynchronous, subject to a cooperative registration timeout only: the load deadline is checked at yield and registration points, so a factory that yields to the event loop past the deadline is dropped, its staged registrations discarded and late registration refused. A factory that blocks the event loop without yielding is NOT preempted — the deadline timer cannot fire while it blocks, startup stalls, and it may register despite exceeding the deadline in wall-clock terms. The preceding module import/evaluation is not covered by the deadline at all (the staged file-size cap bounds bytes, not evaluation time). Registration after settling SHALL be refused. Registrations SHALL take effect only if the factory settles successfully.
 
 #### Scenario: Late registration refused
 - **WHEN** an extension keeps the API object and tries to register a command after its factory has settled
@@ -36,9 +36,9 @@ An extension SHALL be a TypeScript or JavaScript module whose default export is 
 - **THEN** none of its commands exist, the load status reports the failure, and every other extension and the kernel work in both modes
 
 #### Scenario: Factory outlives the deadline
-- **WHEN** an external fixture's async factory has not settled within the load deadline and later tries to register
+- **WHEN** an external fixture's async factory yields to the event loop, has not settled within the load deadline, and later tries to register
 - **THEN** the extension is dropped and reported, its staged registrations are discarded, the late registration throws, and every other extension and the kernel work in both modes
-- **AND** a slow or hanging module import before the factory call is not covered by this deadline
+- **AND** a factory that blocks the event loop without yielding is not preempted by this deadline (the timer cannot fire while it blocks, startup stalls, and it may register despite exceeding the deadline in wall-clock terms), and module import/evaluation before the factory call is not covered by this deadline (the staged file-size cap bounds bytes, not evaluation time)
 
 ### Requirement: Handlers are synchronous and see no raw state
 A command handler SHALL run synchronously inside the kernel transaction. It SHALL receive the authenticated caller, the mode, an injected clock and id source, a deep-frozen redacted snapshot, and only the write operations its manifest capabilities allow. Handlers SHALL NOT receive the database handle, the raw project state, other extensions' state, bindings, tokens, receipts or the operator credential. A handler that returns a promise or thenable SHALL be treated as an extension fault.
