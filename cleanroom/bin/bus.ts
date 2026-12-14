@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { join, resolve } from "node:path";
-import { tmpdir } from "node:os";
 import { realpathSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -68,10 +67,13 @@ async function run() {
     cmd = parsed.cmd,
     a = cmd.args,
     k = cmd.action;
+  const rootName = `agent-bus-ts-${process.getuid?.()}`,
+    pinnedRoot = `/tmp/${rootName}`,
+    defaultRoot = existsSync(pinnedRoot)
+      ? realpathSync(pinnedRoot)
+      : join(realpathSync("/tmp"), rootName);
   const p = resolve(
-      parsed.root ??
-        process.env["AGENT_BUS_TS_ROOT"] ??
-        join(realpathSync(tmpdir()), "agent-bus-ts-" + process.getuid?.()),
+      parsed.root ?? process.env["AGENT_BUS_TS_ROOT"] ?? defaultRoot,
     ),
     f = resolve(parsed.file ?? fail("--profile required"));
   if (k === "init")
