@@ -221,7 +221,11 @@ function checkNoSymlinkComponents(lexRoot: string, lexPath: string): void {
   }
 }
 
-function authorizePackPath(ctx: Ctx, ent: PackRoot, real: string): void {
+function authorizePackPath(
+  ctx: Ctx,
+  ent: PackRoot,
+  real: string,
+): PackManifest["files"][number] {
   const parts = relative(ent.real, real).split(sep);
   check(parts.length === 2, "unauthorized pack source for caller project");
   const packId = parts[0] ?? "",
@@ -239,11 +243,12 @@ function authorizePackPath(ctx: Ctx, ent: PackRoot, real: string): void {
     "unauthorized pack source for caller project",
   );
   const m = parseManifest(row);
-  check(
-    m.files.some((f) => f.name === fileName),
-    "unauthorized pack source for caller project",
-  );
-  verifyPack(ctx, packId, m);
+  const matched = m.files.find((f) => f.name === fileName);
+  check(matched, "unauthorized pack source for caller project");
+  // No verifyPack call here: the caller checks the matched entry
+  // against the buffer it actually copies (readSource), instead
+  // of a separate pathname re-read. Show-time still verifyPacks.
+  return matched;
 }
 
 // Approved pack sources (ticket 21 Q5, MEDIUM5): store-backed
@@ -270,6 +275,7 @@ function readSource(ctx: Ctx, src: string): SourceFile {
   check(ent, "pack source outside approved roots");
   check(!ent.rootSymlink, "pack source symlink refused");
   checkNoSymlinkComponents(ent.lex, resolve(path));
+  let packEntry: PackManifest["files"][number] | undefined;
   if (ent.kind === "artifacts") {
     const rel = relative(ent.real, real);
     check(
@@ -281,7 +287,7 @@ function readSource(ctx: Ctx, src: string): SourceFile {
       "unauthorized pack source for caller project",
     );
   } else if (ent.kind === "packs") {
-    authorizePackPath(ctx, ent, real);
+    packEntry = authorizePackPath(ctx, ent, real);
   }
   const name = basename(real);
   check(
@@ -304,6 +310,16 @@ function readSource(ctx: Ctx, src: string): SourceFile {
     }
     if (ent.kind === "artifacts")
       check(hash(bytes) === name, "artifact content mismatch");
+    // Pack path (MEDIUM5 residual): check the ACTUAL copied buffer
+    // against the matched manifest entry, so bytes copied into a
+    // new pack are bound to this entry's size/hash rather than a
+    // separate pathname re-read. This does not claim race-proofing
+    // beyond the same-UID trusted store model.
+    if (packEntry)
+      check(
+        bytes.length === packEntry.size && hash(bytes) === packEntry.hash,
+        "pack file digest mismatch",
+      );
     return { name, bytes };
   } finally {
     closeSync(fd);

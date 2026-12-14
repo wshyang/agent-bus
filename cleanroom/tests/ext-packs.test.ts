@@ -389,6 +389,26 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
   // Tampered pack copy fails show re-verification.
   chmodSync(join(pdir, "data.txt"), 0o600);
   writeFileSync(join(pdir, "data.txt"), "evil");
+  // Tampered copied bytes also fail as a pack-path source: the
+  // buffer readSource copies is checked against the matched
+  // manifest entry's size/hash and rejected, not re-packed.
+  assert.match(
+    JSON.stringify(
+      l.run(
+        "b",
+        [
+          "context",
+          "create",
+          "--files",
+          join(pdir, "data.txt"),
+          "--summary",
+          "Evil",
+        ],
+        2,
+      ),
+    ),
+    /digest mismatch/,
+  );
   const bad = l.run("b", ["context", "show", want], 2);
   assert.match(JSON.stringify(bad), /digest mismatch/);
 
