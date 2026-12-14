@@ -64,6 +64,13 @@ function ctx(
     },
     at: clock.now,
     clock,
+    caller: {
+      principal: me.inc,
+      kind: "session",
+      project: "lab",
+      session: me.id,
+      verified: true,
+    },
     cmd: { action, op: "op" + String(++seq), args },
     hint() {},
     pledge() {},

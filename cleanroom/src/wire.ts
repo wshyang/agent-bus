@@ -15,6 +15,7 @@ import {
   type Profile,
   type Reply,
 } from "./common.ts";
+import { attestSocket, verifyHelper } from "./identity.ts";
 import type { Readable } from "node:stream";
 export async function* lines(stream: Readable, max = 65536) {
   let buf = Buffer.alloc(0);
@@ -56,7 +57,7 @@ export function managedFailure(
 }
 export async function rpc(p: Profile, cmd: Command): Promise<Reply> {
   const socket = createConnection(p.path + "/bus.sock"),
-    timer = setTimeout(() => socket.destroy(), 2000);
+    timer = setTimeout(() => socket.destroy(), 5000);
   let submitted = false;
   try {
     const challenge = JSON.stringify({ wire: 1, root: p.root, nonce: id() });
@@ -87,6 +88,7 @@ export async function rpc(p: Profile, cmd: Command): Promise<Reply> {
   }
 }
 export async function daemon(p: Profile) {
+  verifyHelper();
   const privateKey = p.privateKey ?? fail("operator only");
   check(
     p.mode === "managed" && p.kind === "owner" && privateKey,
@@ -118,6 +120,11 @@ export async function daemon(p: Profile) {
     unlinkSync(path);
   }
   async function handle(socket: Socket) {
+    // Attest concurrently with the hello exchange; nothing is forwarded
+    // to the executor until the attestation promise resolves (fail-closed
+    // on reject, via the catch in the connection callback).
+    const attesting = attestSocket(socket);
+    attesting.catch(() => undefined);
     const incoming = lines(socket),
       raw = (await incoming.next()).value ?? "",
       h = hello.parse(JSON.parse(raw));
@@ -129,6 +136,7 @@ export async function daemon(p: Profile) {
     );
     const r = request.parse(JSON.parse((await incoming.next()).value ?? ""));
     check(!stopping && r.root === p.root);
+    const peerPid = await attesting;
     const control = ["status", "ack", "heartbeat"].includes(r.cmd.action);
     if (pending.size >= (control ? 32 : 24)) {
       socket.end(JSON.stringify({ code: 1, data: { error: "busy" } }) + "\n");
@@ -137,7 +145,7 @@ export async function daemon(p: Profile) {
     const ref = id(),
       response = await new Promise<Reply>((resolve) => {
         pending.set(ref, resolve);
-        worker.postMessage({ ref, r });
+        worker.postMessage({ ref, r, peerPid });
       });
     socket.end(JSON.stringify(response) + "\n");
   }
@@ -146,7 +154,7 @@ export async function daemon(p: Profile) {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
     socket.on("error", () => socket.destroy());
-    const deadline = setTimeout(() => socket.destroy(), 3000);
+    const deadline = setTimeout(() => socket.destroy(), 6000);
     socket.once("close", () => clearTimeout(deadline));
     void handle(socket).catch(() => socket.destroy());
   });

@@ -2,8 +2,9 @@
 
 Tiny standalone C helper that reports the pid of the process on the other
 end of an accepted Unix socket. Node has no peer-credential API, so the
-daemon will spawn this helper once per accepted connection (task 3.2 wires
-it in; not wired yet).
+daemon spawns this helper once per accepted connection (wired in task 3.2:
+`src/identity.ts` spawns it, `src/wire.ts` forwards the attested pid to the
+executor, and a missing/mismatched helper fails the daemon closed).
 
 ## Contract
 
@@ -34,6 +35,11 @@ helper/build.sh   # cc -O2 -Wall -Wextra -Werror, then refreshes SHA256SUMS
 `SHA256SUMS` beside it. `tests/attest-helper.test.ts` verifies the checksum
 on every platform and, on macOS, spawns the helper against a real accepted
 socket and checks the reported pid.
+
+A matching checksum proves byte-integrity against `SHA256SUMS` only. It is
+not provenance: it does not prove who built the binary or that its behaviour
+is honest. Provenance would need a signature or a reproducible-build
+attestation from a trusted builder, which this project does not claim.
 
 ## Why a checked-in binary
 

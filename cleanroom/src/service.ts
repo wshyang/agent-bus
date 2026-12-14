@@ -7,7 +7,6 @@ import {
   request,
   digest,
   hash,
-  owner,
   id,
   bytes,
   fault,
@@ -33,6 +32,7 @@ import {
   type Context,
   type Peer,
 } from "./domain.ts";
+import { backfillStart, callerOf, captureStart } from "./identity.ts";
 import { reads, validate } from "./commands.ts";
 import { registry } from "./registry.ts";
 import { observe } from "./observation.ts";
@@ -95,7 +95,7 @@ function provision(store: Store, c: Context): Data {
       inc: id(),
       alias,
       pid,
-      start: owner(pid),
+      start: captureStart(pid),
       role: name.parse(a["role"] ?? "dev"),
       vendor: name.parse(a["vendor"] ?? "unknown"),
       seen: at,
@@ -292,6 +292,7 @@ function execute(store: Store, c: Context): Data {
         package: who.package,
         generation: who.generation,
         observation: p.observation,
+        verified: c.caller.verified,
       };
     case "heartbeat":
       check(who.kind === "adapter", "trusted host only");
@@ -355,6 +356,7 @@ export function service(
   raw: unknown,
   limits = { scope: 5000, total: 50000 },
   clockNow: () => Clock = systemClock,
+  attestedPid?: number,
 ): Reply {
   try {
     const { token, root, cmd } = request.parse(raw);
@@ -403,12 +405,15 @@ export function service(
       // anything beyond that (fail closed, one-time re-claim).
       if (s.expires > clock.mono + LEADER_TTL) s.expires = 0;
       s.leases = s.leases.filter((l) => l.expires <= clock.mono + LEASE_TTL);
+      if (who.session && me && me.id === who.session)
+        backfillStart(me, k);
+      const caller = callerOf(who, me, attestedPid, store.m.mode);
       if (who.session)
         check(
           me &&
             me.id === who.session &&
             !me.stopped &&
-            verified(me) &&
+            caller.verified &&
             (k === "heartbeat" || live(me, at)),
           "stale binding",
         );
@@ -477,6 +482,7 @@ export function service(
         s,
         me,
         who,
+        caller,
         cmd,
         at,
         clock,

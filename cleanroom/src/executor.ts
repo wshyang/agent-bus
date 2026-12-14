@@ -19,7 +19,13 @@ port.on("message", (v: unknown) => {
     port.close();
     return;
   }
-  const { r, ref } = z.strictObject({ ref: name, r: request }).parse(v);
-  port.postMessage({ ref, response: service(store, r) });
+  const { r, ref, peerPid } = z
+    .strictObject({
+      ref: name,
+      r: request,
+      peerPid: z.int().positive().optional(),
+    })
+    .parse(v);
+  port.postMessage({ ref, response: service(store, r, undefined, undefined, peerPid) });
 });
 port.postMessage("ready");
