@@ -10,11 +10,11 @@ The table below is generated from the command registry (`src/registry.ts`): stan
 | --- | --- | --- | --- |
 | init, repair | Local owner | Local owner before daemon | No |
 | register, rotate, revoke | Operator | Operator | No |
-| whoami, peers, listen on/off, quota pause/resume, deregister | Session | Session | No |
+| whoami, peers, listen on/off, quota pause/resume, deregister | Session | Session | whoami, peers, listen, quota_pause, quota_resume |
 | heartbeat | Disabled without a trusted adapter | Adapter only | No |
-| status, inbox, send, ack | Session | Session or adapter | Only these four tools |
-| reply, post, board, thread, wait, inbox --auto-ack | Session | Session, explicit pull | No |
-| block, allowlist, individual trust | Recipient | Recipient | No |
+| status, inbox, send, ack | Session | Session or adapter | Yes — legacy four, listed first |
+| reply, post, board, thread, wait, inbox --auto-ack | Session | Session, explicit pull | reply, post, board, thread, wait |
+| block, allowlist, individual trust | Recipient | Recipient | block_list, allowlist_list, trust_list only |
 | trust project | Operator | Operator | No |
 | context create/show/list, stage-artifact | Project text snapshot | Same | No |
 | claim, release-claim, fanout, cancel | Partial role queues | Session | No |
@@ -24,6 +24,8 @@ The table below is generated from the command registry (`src/registry.ts`): stan
 | recover, prune | Caller scope | Caller scope | No |
 | grant adapter, grant view, observe, content, view revoke | Disabled | Operator | No |
 | projection, demand, signal, publish | Disabled | Scoped read or ephemeral protocol only | No |
+| describe | Caller kind (scope-filtered catalogue) | Same, via RPC | No (front-door internal) |
+| extensions status | Operator | Operator | No |
 | daemon start, daemon status | Status informational | Foreground, informational status | No |
 | model | Desired state only, no applied-host validation | Disabled | No |
 | worktree, wave landing, headless, cleanup, GC, other unsupported forms | Refused | Refused | No |
@@ -43,6 +45,9 @@ bus a tasks add api --epoch 1
 bus a tasks add docs --depends-on api --epoch 1
 bus a send queue:any/dev 'Check docs' --kind task.assign
 bus b claim
+bus describe
+bus extensions list
+bus extensions status
 bus a fanout '[{"to":"@two","body":"review"}]'
 ```
 
@@ -50,9 +55,13 @@ A project recipient is project:demo. Board posts use board:demo. Direct addresse
 
 Pilot exit categories are 0 for success including empty inbox, 1 for operational unavailability, no claim or wait timeout, 2 for invalid, unsupported or unauthorized, 3 for missing wait parent, 4 for lease conflict, 5 for occupied leadership and 6 for stale epoch. Worktree exit 7 has no enabled path. --dump-frame uses bounded WIDTHxHEIGHT, 20–240 by 4–100. TUI is a snapshot. watch returns a finite event snapshot. Inbox lists at most 20 oldest unacknowledged selections per request. Explicit --auto-ack freezes the result and operation ID transactionally. After result pruning, retries report committed and unavailable. Do not use a new ID after an unknown submission. --out creates a new private profile. If issuance loses its local destination or response, rotate explicitly with a new owner operation and fresh --out file.
 
+## Extensions (operator front door)
+
+`bus extensions list`, `extensions inspect --path <staged-dir>`, `extensions stage --path <dir>`, and `extensions enable|disable <target>` (a `builtin:<name>` or an external `name[@<sha256>]`) are a front-door group, not registry commands: they require an operator (owner-kind) profile, run locally in both modes, and edit only `$AGENT_BUS_TS_HOME/settings.json` (default `~/.agent-bus-ts`). No RPC, MCP or supervisor path reaches them. Staging validates the manifest and per-file digests but never imports the code. `inspect` prints the digest and declared capabilities with the warning: "Trusted local code only. Runs inside the bus writer with your user's permissions. No isolation." Settings take effect on the next standalone invocation, or at the next daemon start in managed mode (a new daemon generation); the running daemon keeps its loaded catalogue. `--no-extensions` loads the kernel only. `extensions status` is the kernel read of load outcomes (loaded, skipped, reasons) and is operator-only. Context packs (task 5.9) and in-process harness extensions (ticket 40) are specified but not yet landed; this section amends when they do.
+
 ## Local MCP
 
-Launch `node bin/bus.ts --root "$d/root" --profile "$d/a" mcp` in the managed rehearsal. The bridge uses JSON-RPC over newline-delimited stdio, initialized before tools/list or tools/call. Each call is serialized. Mutations require an explicit op. Examples to pipe as three input lines follow.
+Launch `node bin/bus.ts --root "$d/root" --profile "$d/a" mcp` in the managed rehearsal. The bridge uses JSON-RPC over newline-delimited stdio, initialized before tools/list or tools/call. Each call is serialized. Mutations require an explicit op. `tools/list` shows exactly the ticket-20 set, in order: inbox, status, send, ack, reply, post, board, thread, peers, whoami, listen, quota_pause, quota_resume, wait, block_list, allowlist_list, trust_list. The legacy four (inbox, status, send, ack) keep their original transport shapes byte-identical; each tool's input schema is its transport contract, derived from the registry entry at load. An mcp-flagged external action is not listed, but is callable by name: the bridge resolves it through the scope-filtered `describe` catalogue, writes still require an explicit op, and out-of-scope names are refused. Examples to pipe as three input lines follow.
 
 ```jsonl
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}
