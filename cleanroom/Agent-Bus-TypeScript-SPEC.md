@@ -152,17 +152,18 @@ Root ownership precedes SQLite open and cannot be implemented by a SQLite owners
 
 #### 9. Core, extension ports and packaging
 
-The product has three levels. The trusted core owns business operations, storage and order, signed-off approval/identity rules, operation receipts, claim and lead fences, and wake policy. CLI, Unix RPC and the local MCP bridge are delivery front doors to that service. Optional installed packages sit above those front doors:
+The product has three levels. The trusted core owns business operations, storage and order, signed-off approval/identity rules, operation receipts, claim and lead fences, and wake policy. CLI, Unix RPC and the local MCP bridge are delivery front doors to that service, derived from the single command registry: one catalogue defines the CLI forms, validation, read/write access, mode fence, scope allowlists and MCP tools. Optional installed packages sit above those front doors:
 
 | Package kind | v1 contract | Authority |
 | --- | --- | --- |
-| Harness integration | Independent Pi, Claude, Agy and OpenCode packages, enabled only where supported and approved. Run trusted executable adapters through an operator-authorized supervisor outside the daemon, managed mode only. Each host can use approved native hooks or legacy CLI instead of registering MCP. | A narrow operation allowlist scoped to the provisioned native session and project. No generic tool export or autonomous model admission. |
-| Operator console | Separately approved Web UI service and bundled front end. Own local authenticated browser endpoint, no daemon HTTP listener. Typed Unix read projections, independent browser session, scoped observation grant. | Read-only by service contract. Activation is not permission to read another extension's telemetry. |
+| Harness integration | Independent Pi, Claude, Agy and OpenCode packages, enabled only where supported and approved; these four are the phase-1 package set. Run trusted executable adapters through an operator-authorized supervisor outside the daemon, managed mode only. A package may also carry an in-process bus-side part that registers only through the published extension API. Each host can use approved native hooks or legacy CLI instead of registering MCP. | A narrow operation allowlist scoped to the provisioned native session and project, derived from the command catalogue. No generic tool export or autonomous model admission. |
+| Operator console | Held back from the phase-1 distribution. Separately approved Web UI service and bundled front end. Own local authenticated browser endpoint, no daemon HTTP listener. Typed Unix read projections, independent browser session, scoped observation grant. | Read-only by service contract. Activation is not permission to read another extension's telemetry. |
 | Declarative pack | Manifest-defined read presets over one curated operation; digest-pinned role cards. Independently installed. | Current caller scope only; no shell, expressions, active JavaScript or writes. Preview is not workflow acceptance. |
+| In-process extension | Operator-enabled local TypeScript module loaded into the writing process (the Managed Daemon executor in managed mode, the CLI process in standalone) through the published extension API; digest-pinned, listed in operator settings, never discovered from a project directory. Builtins ship with the release and load by default. | Kernel authorization, receipts and audit on every command. Manifest capabilities are shown at enable and undeclared operations are omitted; handlers never receive a DB handle, raw project state or a credential. The operator is told in-process code is not isolated from the writer's data. External gates, views and MCP tools are not offered in phase 1. |
 
 The operator approves the immutable local artifact and explicit launch profile. Activation checks exact executable/runtime and full package digest, grants and compatible versions; no peer-driven activation, implicit downloads, package install scripts, automatic updates or arbitrary repo executables. Each child gets private framed IPC with a bounded handshake, version, nonce and generation, and a distinct revocable binding. The supervisor routes typed calls; a plugin's metadata cannot self-authorize a host or reach private daemon APIs. A trusted host hook or operator-provisioned launcher establishes actual native ownership; verify owner PID/start where possible, and do not infer it from the plugin's process or its heartbeat. Older in-flight grants are fenced at commit; operation receipts and immutable plan/card bytes survive loss or rollback without restoring old authority. Per-package failure does not change root mode, reroute clients or reactivate work.
 
-Treat installed executables as trusted local code. A subprocess avoids loading extension code into the daemon and limits failure coupling; it is not an OS sandbox from other same-user resources. Do not support untrusted executable sources in v1. Keep install stages, published typed SDK and runtime schemas, local supervision and privileges separate. Report supported host/OS/API combinations explicitly. The first real executable witness is a separately packaged Pi pull adapter using public manifest and wire contracts on unchanged core; pair it with a distinct approved non-MCP client. Do not claim native push or full managed workflow parity from the pilot.
+Treat installed executables as trusted local code. A subprocess avoids loading extension code into the daemon and limits failure coupling; it is not an OS sandbox from other same-user resources. In-process extensions are the deliberate exception to that separation: they run inside the writing process, so they do not even limit failure coupling. They load only under the extension framework's kernel-boundary, capability, digest-pin and operator-only rules, and the operator is told they are not isolated from the writer's data. The API shape is a guardrail, not a sandbox: in-process code can import host modules, so operator review and digest pinning carry the trust, and the `worker` host value is reserved for a later isolated route. Do not support untrusted executable sources in v1. Keep install stages, published typed SDK and runtime schemas, local supervision and privileges separate. Report supported host/OS/API combinations explicitly. The first real executable witness is a separately packaged Pi pull adapter using public manifest and wire contracts on unchanged core; pair it with a distinct approved non-MCP client. Do not claim native push or full managed workflow parity from the pilot.
 
 The first Web UI version provides Needs Attention, Wave Map, Events and Live Sessions. The Live Mosaic periodically reorders unpinned panes from coalesced live activity; Follow remains stable. Rank from authorized scoped adapter or permitted file-metadata signals only; the metadata path reads zero log payload bytes. Follow offers an opt-in bounded sanitized content view only for separately granted session and source profiles. Source handling stays in the harness extensions. See [the normative transcript profiles](#transcript-inputs-normalization-and-release-profiles). No replay, heartbeat, rotation baseline or unauthorized session influences ranking. The UI exposes observation and bus state separately, with bounded subscriptions, visible gaps and revocable grants. Revoking an adapter's observation must not make ordinary core status unavailable. Raw logs, history search, custom browser plugin scripts, remote sharing and dashboard writes are outside console v1.
 
@@ -463,10 +464,10 @@ Installed entry points SHALL prove Node support, expected executable and root id
 
 ### Adapter extensions
 
-Allow independent, trusted local harness packages and data-only project packs without putting their code or authority into the bus core.
+Allow independent, trusted local harness packages and data-only project packs without putting their authority into the bus core. A harness package may also carry an in-process bus-side part; it registers only through the published extension API and gains no core authority from loading.
 
 #### Requirement: Harness integration is an optional package
-The core SHALL build, start and provide reference CLI, durable storage and managed local messaging with no native harness extension installed. Pi, Claude, Agy and OpenCode support SHALL be separately packaged integrations, including any approved host hook and adapter code. A supported host package SHALL depend only on published ports and wire contracts, not private daemon modules.
+The core SHALL build, start and provide reference CLI, durable storage and managed local messaging with no native harness extension installed. Pi, Claude, Agy and OpenCode support SHALL be separately packaged integrations, including any approved host hook and adapter code. A supported host package SHALL depend only on published ports: the wire contracts, the adapter SDK and the published in-process extension API. It SHALL NOT depend on private daemon modules.
 
 ##### Scenario: No native harness installed
 - **WHEN** the operator starts a clean core with every optional extension absent
@@ -476,6 +477,10 @@ The core SHALL build, start and provide reference CLI, durable storage and manag
 - **WHEN** an independently built Pi pull adapter is installed into an unchanged production daemon
 - **THEN** the package is usable via public contracts without a core rebuild, identity installed by naming convention, or special-case dispatch for its package ID
 
+##### Scenario: Bus-side part uses only the published extension API
+- **WHEN** a harness package's in-process part is loaded
+- **THEN** it registers through the published extension API and receives no database handle, raw project state or credential
+
 #### Requirement: Approved immutable executable package
 An executable extension SHALL be explicitly approved trusted local code. Stage a local package under an immutable version/digest; validate strict manifest, platform/API range, pinned runtime, executable/argv, dependencies/digests, declared grants and budgets before launch. Refuse undeclared entry paths and capabilities. Installation SHALL NOT run project/package scripts, auto-fetch, expand requested rights, or activate from repository discovery.
 
@@ -484,11 +489,11 @@ An executable extension SHALL be explicitly approved trusted local code. Stage a
 - **THEN** no executable is started and prior core and unrelated extension functions remain available
 
 #### Requirement: Supervised executable plugins use a public bounded protocol
-In managed v1, an operator-authorized supervisor outside the daemon process SHALL spawn exact approved argv without a shell and with minimal environment and controlled cwd. Use private framed IPC and versioned runtime-decoded messages with bounded size, rates, deadlines and diagnostics. Do not inherit daemon DB files, lock descriptors or service credentials. The daemon SHALL NOT import or run extension code in process.
+In managed mode, an operator-authorized supervisor outside the daemon process SHALL spawn the exact approved argv of an out-of-process package (adapter, console or pack kind) without a shell, with a minimal environment and a controlled cwd. It SHALL use private framed IPC and versioned, runtime-decoded messages with bounded size, rates, deadlines and diagnostics. Children SHALL NOT inherit daemon DB files, lock descriptors or service credentials. In-process extensions MAY additionally be loaded into the writing process (the Managed Daemon executor, or the standalone CLI). They are governed by the extension framework's kernel boundary, capability, digest-pin and operator-only rules, not by this supervisor contract. The operator SHALL be told that in-process extensions are not isolated from the writer's data.
 
 ##### Scenario: Trusted code limitation
-- **WHEN** the operator previews a same-user executable installation
-- **THEN** the UI or CLI explains that supervision limits failure coupling, not hostile same-user OS access; execution of untrusted packages requires a different, independently verified OS boundary and is not supported in v1
+- **WHEN** the operator previews a same-user executable or in-process installation
+- **THEN** the UI or CLI explains that supervision limits failure coupling and in-process loading does not even do that; neither protects against hostile same-user OS access, and execution of untrusted packages requires a different, independently verified OS boundary that is not supported in phase 1
 
 ##### Scenario: Broken child
 - **WHEN** one child hangs, exits, emits oversized frames or floods stderr
@@ -498,6 +503,10 @@ In managed v1, an operator-authorized supervisor outside the daemon process SHAL
 - **WHEN** an executable adapter is enabled in a standalone profile
 - **THEN** the runtime reports unsupported without spawning it; standalone CLI and applicable data packs still work
 
+##### Scenario: In-process extension in the daemon
+- **WHEN** an operator-enabled, digest-pinned in-process extension is loaded by the Managed Daemon
+- **THEN** its commands run through kernel authorization, receipts and audit like any other command, and the supervisor's out-of-process packages are unaffected
+
 #### Requirement: Private handshakes do not mint authority
 Validate package digest, protocol compatibility, launch nonce and current profile generation on the private channel before enabling operations. Effective access SHALL be the approved package grant intersected with the current principal, root, project, role and bound session. Advertised capabilities, child PID, MCP registration and transport pings SHALL NOT mint session, lease or work authority.
 
@@ -506,11 +515,11 @@ Validate package digest, protocol compatibility, launch nonce and current profil
 - **THEN** the daemon refuses live binding and renewal; an independently authorized pull can still work if appropriate and durable state remains available
 
 #### Requirement: Executable adapter v1 scope and first release witness
-The v1 distribution SHALL include independently installable Pi, Claude, Agy, OpenCode and Web UI packages. Pi is the first independent managed pull witness. Native heartbeat requires independently approved host evidence outside model turns. Grant only scoped messaging, explicit ACK where authorized, and narrow lifecycle evidence; no autonomous wake, workflow claims, model change, process or Git effects, or additional MCP tools.
+The phase-1 distribution SHALL include independently installable Pi, Claude, Agy and OpenCode harness packages. The Web UI console package is held back to a later phase. Pi is the first independent managed pull witness. Agy ships at rollout state hold, unverified, until its deferred acceptance tasks run. Native heartbeat requires independently approved host evidence outside model turns. The adapter principal SHALL be granted only scoped messaging, explicit ACK where authorized, and narrow lifecycle evidence, as derived from the command catalogue. It SHALL NOT get autonomous wake, workflow claims, model change, process or Git effects, or additional MCP tools.
 
 ##### Scenario: Package set is complete
 - **WHEN** the v1 distribution is assembled
-- **THEN** the core and all five optional packages are present, each lists its tested operation forms and supported hosts, and an unverified form is not stated as supported
+- **THEN** the core and the four harness packages are present, each lists its tested operation forms, supported hosts and rollout state, and an unverified form (including every agy form) is not stated as supported
 
 ##### Scenario: Real out-of-tree adapter
 - **WHEN** the approved Pi adapter is installed on a clean managed root alongside an approved non-MCP client
