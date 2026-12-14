@@ -37,7 +37,7 @@ Exit check: on darwin-arm64 the helper attests peer pids, the start-time rule re
 
 Exit check: managed long-poll and standalone hint-watch wait tests pass (ticket 14). MCP conformance is table-driven from the registry with a CLI-vs-MCP same-key race test and a wait test (ticket 20). Sandbox EPERM is reported as its own state.
 
-- [ ] 4.1 Kernel `wait`: managed long-poll with 1500 ms coalescing and urgent immediate delivery. Standalone hint watch plus DB recheck plus 2 s backstop. Skip low mail, mark delivered, count as a heartbeat, and rotate the hint file (ticket 14). Verify: wait scenario tests in both modes.
+- [x] 4.1 Kernel `wait`: managed long-poll with 1500 ms coalescing and urgent immediate delivery. Standalone hint watch plus DB recheck plus 2 s backstop. Skip low mail, mark delivered, count as a heartbeat, and rotate the hint file (ticket 14). Verify: wait scenario tests in both modes.
 - [ ] 4.2 **[pending 36]** Decide the binding-check outcome for a verified request on a stale binding, and implement it in the kernel pipeline step. Verify: a stale-binding scenario test per the ticket 36 answer.
 - [x] 4.3 Set `mcp` metadata for the ticket 20 tool set (`send inbox ack status reply post board thread peers whoami listen quota_pause quota_resume wait block_list allowlist_list trust_list`), require `op` on writes, and allow standalone MCP (`bin/bus.ts:97-99`). Verify: the tool-list test equals the ticket 20 list, and MCP tests pass in both modes.
 - [ ] 4.4 **[pending 37]** Add `mcp` flags for the phase-1 workflow ops (claims, fanout, swarm/tasks, leader, leases) and pack/artifact tools that ticket 37 admits. Verify: the tool-list test equals the ticket 37 list.
