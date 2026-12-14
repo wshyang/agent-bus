@@ -33,6 +33,7 @@ import {
 import { credentials } from "../src/storage.ts";
 import { lines, rpc } from "../src/wire.ts";
 import { validate } from "../src/commands.ts";
+import { registry } from "../src/registry.ts";
 process.umask(0o077);
 const schema = z.strictObject({
   name: name,
@@ -59,13 +60,16 @@ function inspect(dir: string) {
   const pack = m.kind === "pack",
     web = m.kind === "console";
   check(
-    m.grants.join() ===
-      (pack
-        ? "inbox,card"
-        : web
-          ? "projection"
-          : "inbox,status,ack,send,heartbeat,signal,demand,publish") &&
-      JSON.stringify(m.argv) === JSON.stringify(pack ? [] : ["main.ts"]),
+    pack
+      ? m.grants.join() === "inbox,card"
+      : m.grants.length > 0 &&
+          m.grants.every((g) =>
+            registry.allowed(web ? "view" : "adapter").has(g),
+          ),
+    "grant outside catalogue",
+  );
+  check(
+    JSON.stringify(m.argv) === JSON.stringify(pack ? [] : ["main.ts"]),
   );
   const files = new Map([["manifest.json", raw]]);
   for (const [n, d] of Object.entries(m.files)) {
@@ -161,6 +165,8 @@ async function main() {
   check(web || session.startsWith(m.name + ":"), "wrong host");
   if (metadata)
     check(preset && proof.data["observation"], "observation grant required");
+  const grants = m.grants.filter((g) => registry.allowed(c.kind).has(g));
+  check(grants.length === m.grants.length, "grant outside catalogue");
   const h = {
     metadata,
     sample,
@@ -279,8 +285,9 @@ async function main() {
       check(++count <= 12, "extension rate");
       const q = validate(command.parse(JSON.parse(line)));
       check(
-        (sample ? q.action === "publish" : q.action !== "publish") &&
-          m.grants.includes(q.action) &&
+        !registry.fenced(c.mode, q.args).has(q.action) &&
+          (sample ? q.action === "publish" : q.action !== "publish") &&
+          grants.includes(q.action) &&
           !q.args["auto-ack"],
       );
       const r: Reply = await rpc(c, q);

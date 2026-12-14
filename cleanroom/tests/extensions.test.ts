@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { writeFileSync, chmodSync } from "node:fs";
+import { writeFileSync, chmodSync, cpSync, readFileSync } from "node:fs";
 import { lab, ready, val, parse, temp } from "./util.ts";
 const tool = resolve("bin/extensions.ts");
 export function extension(a: string[], input = "", code = 0) {
@@ -54,6 +54,24 @@ test("out of tree native pull witness and generation retirement", async (t) => {
   chmodSync(path + "/main.ts", 0o600);
   writeFileSync(path + "/main.ts", "throw Error()");
   extension([...run.slice(0, -1), dir + "/ad2"], event("heartbeat"), 2);
+});
+test("grant outside the catalogue is refused", () => {
+  // "claim" is in the registry catalogue but outside allowed("adapter");
+  // "bogus-action" is nowhere in the catalogue. Both must be refused.
+  for (const bogus of ["claim", "bogus-action"]) {
+    const dir = temp() + "/pkg";
+    cpSync(resolve("packages/pi"), dir, { recursive: true });
+    const mp = dir + "/manifest.json";
+    const raw = readFileSync(mp, "utf8");
+    const tampered = raw.replace(
+      '"publish"\n',
+      `"publish",\n    "${bogus}"\n`,
+    );
+    assert.notEqual(tampered, raw);
+    writeFileSync(mp, tampered);
+    const r = extension(["inspect", dir], "", 2);
+    assert.match(JSON.stringify(r), /grant outside catalogue/);
+  }
 });
 test("all deployable directories stage independently", () => {
   for (const h of ["pi", "claude", "agy", "opencode", "web", "handoff-kit"]) {
