@@ -66,12 +66,8 @@ function transportShape(def: CommandDef, spec: Transport) {
   // contract field except the transport-only `op` must be accepted
   // by the def's args schema itself (its JSON-schema properties),
   // not merely listed as a CLI positional.
-  const accepted =
-    z
-      .object({
-        properties: z.record(z.string(), z.unknown()).optional(),
-      })
-      .parse(z.toJSONSchema(def.args)).properties ?? {};
+  check(def.args instanceof z.ZodObject, "transport field drift");
+  const accepted = def.args.shape;
   const fields: Record<string, z.ZodType<string | undefined>> = {};
   for (const f of spec.fields) {
     check(f === "op" || Object.hasOwn(accepted, f), "transport field drift");
@@ -124,14 +120,22 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
       describedCatalogue.parse(d.data).actions.map((a) => [a.action, a]),
     );
     return toolList().flatMap((t) => {
-      const entry = listed.get(t.action);
+      const entry = listed.get(t.action),
+        def = registry.get(t.action);
       if (
         !entry ||
         entry.tool !== t.tool ||
-        registry.get(t.action)?.scopes[kind] === undefined
+        !def ||
+        def.scopes[kind] === undefined
       )
         return [];
-      return [{ ...t, access: entry.access }];
+      return [
+        {
+          ...t,
+          access:
+            typeof def.access === "function" ? def.access({}) : def.access,
+        },
+      ];
     });
   }
   let initialized = false,
