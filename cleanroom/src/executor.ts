@@ -5,6 +5,7 @@ import { name, digest, hash, id, check, error, request } from "./common.ts";
 import { open } from "./storage.ts";
 import { service, serviceWait } from "./service.ts";
 import { loadExtensions } from "./ext/load.ts";
+import { deliverCommitted } from "./ext/events.ts";
 const x = z
   .strictObject({ root: name, path: z.string(), token: digest })
   .parse(workerData);
@@ -18,10 +19,16 @@ check(store.m.operator === hash(x.token));
 // Extensions load in the writing process at worker start (task 5.3);
 // settings changes take effect at the next daemon generation.
 await loadExtensions("managed");
+deliverCommitted([
+  { event: "daemon.start", payload: { generation } },
+]);
 const sweep = setInterval(() => hub.expire(performance.now()), 500);
 sweep.unref();
 port.on("message", (v: unknown) => {
   if (v === "stop") {
+    deliverCommitted([
+      { event: "daemon.stop", payload: { generation } },
+    ]);
     store.close();
     port.close();
     return;

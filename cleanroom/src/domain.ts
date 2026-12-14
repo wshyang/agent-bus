@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type { Clock } from "./clock.ts";
+import type { NotifyEvent } from "./ext/api.ts";
+import { runGates } from "./ext/events.ts";
 import {
   sid,
   name,
@@ -208,6 +210,12 @@ export type Context = {
   hint: (target: string, ref: string) => void;
   pledge: (target: string, ref: string) => void;
   consume: (target: string, ref: string) => void;
+  // Post-commit notify seams (task 5.7): handler-emitted events
+  // (set by the loader wrapper from the built context) and kernel
+  // mail written by send() below; service() delivers both only
+  // after the transaction commits.
+  emitted?: { event: NotifyEvent; payload: unknown }[];
+  mail?: { id: string; to: string }[];
 };
 // OJ5 temporary escape hatch (task 1.4): today's raw Context, builtin-only.
 // Narrowed away in task 5.8 and deleted in 5.12; externals never see it.
@@ -384,6 +392,11 @@ export function send(c: Context, a: Command["args"], batch = "") {
     s.proofs.splice(i, 1);
     attested = true;
   }
+  // Gate (design D4): mail.before_send runs inside the transaction
+  // after the kernel allowlist/block/trust checks above; a denial
+  // or faulty gate refuses fail-closed (rollback, no receipt).
+  const verdict = runGates("mail.before_send", { to, kind });
+  if (!verdict.allow) fail(verdict.reason);
   const ref = id();
   const m: Mail = {
     id: ref,
@@ -424,6 +437,7 @@ export function send(c: Context, a: Command["args"], batch = "") {
     if (rank !== "low" && p.listen && !p.paused) c.hint(p.id, ref);
   }
   s.messages.push(m);
+  c.mail?.push({ id: ref, to: m.to });
   return {
     id: ref,
     priority: m.priority,
