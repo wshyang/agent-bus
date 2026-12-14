@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LEASE_TTL, LEADER_TTL } from "./clock.ts";
 import { id, name, check, fail, num, bounded, type Data } from "./common.ts";
 import {
   type Context,
@@ -33,6 +34,7 @@ function independent(
 }
 export function work(c: Context): Data {
   const { s, cmd, at } = c,
+    mono = c.clock.mono,
     a = cmd.args,
     k = cmd.action;
   switch (k) {
@@ -144,7 +146,7 @@ export function work(c: Context): Data {
     case "leader.claim": {
       const p = required(c);
       check(!p.nested && !p.paused);
-      if (s.expires > at && s.lead) {
+      if (s.expires > mono && s.lead) {
         check(s.lead === p.inc, "occupied", 5);
         leader(c);
       } else {
@@ -152,14 +154,14 @@ export function work(c: Context): Data {
         s.epoch++;
         s.checkpoint = "";
       }
-      s.expires = at + 120000;
+      s.expires = mono + LEADER_TTL;
       return { epoch: s.epoch, expires: s.expires };
     }
     case "leader.status":
       return {
         epoch: s.epoch,
         holder:
-          s.expires > at
+          s.expires > mono
             ? (s.peers.find((p) => p.inc === s.lead)?.id ?? null)
             : null,
         expires: s.expires,
@@ -172,7 +174,7 @@ export function work(c: Context): Data {
       check(!target || (live(target, at) && !target.paused && !target.nested));
       s.lead = target?.inc ?? "";
       s.epoch++;
-      s.expires = target ? at + 120000 : 0;
+      s.expires = target ? mono + LEADER_TTL : 0;
       return { epoch: s.epoch };
     }
     case "leader.checkpoint":
@@ -180,14 +182,14 @@ export function work(c: Context): Data {
       s.checkpoint = bounded(a["body"] ?? "", 2048);
       return { epoch: s.epoch };
     case "lease.list":
-      return { leases: s.leases.filter((x) => x.expires > at) };
+      return { leases: s.leases.filter((x) => x.expires > mono) };
     case "lease.acquire":
     case "lease.check":
     case "lease.renew":
     case "lease.release": {
       const p = required(c),
         resources = [...new Set((a["resource"] ?? "").split(","))],
-        items = s.leases.filter((l) => l.expires > at);
+        items = s.leases.filter((l) => l.expires > mono);
       check(resources.length <= 32 && !p.nested);
       for (const r of resources) {
         check(
@@ -204,10 +206,10 @@ export function work(c: Context): Data {
         const old = items.find((l) => l.holder === p.inc && l.resource === r);
         if (k === "lease.check") continue;
         if (k !== "lease.acquire") check(old, "no lease", 4);
-        if (old) old.expires = k === "lease.release" ? 0 : at + 1800000;
-        else items.push({ resource: r, holder: p.inc, expires: at + 1800000 });
+        if (old) old.expires = k === "lease.release" ? 0 : mono + LEASE_TTL;
+        else items.push({ resource: r, holder: p.inc, expires: mono + LEASE_TTL });
       }
-      if (k !== "lease.check") s.leases = items.filter((l) => l.expires > at);
+      if (k !== "lease.check") s.leases = items.filter((l) => l.expires > mono);
       return { resources };
     }
     case "swarm.init":

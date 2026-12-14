@@ -40,6 +40,12 @@ import {
 import { reads, validate } from "./commands.ts";
 import { observe } from "./observation.ts";
 import { work } from "./work.ts";
+import {
+  LEASE_TTL,
+  LEADER_TTL,
+  systemClock,
+  type Clock,
+} from "./clock.ts";
 const scope = (store: Store, token: string, project: string): Binding => {
   if (hash(token) === store.m.operator)
     return {
@@ -321,7 +327,8 @@ function execute(store: Store, c: Context): Data {
       check(who.kind === "adapter", "trusted host only");
       p.seen = at;
       p.busy = z.enum(["idle", "busy"]).parse(a["state"] ?? "idle") === "busy";
-      if (s.lead === p.inc && s.expires > at) s.expires = at + 120000;
+      if (s.lead === p.inc && s.expires > c.clock.mono)
+        s.expires = c.clock.mono + LEADER_TTL;
       return { seen: at };
     case "deregister":
       p.listen = false;
@@ -433,6 +440,7 @@ export function service(
   store: Store,
   raw: unknown,
   limits = { scope: 5000, total: 50000 },
+  clockNow: () => Clock = systemClock,
 ): Reply {
   try {
     const { token, root, cmd } = request.parse(raw);
@@ -474,7 +482,13 @@ export function service(
         .get(who.project);
       const s = row ? decode(z.string().parse(row["body"])) : empty(),
         me = s.peers.find((p) => p.inc === who.inc),
-        at = Date.now();
+        clock = clockNow(),
+        at = clock.now;
+      // Pre-2.2 expiries are wall-ms (~1e12); read as mono deadlines they
+      // would never expire. Legit mono deadlines are <= mono+TTL, so drop
+      // anything beyond that (fail closed, one-time re-claim).
+      if (s.expires > clock.mono + LEADER_TTL) s.expires = 0;
+      s.leases = s.leases.filter((l) => l.expires <= clock.mono + LEASE_TTL);
       if (who.session)
         check(
           me &&
@@ -551,6 +565,7 @@ export function service(
         who,
         cmd,
         at,
+        clock,
         hint(target, ref) {
           db.prepare("INSERT INTO hint(target,ref) VALUES(?,?)").run(
             target,
