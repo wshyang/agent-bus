@@ -180,6 +180,10 @@ export type Context = {
   pledge: (target: string, ref: string) => void;
   consume: (target: string, ref: string) => void;
 };
+// OJ5 temporary escape hatch (task 1.4): today's raw Context, builtin-only.
+// Narrowed away in task 5.8 and deleted in 5.12; externals never see it.
+export type Privileged = Context;
+export type PrivilegedHandler = (c: Privileged) => Data;
 export function verified(p: Peer) {
   try {
     return owner(p.pid) === p.start;
