@@ -922,4 +922,61 @@ export function createRegistry(allDefs: readonly CommandDef[]): Registry {
   };
 }
 
-export const registry: Registry = createRegistry(defs);
+// Live singleton (task 5.3): the extension loader installs the
+// settings-filtered catalogue (kernel + enabled builtins + loaded
+// externals) exactly once, then freezes it. Before any install the
+// singleton is the full static catalogue, so importers that never
+// load extensions (snapshot tests, managed front doors) see today's
+// behaviour. Derived exports that snapshot at import (commands.ts
+// forms/reads/groups) refresh through onRegistryInstall hooks.
+let liveDefs: readonly CommandDef[] = Object.freeze([...defs]);
+let liveByAction = new Map(liveDefs.map((d) => [d.action, d]));
+let liveFrozen = false;
+const installHooks: Array<() => void> = [];
+export function onRegistryInstall(cb: () => void): void {
+  installHooks.push(cb);
+}
+export function installRegistry(next: readonly CommandDef[]): void {
+  if (liveFrozen) throw new Error("registry frozen");
+  liveDefs = Object.freeze([...next]);
+  liveByAction = new Map(liveDefs.map((d) => [d.action, d]));
+  for (const cb of installHooks) cb();
+}
+export function freezeRegistry(): void {
+  liveFrozen = true;
+}
+
+export const registry: Registry = {
+  get: (action) => liveByAction.get(action),
+  all: () => liveDefs,
+  forms: () => {
+    const out: Record<string, string> = {};
+    for (const d of liveDefs) out[d.action] = d.positional.join(" ");
+    return out;
+  },
+  reads: () =>
+    new Set(
+      liveDefs
+        .filter((d) => resolveAccess(d, {}) === "read")
+        .map((d) => d.action),
+    ),
+  permitsMode: (action, mode, args) => {
+    const def = liveByAction.get(action);
+    return def !== undefined && permitsMode(def, mode, args);
+  },
+  permitsScope: (action, kind, args) => {
+    const def = liveByAction.get(action);
+    if (!def) return false;
+    const grant = def.scopes[kind];
+    return grant === "full" ||
+      (grant === "read-form" && resolveAccess(def, args) === "read");
+  },
+  fenced: (mode, args = {}) =>
+    new Set(
+      liveDefs.filter((d) => !permitsMode(d, mode, args)).map((d) => d.action),
+    ),
+  allowed: (kind) =>
+    new Set(
+      liveDefs.filter((d) => d.scopes[kind] !== undefined).map((d) => d.action),
+    ),
+};

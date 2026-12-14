@@ -77,17 +77,19 @@ function transportShape(def: CommandDef, spec: Transport) {
   }
   return z.strictObject(fields);
 }
-const tools = transport.flatMap((spec) => {
-  const def = registry.get(spec.action);
-  if (!def?.mcp) return [];
-  return [
-    {
-      tool: def.mcp.tool ?? spec.action.replaceAll(".", "_"),
-      action: spec.action,
-      shape: transportShape(def, spec),
-    },
-  ];
-});
+function toolList() {
+  return transport.flatMap((spec) => {
+    const def = registry.get(spec.action);
+    if (!def?.mcp) return [];
+    return [
+      {
+        tool: def.mcp.tool ?? spec.action.replaceAll(".", "_"),
+        action: spec.action,
+        shape: transportShape(def, spec),
+      },
+    ];
+  });
+}
 const message = z.strictObject({
   jsonrpc: z.literal("2.0"),
   method: z.string(),
@@ -96,9 +98,12 @@ const message = z.strictObject({
 });
 export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
   // Enabled tools resolve from the writer-process registry (the catalogue
-  // the serving writer loaded) intersected with the caller's scopes; no
+  // the serving writer loaded: writer settings via the extension
+  // loader, task 5.3/H3) intersected with the caller's scopes; no
   // positional discovery and no describe round trip on this front door.
-  const enabledTools = tools.filter(
+  // Computed here, not at import, so a standalone writer that loaded
+  // extensions before calling mcp() sees the filtered catalogue.
+  const enabledTools = toolList().filter(
       (t) => registry.get(t.action)?.scopes[kind] !== undefined,
     ),
     byTool = new Map(enabledTools.map((t) => [t.tool, t]));

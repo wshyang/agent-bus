@@ -1,0 +1,547 @@
+// Extension loader (design D5/D6, task 5.3). Discovers staged
+// externals under the operator home ($AGENT_BUS_TS_HOME, default
+// ~/.agent-bus-ts), applies settings.json builtin toggles and
+// digest-pinned externals, checks manifests, loads factories under
+// a staged registrar with a deadline, then installs and freezes
+// the registry. Every failure skips only its extension (named in
+// the load report); the kernel and builtins always load.
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { z } from "zod";
+import {
+  check,
+  digest,
+  fail,
+  hash,
+  id,
+  json,
+  modeOk,
+  uidOk,
+} from "../common.ts";
+import type { Context } from "../domain.ts";
+import {
+  defs as staticDefs,
+  freezeRegistry,
+  installRegistry,
+  registry,
+  type CommandDef,
+} from "../registry.ts";
+import {
+  API_VERSION,
+  type Capability,
+  type CommandContext,
+  type ExtensionApi,
+  type Factory,
+  type Log,
+  type Manifest,
+  type Snapshot,
+} from "./api.ts";
+
+export const LOAD_DEADLINE_MS = 5000;
+const MAX_FILE_BYTES = 2_000_000;
+const EXTERNAL_CAPABILITIES: readonly Capability[] = [
+  "state.own",
+  "mail.send",
+  "mail.read",
+  "peers.read",
+];
+const NOOP_LOG: Log = {
+  info() {},
+  warn() {},
+  error() {},
+};
+const EMPTY_VIEW: Snapshot = Object.freeze({});
+
+export type LoadEntry = {
+  name: string;
+  kind: "builtin" | "external";
+  state: "loaded" | "skipped" | "disabled";
+  reason: string | undefined;
+  apiVersion: number | undefined;
+  digest: string | undefined;
+  capabilities: readonly string[];
+};
+export type LoadReport = {
+  entries: readonly LoadEntry[];
+  commands: number;
+};
+
+const capability = z.enum([
+  "state.own",
+  "mail.send",
+  "mail.read",
+  "peers.read",
+  "core.write",
+  "events.gate",
+  "view",
+  "privileged",
+]);
+const manifestSchema = z.strictObject({
+  name: z
+    .string()
+    .max(96)
+    .regex(/^[a-z][a-z0-9]*([.-][a-z0-9]+)*$/),
+  version: z.string().min(1).max(64),
+  apiVersion: z.int(),
+  kind: z.enum(["builtin", "external"]),
+  host: z.enum(["inproc", "worker"]),
+  entry: z.string().min(1).max(256),
+  requires: z.array(z.string().min(1).max(128)).max(32).optional(),
+  capabilities: z.array(capability).max(16),
+  files: z.record(z.string().min(1).max(256), digest),
+});
+type ManifestData = z.infer<typeof manifestSchema>;
+const settingsSchema = z.strictObject({
+  extensions: z.array(z.string().min(1).max(256)).max(1024),
+});
+const factorySchema = z.custom<Factory>(
+  (v) => typeof v === "function",
+  "default export must be a factory function",
+);
+
+function entry(
+  name: string,
+  kind: "builtin" | "external",
+  state: LoadEntry["state"],
+  reason?: string,
+  apiVersion?: number,
+  digestValue?: string,
+  capabilities: readonly string[] = [],
+): LoadEntry {
+  return { name, kind, state, reason, apiVersion, digest: digestValue, capabilities };
+}
+
+function reasonOf(e: unknown): string {
+  const s =
+    e instanceof Error ? e.message : "extension failed to load";
+  return s.slice(0, 200);
+}
+
+function safeDir(path: string): boolean {
+  try {
+    const st = lstatSync(path);
+    return (
+      st.isDirectory() &&
+      uidOk(st.uid) &&
+      modeOk(st.mode) &&
+      realpathSync(path) === path
+    );
+  } catch {
+    return false;
+  }
+}
+
+function commandContext(
+  c: Context,
+  mode: "standalone" | "managed",
+): CommandContext {
+  return {
+    caller: {
+      principal: c.caller.principal,
+      kind: c.caller.kind,
+      project: c.caller.project,
+      session: c.caller.session,
+      verified: c.caller.verified,
+    },
+    mode,
+    clock: c.clock,
+    newId: () => id(),
+    view: EMPTY_VIEW,
+    emit: () => {},
+    fail: (message, code) => fail(message, code),
+  };
+}
+
+const dataSchema = z.record(z.string(), z.json());
+
+type Staged = {
+  name: string;
+  dir: string;
+  pin: string;
+  manifest: Manifest;
+  requires: readonly string[];
+};
+
+function checkManifest(data: ManifestData): Manifest {
+  check(data.kind === "external", "builtin kind outside the release tree");
+  check(data.host === "inproc", "worker host reserved");
+  check(
+    data.apiVersion === API_VERSION,
+    `apiVersion ${data.apiVersion} not implemented (kernel: ${API_VERSION})`,
+  );
+  check(!data.name.startsWith("builtin:"), "external name must not claim builtin");
+  for (const cap of data.capabilities)
+    check(
+      EXTERNAL_CAPABILITIES.includes(cap),
+      `builtin-only capability on external: ${cap}`,
+    );
+  check(!("extension.json" in data.files), "extension.json not in files");
+  check(data.entry in data.files, "entry module not in files");
+  for (const p of Object.keys(data.files))
+    check(
+      /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(p) && !p.includes(".."),
+      `unsafe staged file path: ${p}`,
+    );
+  return {
+    name: data.name,
+    version: data.version,
+    apiVersion: API_VERSION,
+    kind: data.kind,
+    host: data.host,
+    entry: data.entry,
+    capabilities: data.capabilities,
+    files: data.files,
+    ...(data.requires ? { requires: data.requires } : {}),
+  };
+}
+
+function readStaged(
+  dir: string,
+  pin: string,
+): { manifest: Manifest; requires: readonly string[] } {
+  check(safeDir(dir), "staged dir missing or unsafe");
+  const raw = readFileSync(join(dir, "extension.json"));
+  // The pin is the sha256 of the manifest bytes (the supervisor's
+  // staging convention in bin/extensions.ts), rechecked every load.
+  check(hash(raw) === pin, "digest mismatch");
+  const jsonText: unknown = JSON.parse(
+    new TextDecoder("utf8", { fatal: true }).decode(raw),
+  );
+  const data = manifestSchema.parse(jsonText);
+  const manifest = checkManifest(data);
+  const present = readdirSync(dir).sort();
+  const expected = ["extension.json", ...Object.keys(manifest.files)].sort();
+  check(
+    JSON.stringify(present) === JSON.stringify(expected),
+    "staged dir contents differ from manifest files",
+  );
+  for (const [p, want] of Object.entries(manifest.files)) {
+    const st = lstatSync(join(dir, p));
+    check(
+      st.isFile() && uidOk(st.uid) && st.size <= MAX_FILE_BYTES,
+      `unsafe staged file: ${p}`,
+    );
+    check(hash(readFileSync(join(dir, p))) === want, `digest mismatch: ${p}`);
+  }
+  return { manifest, requires: manifest.requires ?? [] };
+}
+
+async function loadExternal(
+  s: Staged,
+  mode: "standalone" | "managed",
+  taken: Set<string>,
+): Promise<CommandDef[]> {
+  const mod: { default?: unknown } = await import(
+    pathToFileURL(join(s.dir, s.manifest.entry)).href
+  );
+  const factory = factorySchema.parse(mod.default);
+  const staged: CommandDef[] = [];
+  const stagedActions = new Set<string>();
+  let settled = false;
+  const registerCommand: ExtensionApi["registerCommand"] = (def) => {
+      check(!settled, `late registration refused: ${s.name}`);
+      check(
+        typeof def?.action === "string" &&
+          def.action.startsWith(`${s.name}.`),
+        `external action must be prefixed ${s.name}.`,
+      );
+      check(
+        typeof def.args?.safeParse === "function",
+        `command ${def.action} has no zod args schema`,
+      );
+      check(
+        typeof def.handler === "function",
+        `command ${def.action} has no handler`,
+      );
+      check(
+        !taken.has(def.action) && !stagedActions.has(def.action),
+        `duplicate action: ${def.action}`,
+      );
+      stagedActions.add(def.action);
+      const extHandler = def.handler;
+      staged.push({
+        action: def.action,
+        owner: s.name,
+        args: def.args,
+        positional: def.positional ?? [],
+        ...(def.flags ? { flags: def.flags } : {}),
+        ...(def.internal ? { internal: def.internal } : {}),
+        access: def.access ?? "read",
+        modes: def.modes ?? { standalone: true, managed: true },
+        scopes: def.scopes ?? { owner: "full", session: "full" },
+        ...(def.mcp ? { mcp: def.mcp } : {}),
+        ...(def.cli ? { cli: def.cli } : {}),
+        handler: (c, args) => {
+          // Args were validated by the kernel pipeline; parse again
+          // here so the external handler sees its schema's output.
+          const r: unknown = extHandler(
+            commandContext(c, mode),
+            def.args.parse(args),
+          );
+          // A thenable counts as an extension fault (design D6):
+          // refuse inside the transaction so nothing is stored.
+          if (
+            r !== null &&
+            (typeof r === "object" || typeof r === "function") &&
+            "then" in r
+          )
+            fail(`extension fault: ${s.name} handler returned a promise`);
+          return dataSchema.parse(r);
+        },
+      });
+    };
+  const on: ExtensionApi["on"] = (event, h) => {
+    check(!settled, `late registration refused: ${s.name}`);
+    check(typeof h === "function", "notify handler must be a function");
+    void event;
+    // Notify delivery is task 5.7; handlers are accepted and held by
+    // the staged registrar until then.
+  };
+  const api: ExtensionApi = {
+    manifest: s.manifest,
+    mode,
+    // Kernel zod instance, handed to factories (design D3).
+    z,
+    registerCommand,
+    on,
+    gate: () => {
+      check(false, "gate is builtin-only: events.gate");
+    },
+    registerView: () => {
+      check(false, "registerView is builtin-only in phase 1");
+    },
+    log: NOOP_LOG,
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(() => factory(api)),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("load deadline exceeded")),
+          LOAD_DEADLINE_MS,
+        );
+      }),
+    ]);
+  } finally {
+    settled = true;
+    if (timer) clearTimeout(timer);
+  }
+  return staged;
+}
+
+function resolveHome(home: string | undefined): string {
+  const h =
+    home ?? process.env["AGENT_BUS_TS_HOME"] ?? join(homedir(), ".agent-bus-ts");
+  try {
+    return realpathSync(h);
+  } catch {
+    return h;
+  }
+}
+
+async function doLoad(
+  mode: "standalone" | "managed",
+  home?: string,
+): Promise<LoadReport> {
+  const entries: LoadEntry[] = [];
+  const kernelDefs = staticDefs.filter((d) => d.owner === "kernel");
+  const builtinNames: string[] = [];
+  const byBuiltin = new Map<string, CommandDef[]>();
+  for (const d of staticDefs) {
+    if (!d.owner.startsWith("builtin:")) continue;
+    const n = d.owner.slice("builtin:".length);
+    if (!byBuiltin.has(n)) {
+      byBuiltin.set(n, []);
+      builtinNames.push(n);
+    }
+    byBuiltin.get(n)?.push(d);
+  }
+  const enabledBuiltins = new Set(builtinNames);
+  type ExtWant = { name: string; pin: string | undefined };
+  const wants: ExtWant[] = [];
+  const homeDir = resolveHome(home);
+  if (existsSync(homeDir)) {
+    if (!safeDir(homeDir)) {
+      entries.push(
+        entry("<home>", "external", "skipped", "extension home is not same-UID owner-only"),
+      );
+    } else {
+      const settingsPath = join(homeDir, "settings.json");
+      if (existsSync(settingsPath)) {
+        try {
+          const settings = settingsSchema.parse(json(settingsPath));
+          for (const raw of settings.extensions) {
+            const toggle = /^([+-])builtin:([a-z][a-z0-9-]*)$/.exec(raw);
+            const pinned =
+              /^([a-z][a-z0-9.-]*)@([0-9a-f]{64})$/.exec(raw);
+            const plain = /^([a-z][a-z0-9.-]*)$/.exec(raw);
+            if (toggle) {
+              const n = toggle[2] ?? "";
+              if (!byBuiltin.has(n)) {
+                entries.push(
+                  entry(`builtin:${n}`, "builtin", "skipped", `unknown builtin: ${n}`),
+                );
+              } else if (toggle[1] === "-") enabledBuiltins.delete(n);
+              else enabledBuiltins.add(n);
+            } else if (pinned) {
+              wants.push({ name: pinned[1] ?? "", pin: pinned[2] });
+            } else if (plain) {
+              wants.push({ name: plain[1] ?? "", pin: undefined });
+            } else {
+              entries.push(
+                entry(raw.slice(0, 128), "external", "skipped", "malformed settings entry"),
+              );
+            }
+          }
+        } catch (e) {
+          entries.push(
+            entry("<settings>", "external", "skipped", `settings unreadable: ${reasonOf(e)}`),
+          );
+        }
+      }
+    }
+  }
+  for (const n of builtinNames)
+    entries.push(
+      enabledBuiltins.has(n)
+        ? entry(`builtin:${n}`, "builtin", "loaded")
+        : entry(`builtin:${n}`, "builtin", "disabled", "disabled by settings"),
+    );
+  const taken = new Set<string>();
+  for (const d of kernelDefs) taken.add(d.action);
+  for (const n of builtinNames)
+    if (enabledBuiltins.has(n))
+      for (const d of byBuiltin.get(n) ?? []) taken.add(d.action);
+  const satisfied = new Set<string>([
+    ...[...enabledBuiltins].map((n) => `builtin:${n}`),
+  ]);
+  const stagedList: Staged[] = [];
+  for (const w of wants) {
+    if (w.pin === undefined) {
+      entries.push(entry(w.name, "external", "skipped", "unpinned external"));
+      continue;
+    }
+    try {
+      const dir = join(homeDir, "extensions", w.name, w.pin);
+      const { manifest, requires } = readStaged(dir, w.pin);
+      check(manifest.name === w.name, "manifest name mismatch");
+      stagedList.push({ name: w.name, dir, pin: w.pin, manifest, requires });
+    } catch (e) {
+      entries.push(
+        entry(w.name, "external", "skipped", reasonOf(e), undefined, w.pin),
+      );
+    }
+  }
+  const externalDefs: CommandDef[] = [];
+  const pending = [...stagedList];
+  let progress = true;
+  while (pending.length > 0 && progress) {
+    progress = false;
+    for (let i = 0; i < pending.length; i++) {
+      const s = pending[i];
+      if (!s) continue;
+      if (!s.requires.every((r) => satisfied.has(r))) continue;
+      pending.splice(i, 1);
+      i--;
+      progress = true;
+      try {
+        const defs = await loadExternal(s, mode, taken);
+        for (const d of defs) taken.add(d.action);
+        externalDefs.push(...defs);
+        satisfied.add(s.name);
+        entries.push(
+          entry(s.name, "external", "loaded", undefined, s.manifest.apiVersion, s.pin, [
+            ...s.manifest.capabilities,
+          ]),
+        );
+      } catch (e) {
+        entries.push(
+          entry(s.name, "external", "skipped", reasonOf(e), s.manifest.apiVersion, s.pin, [
+            ...s.manifest.capabilities,
+          ]),
+        );
+      }
+    }
+  }
+  for (const s of pending) {
+    const missing = s.requires.find((r) => !satisfied.has(r)) ?? "";
+    entries.push(
+      entry(
+        s.name,
+        "external",
+        "skipped",
+        `missing requirement: ${missing}`,
+        s.manifest.apiVersion,
+        s.pin,
+        [...s.manifest.capabilities],
+      ),
+    );
+  }
+  const installed = [
+    ...kernelDefs,
+    ...builtinNames.flatMap((n) =>
+      enabledBuiltins.has(n) ? (byBuiltin.get(n) ?? []) : [],
+    ),
+    ...externalDefs,
+  ];
+  installRegistry(installed);
+  freezeRegistry();
+  return { entries, commands: installed.length };
+}
+
+function doKernelOnly(): LoadReport {
+  const kernelDefs = staticDefs.filter((d) => d.owner === "kernel");
+  const builtinNames: string[] = [];
+  for (const d of staticDefs)
+    if (d.owner.startsWith("builtin:") && !builtinNames.includes(d.owner))
+      builtinNames.push(d.owner);
+  installRegistry(kernelDefs);
+  freezeRegistry();
+  return {
+    entries: builtinNames.map((n) =>
+      entry(n, "builtin", "disabled", "--no-extensions: kernel only"),
+    ),
+    commands: kernelDefs.length,
+  };
+}
+
+let current: Promise<LoadReport> | undefined;
+
+export function loadExtensions(
+  mode: "standalone" | "managed",
+  home?: string,
+): Promise<LoadReport> {
+  current ??= doLoad(mode, home).catch((e: unknown) => ({
+    entries: [
+      entry("<loader>", "external", "skipped", `loader failed: ${reasonOf(e)}`),
+    ],
+    commands: registry.all().length,
+  }));
+  return current;
+}
+
+// --no-extensions (front door, design D5): kernel defs only.
+export function loadKernelOnly(): Promise<LoadReport> {
+  current ??= Promise.resolve().then(() => {
+    try {
+      return doKernelOnly();
+    } catch (e) {
+      return {
+        entries: [
+          entry("<loader>", "external", "skipped", `loader failed: ${reasonOf(e)}`),
+        ],
+        commands: registry.all().length,
+      };
+    }
+  });
+  return current;
+}

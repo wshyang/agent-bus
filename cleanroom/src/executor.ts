@@ -4,6 +4,7 @@ import { z } from "zod";
 import { name, digest, hash, check, error, request } from "./common.ts";
 import { open } from "./storage.ts";
 import { service, serviceWait } from "./service.ts";
+import { loadExtensions } from "./ext/load.ts";
 const x = z
   .strictObject({ root: name, path: z.string(), token: digest })
   .parse(workerData);
@@ -11,6 +12,9 @@ const port = parentPort;
 check(port);
 const store = open(x.path, x.root, true);
 check(store.m.operator === hash(x.token));
+// Extensions load in the writing process at worker start (task 5.3);
+// settings changes take effect at the next daemon generation.
+await loadExtensions("managed");
 const sweep = setInterval(() => hub.expire(performance.now()), 500);
 sweep.unref();
 port.on("message", (v: unknown) => {

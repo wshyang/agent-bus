@@ -1,11 +1,15 @@
 import { check, fail, id, name, command, type Command } from "./common.ts";
-import { registry } from "./registry.ts";
+import { onRegistryInstall, registry } from "./registry.ts";
 
 // Derived from the command registry (checkpoint 1, task 1.3). The literals
 // these replaced are frozen in tests/registry-snapshot.test.ts; importers
-// (bin/bus.ts, src/service.ts, tests) are unchanged.
+// (bin/bus.ts, src/service.ts, tests) are unchanged. The extension
+// loader (task 5.3) installs a settings-filtered registry once per
+// writer process; these snapshots refresh in place via the hook so
+// importers keep the same object identities.
 export const forms: Record<string, string> = registry.forms();
-export const reads: ReadonlySet<string> = registry.reads();
+const liveReads = new Set(registry.reads());
+export const reads: ReadonlySet<string> = liveReads;
 export function validate(cmd: Command) {
   const { action, args } = cmd;
   const def = registry.get(action);
@@ -27,6 +31,17 @@ const groups = new Set([
     .filter((d) => d.action.includes("."))
     .map((d) => d.action.split(".")[0] ?? ""),
 ]);
+onRegistryInstall(() => {
+  const next = registry.forms();
+  for (const k of Object.keys(forms)) delete forms[k];
+  Object.assign(forms, next);
+  liveReads.clear();
+  for (const r of registry.reads()) liveReads.add(r);
+  groups.clear();
+  groups.add("daemon");
+  for (const d of registry.all())
+    if (d.action.includes(".")) groups.add(d.action.split(".")[0] ?? "");
+});
 export function parse(argv: string[]) {
   const opts: Record<string, string> = {},
     pos: string[] = [];
@@ -49,6 +64,7 @@ export function parse(argv: string[]) {
       "tui",
       "auto-ack",
       "allow-offline",
+      "no-extensions",
     ].includes(k);
     const v = rest.length ? rest.join("=") : flag ? "true" : argv[++i];
     check(v && (!flag || v === "true"), "missing option");
@@ -64,6 +80,7 @@ export function parse(argv: string[]) {
     out = take("out"),
     op = take("op") ?? id();
   take("json");
+  const noExtensions = take("no-extensions") === "true";
   let action = pos.shift() ?? fail("command required");
   if (groups.has(action))
     action += "." + (pos.shift() ?? fail("subcommand required"));
@@ -93,5 +110,11 @@ export function parse(argv: string[]) {
       fields.includes(k) && !["tokenHash", "proofHash"].includes(k),
       "unsupported flag " + k,
     );
-  return { root, file, out, cmd: command.parse({ action, op, args: opts }) };
+  return {
+    root,
+    file,
+    out,
+    noExtensions,
+    cmd: command.parse({ action, op, args: opts }),
+  };
 }

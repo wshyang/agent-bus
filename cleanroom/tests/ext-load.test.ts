@@ -1,0 +1,231 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { forms } from "../src/commands.ts";
+import { registry } from "../src/registry.ts";
+import { loadExtensions, type LoadReport } from "../src/ext/load.ts";
+import type { ExtensionApi } from "../src/ext/api.ts";
+
+// Task 5.3 loader unit tests: one staged operator home exercising
+// settings toggles, digest pins, manifest checks (apiVersion, host,
+// kind/capability), factory failure isolation, missing requirements,
+// unpinned entries, staged registration and registry freeze. Runs in
+// its own process: the loader installs and freezes the singleton.
+
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const NL = String.fromCharCode(10);
+
+function stage(
+  home: string,
+  name: string,
+  manifestExtra: Record<string, unknown>,
+  files: Record<string, string>,
+  tamperFile?: string,
+): string {
+  const manifest = {
+    name,
+    version: "0.1.0",
+    apiVersion: 1,
+    kind: "external",
+    host: "inproc",
+    entry: "main.ts",
+    capabilities: ["peers.read"],
+    ...manifestExtra,
+    files: Object.fromEntries(
+      Object.entries(files).map(([p, c]) => [p, sha(c)]),
+    ),
+  };
+  const raw = JSON.stringify(manifest);
+  const pin = sha(raw);
+  const dir = join(home, "extensions", name, pin);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "extension.json"), raw, { mode: 0o400 });
+  for (const [p, c] of Object.entries(files))
+    writeFileSync(join(dir, p), p === tamperFile ? c + "x" : c, {
+      mode: 0o400,
+    });
+  chmodSync(dir, 0o500);
+  return pin;
+}
+
+const GOOD = [
+  "export default (api) => {",
+  "  globalThis.__extApi = api;",
+  "  api.registerCommand({",
+  '    action: "good.ext.ping",',
+  "    args: api.z.strictObject({}),",
+  "    positional: [],",
+  '    access: "read",',
+  "    modes: { standalone: true, managed: true },",
+  '    scopes: { owner: "full", session: "full" },',
+  "    handler: (ctx) => ({ pong: ctx.mode }),",
+  "  });",
+  "};",
+  "",
+].join(NL);
+
+const THROWER = [
+  "export default (api) => {",
+  "  api.registerCommand({",
+  '    action: "thrower.ext.boom",',
+  "    args: api.z.strictObject({}),",
+  "    positional: [],",
+  '    access: "read",',
+  "    modes: { standalone: true, managed: true },",
+  '    scopes: { owner: "full" },',
+  "    handler: () => ({ ok: true }),",
+  "  });",
+  '  throw new Error("factory boom");',
+  "};",
+  "",
+].join(NL);
+
+const GATER = [
+  "export default (api) => {",
+  '  api.gate("mail.before_send", () => ({ allow: true }));',
+  "};",
+  "",
+].join(NL);
+
+const NEEDMISSING = [
+  "export default (api) => {",
+  "  api.registerCommand({",
+  '    action: "needmissing.ext.ping",',
+  "    args: api.z.strictObject({}),",
+  "    positional: [],",
+  '    access: "read",',
+  "    modes: { standalone: true, managed: true },",
+  '    scopes: { owner: "full" },',
+  "    handler: () => ({ ok: true }),",
+  "  });",
+  "};",
+  "",
+].join(NL);
+
+test("loader settings, checks, isolation and freeze", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "extload-")));
+  chmodSync(home, 0o700);
+  const pins = {
+    good: stage(home, "good.ext", {}, { "main.ts": GOOD }),
+    badver: stage(home, "badver.ext", { apiVersion: 2 }, { "main.ts": GOOD }),
+    worker: stage(home, "worker.ext", { host: "worker" }, { "main.ts": GOOD }),
+    thrower: stage(home, "thrower.ext", {}, { "main.ts": THROWER }),
+    tamper: stage(home, "tamper.ext", {}, { "main.ts": GOOD }, "main.ts"),
+    needmissing: stage(
+      home,
+      "needmissing.ext",
+      { requires: ["nope.ext"] },
+      { "main.ts": NEEDMISSING },
+    ),
+    gater: stage(home, "gater.ext", {}, { "main.ts": GATER }),
+  };
+  writeFileSync(
+    join(home, "settings.json"),
+    JSON.stringify({
+      extensions: [
+        "-builtin:usage",
+        "-builtin:nope",
+        `good.ext@${pins.good}`,
+        `badver.ext@${pins.badver}`,
+        `worker.ext@${pins.worker}`,
+        `thrower.ext@${pins.thrower}`,
+        `tamper.ext@${pins.tamper}`,
+        `needmissing.ext@${pins.needmissing}`,
+        `gater.ext@${pins.gater}`,
+        "unpinned.ext",
+      ],
+    }),
+    { mode: 0o600 },
+  );
+
+  const report: LoadReport = await loadExtensions("standalone", home);
+  const byName = new Map(report.entries.map((e) => [e.name, e]));
+  const reason = (n: string) => {
+    const e = byName.get(n);
+    assert.ok(e, `no load entry for ${n}`);
+    return e.reason ?? "";
+  };
+  const state = (n: string) => {
+    const e = byName.get(n);
+    assert.ok(e, `no load entry for ${n}`);
+    return e.state;
+  };
+
+  // Settings toggles and unknown names.
+  assert.equal(state("builtin:usage"), "disabled");
+  assert.match(reason("builtin:usage"), /disabled by settings/);
+  assert.equal(state("builtin:messaging"), "loaded");
+  assert.equal(state("builtin:nope"), "skipped");
+  assert.match(reason("builtin:nope"), /unknown builtin/);
+
+  // Manifest and staging checks skip only their own extension.
+  assert.equal(state("badver.ext"), "skipped");
+  assert.match(reason("badver.ext"), /apiVersion 2/);
+  assert.equal(state("worker.ext"), "skipped");
+  assert.match(reason("worker.ext"), /worker host reserved/);
+  assert.equal(state("tamper.ext"), "skipped");
+  assert.match(reason("tamper.ext"), /digest mismatch/);
+  assert.equal(state("unpinned.ext"), "skipped");
+  assert.match(reason("unpinned.ext"), /unpinned/);
+  assert.equal(state("gater.ext"), "skipped");
+  assert.match(reason("gater.ext"), /builtin-only/);
+
+  // Factory failure drops its staged registrations; dependents skip.
+  assert.equal(state("thrower.ext"), "skipped");
+  assert.match(reason("thrower.ext"), /factory boom/);
+  assert.equal(registry.get("thrower.ext.boom"), undefined);
+  assert.equal(state("needmissing.ext"), "skipped");
+  assert.match(reason("needmissing.ext"), /missing requirement: nope\.ext/);
+
+  // The good external loaded with its digest and capabilities.
+  assert.equal(state("good.ext"), "loaded");
+  const good = byName.get("good.ext");
+  assert.ok(good);
+  assert.equal(good.digest, pins.good);
+  assert.equal(good.apiVersion, 1);
+  assert.deepEqual(good.capabilities, ["peers.read"]);
+  assert.equal(registry.get("good.ext.ping")?.owner, "good.ext");
+
+  // Disabled builtin is absent from the registry and derived forms;
+  // kernel commands remain.
+  assert.equal(registry.get("usage.summary"), undefined);
+  assert.equal(registry.get("usage.report"), undefined);
+  assert.ok(!("usage.summary" in forms));
+  assert.ok("good.ext.ping" in forms);
+  assert.ok(registry.get("peers"), "kernel peers def present");
+
+  // Registration after the factory settles is refused and changes
+  // nothing.
+  const captured: unknown = Reflect.get(globalThis, "__extApi");
+  const api = z
+    .custom<ExtensionApi>((v) => typeof v === "object" && v !== null)
+    .parse(captured);
+  assert.throws(
+    () =>
+      api.registerCommand({
+        action: "good.ext.late",
+        args: api.z.strictObject({}),
+        positional: [],
+        access: "read",
+        modes: { standalone: true, managed: true },
+        scopes: { owner: "full" },
+        handler: () => ({ late: true }),
+      }),
+    /late registration refused/,
+  );
+  assert.equal(registry.get("good.ext.late"), undefined);
+
+  // The registry is frozen: a second load returns the cached report.
+  const again: LoadReport = await loadExtensions("standalone", home);
+  assert.equal(again, report);
+});
