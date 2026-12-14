@@ -455,6 +455,10 @@ export function read(c: Context): Data {
 // handled there too (service() special-cases action "wait").
 export function waitMail(c: Context): Data {
   const p = required(c);
+  // Listen-off gate (follow-up 4.1b): explicit wait reports listen_off
+  // with no mail and marks nothing delivered (orig messaging.py:3047).
+  // Listen-on shape below is unchanged.
+  if (!p.listen) return { status: "listen_off", messages: [] };
   p.seen = c.at;
   const selected = c.s.messages.filter(
     (m) =>

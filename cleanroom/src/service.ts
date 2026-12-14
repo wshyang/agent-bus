@@ -623,6 +623,7 @@ const COALESCE_MS = 1500,
   BACKSTOP_MS = 2000,
   MANAGED_POLL_MS = 50,
   waitOut = z.strictObject({
+    status: z.enum(["listen_off"]).optional(),
     messages: z.array(
       z.looseObject({
         id: name,
@@ -687,7 +688,10 @@ export async function serviceWait(
     }
     const r = snap(raw);
     if (r.code) return r;
-    const batch = waitOut.parse(r.data).messages;
+    const out = waitOut.parse(r.data),
+      batch = out.messages;
+    if (out.status === "listen_off")
+      return { code: 0, data: { status: "listen_off", messages: [] } };
     if (batch.length) {
       collected.push(...batch.map((m) => result.parse(m)));
       if (batch.some((m) => m.priority === "urgent")) break;
