@@ -28,6 +28,7 @@ const FROZEN_FORMS: Record<string, string> = {
   "archive": "",
   "escalations": "",
   "extensions.status": "",
+  describe: "",
   "send": "to body subject priority kind allow-offline artifact proof",
   "reply": "id body kind subject priority artifact",
   "post": "body subject kind priority artifact",
@@ -99,6 +100,7 @@ const FROZEN_READS = [
   "context.list",
   "context.show",
   "demand",
+  "describe",
   "escalations",
   "extensions.status",
   "inbox",
@@ -178,6 +180,7 @@ const FROZEN_ADAPTER = [
   "ack",
   "attest.mint",
   "demand",
+  "describe",
   "heartbeat",
   "inbox",
   "publish",
@@ -235,7 +238,10 @@ test("derived managed fence after 2.3 equals legacy set minus flipped work/leade
 
 test("derived scope allowlists equal today's adapter and view lists", () => {
   assert.deepEqual(sorted(registry.allowed("adapter")), FROZEN_ADAPTER);
-  assert.deepEqual(sorted(registry.allowed("view")), ["projection"]);
+  assert.deepEqual(sorted(registry.allowed("view")), [
+    "describe",
+    "projection",
+  ]);
   assert.equal(registry.get("inbox")?.scopes.adapter, "read-form");
   assert.equal(registry.get("projection")?.scopes.view, "full");
   assert.equal(

@@ -237,6 +237,17 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     access: "read",
   },
   {
+    // Kernel read (task 5.5): scope-filtered catalogue for managed
+    // front doors (design D9). Every kind may ask; the reply only
+    // lists actions that kind may call. No MCP flag.
+    action: "describe",
+    owner: "kernel",
+    args: z.strictObject({}),
+    positional: [],
+    access: "read",
+    scopes: { adapter: "full", view: "full" },
+  },
+  {
     action: "send",
     owner: "builtin:messaging",
     args: z.strictObject({

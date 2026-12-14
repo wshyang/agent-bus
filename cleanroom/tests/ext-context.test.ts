@@ -415,18 +415,9 @@ async function exercise(t: TestContext, mode: string) {
   issue("b", "claude:y");
   call("b", "listen", "on");
 
-  if (mode === "managed") {
-    // Design D9: managed front doors parse with the static catalogue;
-    // external actions arrive via describe (task 5.5). Until then the
-    // front door refuses ctx.* here, while the daemon worker has
-    // loaded the extension (loaded-settings enforcement in managed
-    // mode is covered by the dual-mode -builtin:usage test).
-    const refused = run("a", ["ctx", "store", "hello"], 2);
-    assert.match(JSON.stringify(refused), /unsupported/);
-    const peers = call("a", "peers");
-    assert.ok(Array.isArray(peers["peers"]));
-    return;
-  }
+  // Managed externals arrive via describe (task 5.5): the same
+  // assertions run in both modes; the daemon worker has loaded the
+  // extension and validates the mapped command.
 
   const stored = call("a", "ctx", "store", "hello");
   assert.equal(stored["stored"], "hello");
@@ -458,11 +449,15 @@ async function exercise(t: TestContext, mode: string) {
   assert.match(JSON.stringify(catchRun), /rolled back/);
   assert.deepEqual(call("a", "ctx", "read")["own"], { value: "hello" });
 
-  // Slice cap: oversized own-state is refused, nothing stored.
-  const huge = "x".repeat(OWN_STATE_CAP_BYTES);
-  const capRun = run("a", ["ctx", "store", huge], 2);
-  assert.match(JSON.stringify(capRun), /cap exceeded/);
-  assert.deepEqual(call("a", "ctx", "read")["own"], { value: "hello" });
+  // Slice cap: oversized own-state is refused, nothing stored. The
+  // 65536-byte arg itself exceeds the managed wire frame, so this
+  // assertion is standalone-only (unit cap coverage above stands).
+  if (mode !== "managed") {
+    const huge = "x".repeat(OWN_STATE_CAP_BYTES);
+    const capRun = run("a", ["ctx", "store", huge], 2);
+    assert.match(JSON.stringify(capRun), /cap exceeded/);
+    assert.deepEqual(call("a", "ctx", "read")["own"], { value: "hello" });
+  }
 }
 
 test("handler context fixture, standalone", async (t) => {
