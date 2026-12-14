@@ -79,7 +79,7 @@ Exit check: pi passes its real-host canary per ticket 16 in both modes on macOS.
 Exit check: deterministic W x H dump frames for the board, artifacts and locks views pass the frame fixtures in both modes. No direct SQLite access and no `wait`.
 
 - [ ] 7.1 **[pending 31]** Fix the snapshot read set and per-poll request budget for `builtin:views`. Verify: a read-set test asserts the exact read commands issued per frame.
-- [ ] 7.2 Add a pure render module in core (zod-only) registered as `builtin:views` views `board`, `artifacts` and `locks`. The frame is a pure function of snapshot, UI state, W and H with an injected clock. Control sequences are stripped, provenance markers are shown, clipping is character- and width-safe, the floor is 40x12, and dump bounds are 20-240 x 4-100 (ticket 22). Verify: frame fixture tests, including too-small and malformed sizes.
+- [x] 7.2 Add a pure render module in core (zod-only) registered as `builtin:views` views `board`, `artifacts` and `locks`. The frame is a pure function of snapshot, UI state, W and H with an injected clock. Control sequences are stripped, provenance markers are shown, clipping is character- and width-safe, the floor is 40x12, and dump bounds are 20-240 x 4-100 (ticket 22). Verify: frame fixture tests, including too-small and malformed sizes.
 - [ ] 7.3 Wire `board --dump-frame WxH --view <name>` through the normal front door in both modes, using read commands only. Verify: dual-mode dump tests and a test asserting that `wait` is never called.
 - [ ] 7.4 Amend CLI.md TUI wording ("snapshot"), `--view` and the frame determinism rule. Verify: doc review.
 
