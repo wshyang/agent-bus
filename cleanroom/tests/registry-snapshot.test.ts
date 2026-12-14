@@ -87,6 +87,7 @@ const FROZEN_FORMS: Record<string, string> = {
   "content": "session project state source",
   "publish": "body",
   "demand": "",
+  "wait": "timeout parent",
   "view.revoke": "project"
 };
 const FROZEN_READS = [
@@ -114,6 +115,7 @@ const FROZEN_READS = [
   "thread",
   "trust.list",
   "usage.summary",
+  "wait",
   "watch",
   "whoami",
 ];
@@ -204,13 +206,31 @@ test("derived scope allowlists equal today's adapter and view lists", () => {
   );
 });
 
-test("derived MCP tool list equals today's four shapes", () => {
+test("derived MCP tool list equals the ticket 20 set (task 4.3)", () => {
   const tools = registry
     .all()
     .filter((d) => d.mcp)
     .map((d) => d.mcp?.tool ?? d.action)
     .sort();
-  assert.deepEqual(tools, ["ack", "inbox", "send", "status"]);
+  assert.deepEqual(tools, [
+    "ack",
+    "allowlist_list",
+    "block_list",
+    "board",
+    "inbox",
+    "listen",
+    "peers",
+    "post",
+    "quota_pause",
+    "quota_resume",
+    "reply",
+    "send",
+    "status",
+    "thread",
+    "trust_list",
+    "wait",
+    "whoami",
+  ]);
   for (const d of registry.all())
     if (d.mcp) assert.ok(d.mcp.description.length > 0);
 });
