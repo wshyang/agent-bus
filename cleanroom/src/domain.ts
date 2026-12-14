@@ -245,7 +245,10 @@ function mentions(body: string) {
     /```[\s\S]*?(?:```|$)|`[^`]*`|^\s*>.*$|"[^"]*"|'[^']*'/gm,
     " ",
   );
-  return Array.from(clean.matchAll(/(?:^|\s)@([\w.-]+)/g), (m) => m[1]);
+  return Array.from(
+    clean.matchAll(/(?:^|\s)@([\w.-]+(?::[\w.-]+)?)/g),
+    (m) => m[1],
+  ).filter((n): n is string => !!n);
 }
 export function proofFingerprint(args: Command["args"]) {
   return hash(
@@ -300,14 +303,23 @@ export function send(c: Context, a: Command["args"], batch = "") {
   );
   let targets: Peer[] = [];
   if (board || bulk) {
-    const names = mentions(body);
+    // Scoped board wake (follow-up 4.7): only authorized, uniquely
+    // resolved mentions wake a peer; ambiguous aliases wake nobody.
+    const woken = new Set<string>();
+    if (board)
+      for (const n of mentions(body)) {
+        const cands = s.peers.filter((p) =>
+          n.includes(":") ? p.id === n : p.alias === n,
+        );
+        if (cands.length === 1 && cands[0]) woken.add(cands[0].id);
+      }
     targets = s.peers.filter(
       (p) =>
         p.id !== from.id &&
         live(p, at) &&
         !p.nested &&
         permitted(p, from) &&
-        (bulk || names.includes(p.alias)),
+        (bulk || woken.has(p.id)),
     );
   } else if (!queue.test(to)) {
     const p = resolve(s, to);
