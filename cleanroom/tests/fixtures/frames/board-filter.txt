@@ -1,0 +1,12 @@
+board · lab · 12:34:56                  
+>[granted] [cancelled] alice (task.assi…
+ [attested] alice (post) hello board (2…
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+view=board focus 1/2 · filter alice     

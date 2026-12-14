@@ -1,0 +1,12 @@
+locks · lab · 12:34:56                                      
+Project Master: i1 (alice) · epoch 3 · in 10m               
+                                                            
+leases:                                                     
+  board:lab · i2 · in 2m                                    
+  wt/s3 · i9 · expired                                      
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+view=locks epoch 3                                          

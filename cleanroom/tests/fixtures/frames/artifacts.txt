@@ -1,0 +1,12 @@
+artifacts · lab · 12:34:56                        
+>result.txt · task · 5m                           
+ base-pack.json · pack · 10m                      
+ weekly.md · post · 2h                            
+ plain-ref · pack · 1d                            
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+view=artifacts focus 1/4                          
