@@ -1,0 +1,120 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
+import { join } from "node:path";
+import { cli, parse, temp } from "./util.ts";
+import { managedFailure, rpc } from "../src/wire.ts";
+import type { Profile } from "../src/common.ts";
+
+function initStandalone(args: string[], env: NodeJS.ProcessEnv) {
+  const r = spawnSync(process.execPath, [cli, ...args, "init", "standalone"], {
+    encoding: "utf8",
+    timeout: 8000,
+    env,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return parse(r.stdout);
+}
+function profilePath(file: string) {
+  return parse(readFileSync(file, "utf8"))["path"];
+}
+function envWithoutRoot(extra: NodeJS.ProcessEnv = {}) {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  if (!("AGENT_BUS_TS_ROOT" in extra)) delete env["AGENT_BUS_TS_ROOT"];
+  return env;
+}
+
+test("default root is pinned to realpath /tmp/agent-bus-ts-<uid>", (t) => {
+  const uid = process.getuid?.();
+  if (uid === undefined) return t.skip("no uid on this platform");
+  const name = `agent-bus-ts-${uid}`,
+    pinned = `/tmp/${name}`,
+    expected = existsSync(pinned)
+      ? realpathSync(pinned)
+      : join(realpathSync("/tmp"), name);
+  if (existsSync(pinned) && readdirSync(expected).length)
+    return t.skip("pinned default root in use");
+  t.after(() => rmSync(expected, { recursive: true, force: true }));
+  const dir = temp(),
+    fakeTmp = join(dir, "tmpdir"),
+    profile = join(dir, "prof");
+  mkdirSync(fakeTmp, { mode: 0o700 });
+  initStandalone(
+    ["--profile", profile],
+    envWithoutRoot({ TMPDIR: fakeTmp }),
+  );
+  assert.equal(profilePath(profile), expected);
+  assert.deepEqual(readdirSync(fakeTmp), []);
+});
+
+test("AGENT_BUS_TS_ROOT overrides the pinned default root", () => {
+  const dir = temp(),
+    envRoot = join(dir, "envroot"),
+    profile = join(dir, "prof");
+  initStandalone(
+    ["--profile", profile],
+    envWithoutRoot({ AGENT_BUS_TS_ROOT: envRoot }),
+  );
+  assert.equal(profilePath(profile), envRoot);
+});
+
+test("--root overrides the pinned default root", () => {
+  const dir = temp(),
+    flagRoot = join(dir, "flagroot"),
+    profile = join(dir, "prof");
+  initStandalone(
+    ["--root", flagRoot, "--profile", profile],
+    envWithoutRoot(),
+  );
+  assert.equal(profilePath(profile), flagRoot);
+});
+
+test("EPERM is reported as blocked by sandbox with relay hint", () => {
+  const eperm = Object.assign(new Error("operation not permitted"), {
+    code: "EPERM",
+  });
+  const r = managedFailure("status", false, eperm);
+  assert.equal(r.code, 1);
+  assert.equal(r.data["error"], "blocked by sandbox");
+  const hint = String(r.data["hint"] ?? "");
+  assert.match(hint, /MCP relay/);
+  assert.match(hint, /excludedCommands/);
+  for (const code of ["ENOENT", "ECONNREFUSED"]) {
+    const unavailable = managedFailure(
+      "status",
+      false,
+      Object.assign(new Error(code), { code }),
+    );
+    assert.equal(unavailable.data["error"], "managed unavailable");
+    assert.equal("hint" in unavailable.data, false);
+  }
+  assert.equal(
+    managedFailure("status", true, eperm).data["error"],
+    "outcome unknown",
+  );
+});
+
+test("rpc to a missing socket stays managed unavailable", async () => {
+  const profile: Profile = {
+    root: "rootx",
+    path: temp(),
+    peer: "x",
+    token: "0".repeat(64),
+    mode: "managed",
+    wire: 1,
+    runtime: process.execPath,
+    entry: cli,
+    kind: "session",
+  };
+  const r = await rpc(profile, { action: "status", op: "status", args: {} });
+  assert.equal(r.code, 1);
+  assert.equal(r.data["error"], "managed unavailable");
+});

@@ -36,6 +36,24 @@ export async function* lines(stream: Readable, max = 65536) {
   check(!buf.length, "partial frame");
 }
 const hello = z.strictObject({ wire: z.literal(1), root: name, nonce: name });
+export function managedFailure(
+  op: string,
+  submitted: boolean,
+  e: unknown,
+): Reply {
+  if (submitted)
+    return { code: 1, data: { error: "outcome unknown", op } };
+  if (e instanceof Error && "code" in e && e.code === "EPERM")
+    return {
+      code: 1,
+      data: {
+        error: "blocked by sandbox",
+        hint: "route the call through the MCP relay (unsandboxed), or add the bus CLI to sandbox.excludedCommands",
+        op,
+      },
+    };
+  return { code: 1, data: { error: "managed unavailable", op } };
+}
 export async function rpc(p: Profile, cmd: Command): Promise<Reply> {
   const socket = createConnection(p.path + "/bus.sock"),
     timer = setTimeout(() => socket.destroy(), 2000);
@@ -61,14 +79,8 @@ export async function rpc(p: Profile, cmd: Command): Promise<Reply> {
     submitted = true;
     socket.write(frame + "\n");
     return reply.parse(JSON.parse((await incoming.next()).value ?? ""));
-  } catch {
-    return {
-      code: 1,
-      data: {
-        error: submitted ? "outcome unknown" : "managed unavailable",
-        op: cmd.op,
-      },
-    };
+  } catch (e) {
+    return managedFailure(cmd.op, submitted, e);
   } finally {
     clearTimeout(timer);
     socket.destroy();
