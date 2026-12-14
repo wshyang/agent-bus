@@ -1,0 +1,11 @@
+schema: spec-driven
+
+context: |
+  agent-bus clean-room (cleanroom/) OpenSpec root. Separate from the repo-root openspec/, which governs the original Python bus.
+  - TypeScript on Node >= 24 with native type stripping; no build step for the kernel.
+  - Kernel runtime dependency is zod only, plus node: builtins (node:sqlite, node:worker_threads). Extensions bring their own deps in their own package; never the kernel's.
+  - Local-only: zero network I/O, Unix socket RPC and stdio MCP only, same-UID owner-only (0700/0600) state.
+  - macOS first (darwin-arm64); Linux equivalence is a later pass, not a phase-1 exit check.
+  - Both standalone mode (CLI process owns the DB) and managed mode (Managed Daemon is the single writer) are first-class; every requirement is testable in both.
+  - Phase 1 = kernel + built-in core-coordination extensions + four harness extensions (pi, claude, opencode, agy at hold), Pi-style extensible. Owner override of Agent-Bus-TypeScript-SPEC.md section 9: in-process extensions allowed.
+  - Domain language follows ../GLOSSARY.md (Managed Daemon, standalone, receipt, op id, principal, generation). Parity counts features, not exit codes or JSON shapes.
