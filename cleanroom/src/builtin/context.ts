@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
   bounded,
@@ -133,40 +133,156 @@ interface SourceFile {
   bytes: Buffer;
 }
 
-// Approved pack sources (ticket 21 Q5): the artifacts and
-// context-packs stores, or the operator pack-sources dir under
-// the extension home (narrowed: not the whole home tree).
-// Symlinks are refused; each source is read once (the snapshot).
+// MEDIUM5 authz: a store row in the caller's own project state
+// is the authorization (artifactRows decodes only the caller's
+// project snapshot). A context.pack manifest project label,
+// when present, must also agree (messaging forkAttach rule);
+// legacy rows without a label rely on state presence.
+function manifestProjectOk(ctx: Ctx, row: ArtifactRow): boolean {
+  if (row.kind !== "context.pack") return true;
+  try {
+    const p = parseManifest(row).project;
+    return !p || p === ctx.caller.project;
+  } catch {
+    return false;
+  }
+}
+
+function authorizedArtifactId(ctx: Ctx, aid: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(aid)) return false;
+  return artifactRows(ctx)
+    .filter((r) => !isPointer(r))
+    .some((r) => {
+      if (r.id === aid) return manifestProjectOk(ctx, r);
+      if (
+        (r.kind === "stage-artifact" || r.kind === "context.create") &&
+        hash(r.body) === aid
+      )
+        return true;
+      if (r.kind === "context.pack" && manifestProjectOk(ctx, r)) {
+        try {
+          return parseManifest(r).files.some((f) => f.hash === aid);
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    });
+}
+
+type PackRootKind = "artifacts" | "packs" | "export";
+interface PackRoot {
+  lex: string;
+  real: string;
+  kind: PackRootKind;
+  rootSymlink: boolean;
+}
+
+function packRoots(root: string): PackRoot[] {
+  const homeBase =
+    process.env["AGENT_BUS_TS_HOME"] ?? join(homedir(), ".agent-bus-ts");
+  const defs: [string, PackRootKind][] = [
+    [join(root, "artifacts"), "artifacts"],
+    [join(root, "context-packs"), "packs"],
+    // MEDIUM5: narrowed from whole-home equivalence to the
+    // dedicated pack-sources subdir; settings/state under the
+    // home root are not pack sources.
+    [join(homeBase, "pack-sources"), "export"],
+  ];
+  const out: PackRoot[] = [];
+  for (const [lex, kind] of defs) {
+    let real: string;
+    try {
+      real = realpathSync(lex);
+    } catch {
+      continue;
+    }
+    let rootSymlink = false;
+    try {
+      rootSymlink = lstatSync(lex).isSymbolicLink();
+    } catch {
+      continue;
+    }
+    out.push({ lex: resolve(lex), real, kind, rootSymlink });
+  }
+  return out;
+}
+
+// Reject any symlink component at or below the lexical root
+// when the caller spelled the path under that root.
+function checkNoSymlinkComponents(lexRoot: string, lexPath: string): void {
+  const rel = relative(lexRoot, lexPath);
+  if (!rel || rel === ".." || rel.startsWith(".." + sep)) return;
+  let cur = lexRoot;
+  check(!lstatSync(cur).isSymbolicLink(), "pack source symlink refused");
+  for (const part of rel.split(sep)) {
+    cur = join(cur, part);
+    check(!lstatSync(cur).isSymbolicLink(), "pack source symlink refused");
+  }
+}
+
+function authorizePackPath(ctx: Ctx, ent: PackRoot, real: string): void {
+  const parts = relative(ent.real, real).split(sep);
+  check(parts.length === 2, "unauthorized pack source for caller project");
+  const packId = parts[0] ?? "",
+    fileName = parts[1] ?? "";
+  check(
+    /^[0-9a-f]{64}$/.test(packId),
+    "unauthorized pack source for caller project",
+  );
+  const row = artifactRows(ctx).find(
+    (r) => !isPointer(r) && r.id === packId && r.kind === "context.pack",
+  );
+  check(row, "unauthorized pack source for caller project");
+  check(
+    manifestProjectOk(ctx, row),
+    "unauthorized pack source for caller project",
+  );
+  const m = parseManifest(row);
+  check(
+    m.files.some((f) => f.name === fileName),
+    "unauthorized pack source for caller project",
+  );
+  verifyPack(ctx, packId, m);
+}
+
+// Approved pack sources (ticket 21 Q5, MEDIUM5): store-backed
+// ids/paths resolve only via a caller-project store row;
+// path sources are otherwise only under the operator
+// pack-sources export root. Post-realpath containment is
+// required, and a symlinked root/intermediate component is
+// refused (a realpathed symlink root is not an approved root).
+// Each source is read once (the snapshot).
 function readSource(ctx: Ctx, src: string): SourceFile {
   const root = ctx.root;
   check(root, "pack store unavailable");
-  const path = /^[0-9a-f]{64}$/.test(src)
-    ? join(root, "artifacts", src)
-    : src;
+  const isId = /^[0-9a-f]{64}$/.test(src);
+  if (isId)
+    check(authorizedArtifactId(ctx, src), "unauthorized pack source for caller project");
+  const path = isId ? join(root, "artifacts", src) : src;
   check(path.startsWith("/"), "pack source must be absolute or an artifact id");
   const st = lstatSync(path);
   check(!st.isSymbolicLink() && st.isFile(), "pack source symlink refused");
   const real = realpathSync(path);
-  const homeBase =
-    process.env["AGENT_BUS_TS_HOME"] ?? join(homedir(), ".agent-bus-ts");
-  const roots = [
-    join(root, "artifacts"),
-    join(root, "context-packs"),
-    // MEDIUM5: narrowed from whole-home equivalence to the
-    // dedicated pack-sources subdir; settings/state under the
-    // home root are not pack sources.
-    join(homeBase, "pack-sources"),
-  ].map((r) => {
-    try {
-      return realpathSync(r);
-    } catch {
-      return r;
-    }
-  });
-  check(
-    roots.some((r) => real === r || real.startsWith(r + "/")),
-    "pack source outside approved roots",
+  const ent = packRoots(root).find(
+    (r) => real === r.real || real.startsWith(r.real + "/"),
   );
+  check(ent, "pack source outside approved roots");
+  check(!ent.rootSymlink, "pack source symlink refused");
+  checkNoSymlinkComponents(ent.lex, resolve(path));
+  if (ent.kind === "artifacts") {
+    const rel = relative(ent.real, real);
+    check(
+      /^[0-9a-f]{64}$/.test(rel),
+      "unauthorized pack source for caller project",
+    );
+    check(
+      authorizedArtifactId(ctx, rel),
+      "unauthorized pack source for caller project",
+    );
+  } else if (ent.kind === "packs") {
+    authorizePackPath(ctx, ent, real);
+  }
   const name = basename(real);
   check(
     /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name),
@@ -186,6 +302,8 @@ function readSource(ctx: Ctx, src: string): SourceFile {
       check(n > 0, "pack source changed during read");
       off += n;
     }
+    if (ent.kind === "artifacts")
+      check(hash(bytes) === name, "artifact content mismatch");
     return { name, bytes };
   } finally {
     closeSync(fd);

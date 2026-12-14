@@ -307,6 +307,83 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
     /approved roots/,
   );
 
+  // MEDIUM5 authz: store-backed sources need a caller-project
+  // store row. A second project stages/creates its own pack;
+  // the lab caller cannot reuse its artifact id, pack id, or
+  // published pack file, by id or by absolute store path.
+  l.issue("x", "pi:other", "dev", "otherproj");
+  const xArt = String(l.call("x", "stage-artifact", "other-secret")["artifact"]);
+  const xPack = packOut.parse(
+    l.call("x", "context", "create", "--files", xArt, "--summary", "OtherSum"),
+  );
+  for (const src of [
+    xArt,
+    xPack.id,
+    join(l.root, "artifacts", xArt),
+    join(l.root, "context-packs", xPack.id, xArt),
+  ]) {
+    assert.match(
+      JSON.stringify(l.run("a", ["context", "create", "--files", src], 2)),
+      /unauthorized|project/,
+    );
+  }
+  // Same-project artifact id and published pack file still pass.
+  const aArt = String(l.call("a", "stage-artifact", "lab-body-med5")["artifact"]);
+  const aPack2 = packOut.parse(
+    l.call("a", "context", "create", "--files", aArt, "--summary", "Lab2"),
+  );
+  assert.ok(aPack2.id.length > 0);
+  assert.ok(
+    packOut.parse(
+      l.call(
+        "b",
+        "context",
+        "create",
+        "--files",
+        join(l.root, "context-packs", aPack2.id, aArt),
+        "--summary",
+        "Lab3",
+      ),
+    ).id.length > 0,
+  );
+  // Symlink escape: a symlinked dir inside pack-sources pointing
+  // outside, and a symlinked pack-sources root itself, refuse.
+  const evilDir = realpathSync(mkdtempSync(join(tmpdir(), "extpack-evil-")));
+  writeFileSync(join(evilDir, "evil.txt"), "evil");
+  symlinkSync(evilDir, join(srcDir, "linkdir"), "dir");
+  assert.match(
+    JSON.stringify(
+      l.run(
+        "a",
+        ["context", "create", "--files", join(srcDir, "linkdir", "evil.txt")],
+        2,
+      ),
+    ),
+    /symlink|approved roots/,
+  );
+  const home2 = realpathSync(mkdtempSync(join(tmpdir(), "extpack-home2-")));
+  symlinkSync(evilDir, join(home2, "pack-sources"), "dir");
+  process.env["AGENT_BUS_TS_HOME"] = home2;
+  try {
+    assert.match(
+      JSON.stringify(
+        l.run(
+          "a",
+          [
+            "context",
+            "create",
+            "--files",
+            join(home2, "pack-sources", "evil.txt"),
+          ],
+          2,
+        ),
+      ),
+      /symlink|approved roots/,
+    );
+  } finally {
+    process.env["AGENT_BUS_TS_HOME"] = home;
+  }
+
   packLoad(l);
 
   // Tampered pack copy fails show re-verification.
