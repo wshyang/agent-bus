@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { lab, val } from "./util.ts";
 import { empty, type Context, type Peer, type State } from "../src/domain.ts";
 import { leaderBuiltin } from "../src/builtin/leader.ts";
+import { buildContext } from "../src/ext/context.ts";
+import type { CommandContext } from "../src/ext/api.ts";
 import { Fault, profile, json } from "../src/common.ts";
 import {
   LEASE_TTL,
@@ -43,14 +45,8 @@ function peer(id: string, inc: string, alias: string): Peer {
   };
 }
 let seq = 0;
-function ctx(
-  s: State,
-  me: Peer,
-  action: string,
-  args: Record<string, string>,
-  clock: Clock,
-): Context {
-  return {
+function ctx(s: State, me: Peer, clock: Clock): CommandContext {
+  const c: Context = {
     s,
     me,
     who: {
@@ -71,11 +67,16 @@ function ctx(
       session: me.id,
       verified: true,
     },
-    cmd: { action, op: "op" + String(++seq), args },
+    cmd: { action: "", op: "op" + String(++seq), args: {} },
     hint() {},
     pledge() {},
     consume() {},
   };
+  return buildContext(c, {
+    owner: "builtin:leader",
+    mode: "standalone",
+    capabilities: ["core.write"],
+  }).context;
 }
 function fails(fn: () => unknown, code: number) {
   assert.throws(fn, (e: unknown) => e instanceof Fault && e.code === code);
@@ -87,15 +88,15 @@ test("leader freshness follows mono, not wall jumps", () => {
     b = peer("claude:b", "incb", "b");
   s.peers.push(a, b);
   const t0: Clock = { now: W, mono: 1000000 };
-  const claim = leaderBuiltin(ctx(s, a, "leader.claim", {}, t0));
+  const claim = leaderBuiltin(ctx(s, a, t0), {}, "leader.claim");
   assert.equal(claim["epoch"], 1);
   assert.equal(claim["expires"], 1000000 + LEADER_TTL);
   // Wall jumps +2d while mono advances 60s: leader still held.
   const jumped: Clock = { now: W + 2 * 86400000, mono: 1060000 };
-  fails(() => leaderBuiltin(ctx(s, b, "leader.claim", {}, jumped)), 5);
-  assert.equal(leaderBuiltin(ctx(s, a, "leader.status", {}, jumped))["holder"], a.id);
+  fails(() => leaderBuiltin(ctx(s, b, jumped), {}, "leader.claim"), 5);
+  assert.equal(leaderBuiltin(ctx(s, a, jumped), {}, "leader.status")["holder"], a.id);
   assert.equal(
-    leaderBuiltin(ctx(s, a, "leader.checkpoint", { body: "x", epoch: "1" }, jumped))[
+    leaderBuiltin(ctx(s, a, jumped), { body: "x", epoch: "1" }, "leader.checkpoint")[
       "epoch"
     ],
     1,
@@ -105,9 +106,9 @@ test("leader freshness follows mono, not wall jumps", () => {
     now: W - 86400000,
     mono: 1000000 + LEADER_TTL + 1000,
   };
-  assert.equal(leaderBuiltin(ctx(s, b, "leader.claim", {}, later))["epoch"], 2);
+  assert.equal(leaderBuiltin(ctx(s, b, later), {}, "leader.claim")["epoch"], 2);
   fails(
-    () => leaderBuiltin(ctx(s, a, "leader.checkpoint", { body: "x", epoch: "1" }, later)),
+    () => leaderBuiltin(ctx(s, a, later), { body: "x", epoch: "1" }, "leader.checkpoint"),
     6,
   );
 });
@@ -118,23 +119,23 @@ test("lease expiry follows mono, not wall jumps (acquire, renew, expiry)", () =>
     b = peer("claude:b", "incb", "b");
   s.peers.push(a, b);
   const t0: Clock = { now: W, mono: 5000000 };
-  leaderBuiltin(ctx(s, a, "lease.acquire", { resource: "src/**" }, t0));
+  leaderBuiltin(ctx(s, a, t0), { resource: "src/**" }, "lease.acquire");
   // Wall jumps +30d, mono advances 60s: lease still held.
   const fwd: Clock = { now: W + 30 * 86400000, mono: 5060000 };
-  fails(() => leaderBuiltin(ctx(s, b, "lease.acquire", { resource: "src/a" }, fwd)), 4);
+  fails(() => leaderBuiltin(ctx(s, b, fwd), { resource: "src/a" }, "lease.acquire"), 4);
   // Renew with the wall clock jumped backward a day: the new deadline is
   // mono+TTL, so restoring the wall clock must not shorten it.
   const back: Clock = { now: W - 86400000, mono: 6500000 };
-  leaderBuiltin(ctx(s, a, "lease.renew", { resource: "src/**" }, back));
+  leaderBuiltin(ctx(s, a, back), { resource: "src/**" }, "lease.renew");
   const restored: Clock = {
     now: W,
     mono: 6500000 + LEASE_TTL - 60000,
   };
   fails(
-    () => leaderBuiltin(ctx(s, b, "lease.acquire", { resource: "src/a" }, restored)),
+    () => leaderBuiltin(ctx(s, b, restored), { resource: "src/a" }, "lease.acquire"),
     4,
   );
-  const listed = leaderBuiltin(ctx(s, a, "lease.list", {}, restored))["leases"];
+  const listed = leaderBuiltin(ctx(s, a, restored), {}, "lease.list")["leases"];
   assert.ok(Array.isArray(listed));
   assert.equal(listed.length, 1);
   // Mono passes the renewed deadline while wall is far in the past:
@@ -143,8 +144,8 @@ test("lease expiry follows mono, not wall jumps (acquire, renew, expiry)", () =>
     now: W - 30 * 86400000,
     mono: 6500000 + LEASE_TTL + 1000,
   };
-  leaderBuiltin(ctx(s, b, "lease.acquire", { resource: "src/a" }, expired));
-  const after = leaderBuiltin(ctx(s, b, "lease.list", {}, expired))["leases"];
+  leaderBuiltin(ctx(s, b, expired), { resource: "src/a" }, "lease.acquire");
+  const after = leaderBuiltin(ctx(s, b, expired), {}, "lease.list")["leases"];
   assert.ok(Array.isArray(after));
   assert.equal(after.length, 1);
 });

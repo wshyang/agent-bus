@@ -1,18 +1,20 @@
 import { z } from "zod";
 import { id, name, check, fail, bounded, type Data } from "../common.ts";
+import { live, permitted, queue } from "../domain.ts";
+import type { CommandContext } from "../ext/api.ts";
 import {
-  leader,
-  required,
-  send,
-  queue,
-  live,
-  findMail,
-  resolve,
-  human,
-  permitted,
-  type Privileged,
-  type PrivilegedHandler,
-} from "../domain.ts";
+  artifactRows,
+  humanOp,
+  leaderPeer,
+  mailRows,
+  peerRows,
+  requiredPeer,
+  resolvePeer,
+  stateScalars,
+  taskRows,
+  type NarrowHandler,
+  type TaskRow,
+} from "../ext/context.ts";
 // Independent-review helper, moved verbatim from src/work.ts.
 function independent(
   p: { id: string; vendor: string },
@@ -24,23 +26,34 @@ function independent(
     p.vendor.toLowerCase() !== t.vendor.toLowerCase()
   );
 }
-// OJ5 escape hatch (task 1.4): receives today's Context via Privileged; removed in 5.12.
-export function work(c: Privileged): Data {
-  const { s, cmd, at } = c,
-    a = cmd.args,
-    k = cmd.action;
-  // service.ts's post-required gate, moved with the body; tasks.verify was pre-required.
-  if (k !== "tasks.verify") required(c);
+// Narrowed onto ext/context (task 5.8): claim/release/cancel go
+// through core.claims, sends through MailOps, run/task mutations
+// through the owned sections; every legacy check is replayed over
+// the snapshot rows before its op runs.
+export function work(
+  ctx: CommandContext,
+  a: Readonly<Record<string, string>>,
+  k: string,
+): Data {
+  const at = ctx.clock.now;
+  // Legacy post-required gate, moved with the bodies; tasks.verify
+  // was pre-required (its session check happens inside the case).
+  if (k !== "tasks.verify") requiredPeer(ctx);
+  const core = ctx.core,
+    mail = ctx.mail;
   switch (k) {
     case "claim": {
-      const p = required(c);
+      check(core, "core ops unavailable");
+      const p = requiredPeer(ctx);
       check(live(p, at) && !p.paused && !p.nested);
-      const order = { urgent: 0, normal: 1, low: 2 };
-      const m = s.messages
+      const peers = peerRows(ctx),
+        tasks = taskRows(ctx),
+        order = { urgent: 0, normal: 1, low: 2 };
+      const m = mailRows(ctx)
         .filter((m) => {
           const r = queue.exec(m.to),
-            sender = s.peers.find((t) => t.id === m.from);
-          const review = s.tasks.find((t) => t.review === m.id);
+            sender = peers.find((t) => t.id === m.from);
+          const review = tasks.find((t) => t.review === m.id);
           return (
             (!review ||
               (review.state === "in_review" && independent(p, review))) &&
@@ -57,31 +70,30 @@ export function work(c: Privileged): Data {
         })
         .sort((x, y) => order[x.priority] - order[y.priority])[0];
       check(m, "no claim", 1);
-      m.claim = p.inc;
-      m.until = at + 900000;
-      c.pledge(p.id, m.id);
+      const until = at + 900000;
+      core.claims.claim(m.id, until);
       return {
         id: m.id,
-        until: m.until,
+        until,
         data: { untrustedText: m.body },
         artifact: m.artifact || null,
       };
     }
     case "release-claim": {
-      const m = findMail(c);
+      check(core, "core ops unavailable");
+      const m = mailRows(ctx).find((x) => x.id === a["id"]);
+      if (!m) return fail("unknown mail");
       check(
-        m.claim === required(c).inc &&
+        m.claim === requiredPeer(ctx).inc &&
           !m.ack.length &&
           !m.cancelled &&
           m.until > at,
       );
-      m.claim = "";
-      m.until = 0;
-      m.recovery = false;
-      c.consume(required(c).id, m.id);
+      core.claims.release(m.id);
       return { released: m.id };
     }
     case "fanout": {
+      check(mail, "mail ops unavailable");
       const batch = id(),
         slices = z
           .strictObject({
@@ -97,22 +109,23 @@ export function work(c: Privileged): Data {
         batch,
         ids: slices.map(
           (x) =>
-            send(
-              c,
-              {
-                body: x.body,
-                to: x.to,
-                kind: "task.assign",
-                artifact: x.artifact ?? "",
-              },
+            mail.send({
+              body: x.body,
+              to: x.to,
+              kind: "task.assign",
+              artifact: x.artifact ?? "",
               batch,
-            ).id,
+            }).id,
         ),
       };
     }
     case "cancel": {
-      const p = required(c),
-        items = s.messages.filter(
+      check(core, "core ops unavailable");
+      check(mail, "mail ops unavailable");
+      const p = requiredPeer(ctx),
+        peers = peerRows(ctx),
+        tasks = taskRows(ctx),
+        items = mailRows(ctx).filter(
           (m) => m.id === a["id"] || m.batch === a["id"],
         );
       check(
@@ -121,59 +134,76 @@ export function work(c: Privileged): Data {
             (m) =>
               m.from === p.id &&
               m.kind === "task.assign" &&
-              !s.tasks.some((t) => t.review === m.id),
+              !tasks.some((t) => t.review === m.id),
           ),
       );
       let total = 0;
       for (const m of items) {
         if (m.cancelled || m.ack.length) continue;
         total++;
-        m.cancelled = true;
-        for (const t of s.peers)
+        core.claims.setCancelled(m.id);
+        for (const t of peers)
           if (
             (m.recipients.includes(t.id) || m.claim === t.inc) &&
             live(t, at) &&
             permitted(t, p)
           )
-            send(c, { to: t.id, kind: "task.cancel", body: m.id });
+            mail.send({ to: t.id, kind: "task.cancel", body: m.id });
       }
       return { cancelled: total };
     }
-    case "swarm.init":
-      leader(c);
-      check(!s.run, "already open");
-      s.run = name.parse(a["id"]);
-      check(!s.tasks.some((t) => t.run === s.run));
-      s.verifier = a["verifier"] ?? "";
-      check(!s.verifier || queue.test(s.verifier), "queue verifier required");
-      s.request = a["request"] ?? "";
+    case "swarm.init": {
+      check(core, "core ops unavailable");
+      leaderPeer(ctx, a["epoch"]);
+      const sc = stateScalars(ctx);
+      check(!sc.run, "already open");
+      const run = name.parse(a["id"]);
+      check(!taskRows(ctx).some((t) => t.run === run));
+      const verifier = a["verifier"] ?? "";
+      check(!verifier || queue.test(verifier), "queue verifier required");
+      const request = a["request"] ?? "";
       check(
-        !s.request ||
-          s.artifacts.some(
-            (t) => t.id === s.request && t.kind === "context.create",
+        !request ||
+          artifactRows(ctx).some(
+            (t) => t.id === request && t.kind === "context.create",
           ),
       );
-      return { run: s.run };
-    case "swarm.close":
-      leader(c);
+      core.section("run").set(run);
+      core.section("verifier").set(verifier);
+      core.section("request").set(request);
+      return { run };
+    }
+    case "swarm.close": {
+      check(core, "core ops unavailable");
+      leaderPeer(ctx, a["epoch"]);
+      const sc = stateScalars(ctx);
       check(
-        s.run &&
-          s.tasks.every(
+        sc.run &&
+          taskRows(ctx).every(
             (t) =>
-              t.run !== s.run ||
+              t.run !== sc.run ||
               ["done", "cancelled", "failed"].includes(t.state),
           ),
       );
-      s.run = "";
+      core.section("run").set("");
       return { closed: true };
+    }
     case "tasks.list":
-    case "swarm.status":
-      return { run: s.run, tasks: s.tasks.filter((t) => t.run === s.run) };
+    case "swarm.status": {
+      const sc = stateScalars(ctx);
+      return {
+        run: sc.run,
+        tasks: taskRows(ctx).filter((t) => t.run === sc.run),
+      };
+    }
     case "tasks.add":
     case "tasks.update":
     case "tasks.verify": {
-      check(s.run, "no run");
-      const items = s.tasks.filter((t) => t.run === s.run),
+      check(core, "core ops unavailable");
+      const sc = stateScalars(ctx);
+      check(sc.run, "no run");
+      const tasks = taskRows(ctx),
+        items = tasks.filter((t) => t.run === sc.run),
         ref = name.parse(a["id"]),
         old = items.find((t) => t.id === ref);
       if (k === "tasks.verify") {
@@ -183,60 +213,66 @@ export function work(c: Privileged): Data {
             old.revision &&
             old.revision === a["revision"],
         );
-        const m = s.messages.find((m) => m.id === old.review);
-        if (c.me) {
+        const m = mailRows(ctx).find((x) => x.id === old.review);
+        const me = peerRows(ctx).find((p) => p.id === ctx.caller.session);
+        if (me) {
           check(
             m &&
-              m.claim === c.me.inc &&
+              m.claim === me.inc &&
               m.until > at &&
               !m.cancelled &&
-              independent(c.me, old) &&
-              !c.me.paused &&
-              !c.me.nested,
+              independent(me, old) &&
+              !me.paused &&
+              !me.nested,
           );
-          old.reviewer = c.me.id;
+          old.reviewer = me.id;
         } else {
-          human(c);
+          humanOp(ctx);
           old.reviewer = "human";
         }
         if (m) {
-          m.cancelled = true;
-          const claimant = s.peers.find((p) => p.inc === m.claim);
-          if (claimant) c.consume(claimant.id, m.id);
+          core.claims.setCancelled(m.id);
+          const claimant = peerRows(ctx).find((p) => p.inc === m.claim);
+          if (claimant) core.claims.consume(claimant.id, m.id);
         }
         old.state =
           z.enum(["approve", "reject"]).parse(a["verdict"]) === "approve"
             ? "done"
             : "working";
-        if (old.state === "working" && c.me) {
-          const worker = resolve(s, old.worker);
-          if (live(worker, at) && permitted(worker, c.me))
-            send(c, {
+        if (old.state === "working" && me) {
+          const worker = resolvePeer(ctx, old.worker);
+          if (live(worker, at) && permitted(worker, me)) {
+            check(mail, "mail ops unavailable");
+            mail.send({
               to: old.worker,
               kind: "notice",
               body: "Review rejected " + old.id + " " + old.revision,
             });
+          }
         }
-        return old;
+        core.section("tasks").set(tasks);
+        return { ...old };
       }
-      const p = leader(c);
+      const p = leaderPeer(ctx, a["epoch"]);
       if (k === "tasks.add") {
         check(!old);
-        s.tasks.push({
-          run: s.run,
+        tasks.push({
+          run: sc.run,
           id: ref,
           title: bounded(a["title"] ?? ref, 160),
           worker: p.id,
           vendor: p.vendor,
           state: "pending",
           deps: [],
-          request: s.request,
+          request: sc.request,
           reviewer: "",
           review: "",
           revision: "",
         });
       }
-      const t = s.tasks.find((t) => t.run === s.run && t.id === ref);
+      const t: TaskRow | undefined = tasks.find(
+        (x) => x.run === sc.run && x.id === ref,
+      );
       check(t && t.state !== "done" && t.state !== "in_review");
       if (a["depends-on"]) {
         const deps = [...new Set(a["depends-on"].split(","))],
@@ -244,7 +280,7 @@ export function work(c: Privileged): Data {
         function visit(n: string) {
           if (seen.has(n)) return;
           seen.add(n);
-          const v = items.find((t) => t.id === n);
+          const v = items.find((x) => x.id === n);
           check(v && n !== ref, "invalid dependency");
           v.deps.forEach(visit);
         }
@@ -265,22 +301,25 @@ export function work(c: Privileged): Data {
         if (t.state === "in_review") {
           check(t.worker === p.id);
           t.revision = name.parse(a["revision"]);
-          if (s.verifier)
-            t.review = send(c, {
-              to: s.verifier,
+          if (sc.verifier) {
+            check(mail, "mail ops unavailable");
+            t.review = mail.send({
+              to: sc.verifier,
               kind: "task.assign",
               body: "Verify " + t.id + " at " + t.revision,
               artifact: t.request,
             }).id;
+          }
         }
       }
-      return t;
+      core.section("tasks").set(tasks);
+      return { ...t };
     }
     default:
       return fail("unsupported profile");
   }
 }
-export const handlers: Record<string, PrivilegedHandler> = {
+export const handlers: Record<string, NarrowHandler> = {
   claim: work,
   "release-claim": work,
   fanout: work,

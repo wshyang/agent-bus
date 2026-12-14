@@ -5,7 +5,8 @@
 // handlers stay in src/service.ts:execute.
 import { z } from "zod";
 import type { Data } from "./common.ts";
-import type { Context, PrivilegedHandler } from "./domain.ts";
+import type { Context } from "./domain.ts";
+import type { NarrowHandler } from "./ext/context.ts";
 import { handlers as messagingHandlers } from "./builtin/messaging.ts";
 import { handlers as trustHandlers } from "./builtin/trust.ts";
 import { handlers as workHandlers } from "./builtin/work.ts";
@@ -40,7 +41,8 @@ export interface CommandDef<
   scopes: Partial<Record<Kind, ScopeGrant>>;
   mcp?: { tool?: string; description: string }; // tool defaults to action with dots -> underscores
   cli?: { group?: string; summary?: string }; // group defaults to the action prefix before "."
-  handler?(ctx: Context, args: z.infer<A>): Data; // sync; builtin handlers attached per-def in step 1.4 via the privileged escape hatch
+  handler?(ctx: Context, args: z.infer<A>): Data; // sync; extension handlers attached by the loader (task 5.3)
+  narrow?: NarrowHandler; // narrowed builtin handlers (task 5.8): built by service.ts onto ext/context
 }
 export interface Registry {
   get(action: string): CommandDef | undefined;
@@ -863,8 +865,9 @@ export const defs: readonly CommandDef[] = entries.map((d) => ({
   scopes: d.scopes ? { ...defaultScopes, ...d.scopes } : defaultScopes,
 }));
 
-// Task 1.4: attach each builtin's handler (OJ5 privileged Context) to its defs.
-const builtinHandlers: Record<string, PrivilegedHandler> = {
+// Task 5.8: attach each builtin's narrowed handler to its defs
+// (formerly the privileged Context escape hatch, task 1.4).
+const builtinHandlers: Record<string, NarrowHandler> = {
   ...messagingHandlers,
   ...trustHandlers,
   ...workHandlers,
@@ -875,7 +878,7 @@ const builtinHandlers: Record<string, PrivilegedHandler> = {
 };
 for (const d of defs) {
   const h = builtinHandlers[d.action];
-  if (h) d.handler = h;
+  if (h) d.narrow = h;
 }
 
 function permitsMode(
