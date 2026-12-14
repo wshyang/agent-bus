@@ -41,7 +41,7 @@ CREATE TABLE receipt(principal TEXT, op TEXT, fingerprint TEXT NOT NULL, result 
 CREATE TABLE pledge(project TEXT, item TEXT, recipient TEXT, PRIMARY KEY(project,item,recipient)) STRICT;
 CREATE TABLE audit(seq INTEGER PRIMARY KEY, project TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, at INTEGER NOT NULL, ref TEXT NOT NULL) STRICT;
 CREATE TABLE hint(seq INTEGER PRIMARY KEY, target TEXT NOT NULL, ref TEXT NOT NULL, sent INTEGER DEFAULT 0) STRICT;
-PRAGMA user_version=1;`;
+PRAGMA user_version=2;`;
 function sync(dir: string) {
   const fd = openSync(dir, "r");
   try {
@@ -138,7 +138,7 @@ function connect(m: Marker, create = false) {
     try {
       const b = Buffer.alloc(100);
       check(
-        readSync(fd, b) === 100 && b.readUInt32BE(60) === 1,
+        readSync(fd, b) === 100 && b.readUInt32BE(60) === 2,
         "incompatible database",
       );
     } finally {
@@ -152,17 +152,17 @@ function connect(m: Marker, create = false) {
     );
     if (create) {
       db.exec("BEGIN IMMEDIATE;" + sql);
-      db.prepare("INSERT INTO identity VALUES(?,?,1)").run(m.root, m.mode);
+      db.prepare("INSERT INTO identity VALUES(?,?,2)").run(m.root, m.mode);
       db.exec("COMMIT");
     }
     const row = z.strictObject({
       root: z.literal(m.root),
       mode: z.literal(m.mode),
-      version: z.literal(1),
+      version: z.literal(2),
     });
     row.parse(db.prepare("SELECT * FROM identity").get());
     check(
-      db.prepare("PRAGMA user_version").get()?.["user_version"] === 1,
+      db.prepare("PRAGMA user_version").get()?.["user_version"] === 2,
       "schema mismatch",
     );
     if (create) db.exec("PRAGMA journal_mode=WAL");
@@ -210,7 +210,7 @@ export function init(p: string, f: string, entry: string, requested: string) {
     sync(dirname(f));
     const m: Marker = {
       phase: "INITIALIZING",
-      schema: 1,
+      schema: 2,
       mode: kind,
       root: c.root,
       path: p,

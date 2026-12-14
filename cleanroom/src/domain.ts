@@ -150,6 +150,10 @@ const state = z.strictObject({
       cost: time.nullable(),
     })
     .array(),
+  // Per-extension own-state slices (task 5.6, design D3): keyed by
+  // owning extension name, JSON values only, size-capped at the
+  // context seam. Default keeps pre-5.6 state rows decodable.
+  ext: z.record(z.string(), z.json()).default({}),
 });
 export const empty = () =>
   state.parse({
@@ -169,6 +173,7 @@ export const empty = () =>
     request: "",
     tasks: [],
     usage: [],
+    ext: {},
   });
 export type State = z.infer<typeof state>;
 export const decode = (s: string) => state.parse(JSON.parse(s));

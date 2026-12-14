@@ -161,10 +161,12 @@ export interface ClaimView {
   until: number;
 }
 
+// Section values are validated against the section kind at
+// runtime (array/string/number); narrow them with zod on use.
 export interface CoreOps {
   section<K extends OwnedSection>(k: K): {
-    get(): Readonly<Record<string, unknown>>;
-    set(next: Readonly<Record<string, unknown>>): void;
+    get(): unknown;
+    set(next: unknown): void;
   };
   peers: {
     setFlags(session: string, f: Partial<PeerFlagView>): void;

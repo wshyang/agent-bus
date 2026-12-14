@@ -44,6 +44,34 @@ async function body() {
     .decode(Buffer.concat(parts))
     .trim();
 }
+// Minimal argv prescan for the load-before-parse step (design D9):
+// mirrors parse()'s flag-value consumption for --root/--profile/
+// --no-extensions and notes the first positional token.
+function prescan(argv: string[]) {
+  let root: string | undefined,
+    file: string | undefined,
+    noExtensions = false,
+    first: string | undefined;
+  const bools = ["json", "nested", "tui", "auto-ack", "allow-offline", "no-extensions"];
+  for (let i = 0; i < argv.length; i++) {
+    const x = argv[i] ?? "";
+    if (x === "--") {
+      first ??= argv[i + 1];
+      break;
+    }
+    if (!x.startsWith("--")) {
+      first ??= x;
+      continue;
+    }
+    const [k = "", ...rest] = x.slice(2).split("=");
+    const inline = rest.length ? rest.join("=") : undefined;
+    if (k === "root") root = inline ?? argv[i + 1];
+    else if (k === "profile") file = inline ?? argv[i + 1];
+    else if (k === "no-extensions") noExtensions = true;
+    if (inline === undefined && !bools.includes(k)) i++;
+  }
+  return { root, file, noExtensions, first };
+}
 async function run() {
   const argv = process.argv.slice(2);
   if (argv.includes("--version"))
@@ -62,22 +90,42 @@ async function run() {
       (process.platform === "linux" && process.version === "v24.22.3"),
     "requires pinned Linux Node 24.22.3 (or AIRLOCK_ALLOW_UNPINNED_RUNTIME=1)",
   );
-  const parsed = parse(argv),
-    cmd = parsed.cmd,
-    a = cmd.args,
-    k = cmd.action;
+  // Load-before-parse for standalone writers (design D9): prescan
+  // argv for --root/--profile/--no-extensions, resolve credentials,
+  // and load extensions here so parse() sees the loaded forms.
+  // Managed front doors never load extension code: they parse with
+  // the static catalogue (externals arrive via describe, task 5.5);
+  // the daemon worker loads and enforces the writer settings.
+  const pre = prescan(argv);
   const rootName = `agent-bus-ts-${process.getuid?.()}`,
     pinnedRoot = `/tmp/${rootName}`,
     defaultRoot = existsSync(pinnedRoot)
       ? realpathSync(pinnedRoot)
       : join(realpathSync("/tmp"), rootName);
   const p = resolve(
-      parsed.root ?? process.env["AGENT_BUS_TS_ROOT"] ?? defaultRoot,
+      pre.root ?? process.env["AGENT_BUS_TS_ROOT"] ?? defaultRoot,
     ),
-    f = resolve(parsed.file ?? fail("--profile required"));
+    f = resolve(pre.file ?? fail("--profile required"));
+  let loaded: Promise<unknown> | undefined;
+  async function ensureLoaded() {
+    loaded ??= pre.noExtensions
+      ? loadKernelOnly()
+      : loadExtensions("standalone");
+    await loaded;
+  }
+  const local = ["init", "repair", "daemon", "mcp"].includes(pre.first ?? "");
+  let preloaded: Profile | undefined;
+  if (!local) {
+    preloaded = credentials(p, f, entry, false);
+    if (preloaded.mode === "standalone") await ensureLoaded();
+  }
+  const parsed = parse(argv),
+    cmd = parsed.cmd,
+    a = cmd.args,
+    k = cmd.action;
   if (k === "init")
     return output({ code: 0, data: init(p, f, entry, a["mode"] ?? "") });
-  const c = credentials(p, f, entry, k === "repair");
+  const c = preloaded ?? credentials(p, f, entry, k === "repair");
   if (k === "repair") return output({ code: 0, data: repair(c) });
   if (k === "daemon.start") return daemon(c);
   if (k === "daemon.status")
@@ -85,16 +133,8 @@ async function run() {
       code: 0,
       data: { mode: inspect(p).mode, root: c.root, informational: true },
     });
-  // Extensions load in the writing process (task 5.3): standalone
-  // writes load here before service(); managed front doors never
-  // load extension code (design D9) — the daemon worker does.
-  let loaded: Promise<unknown> | undefined;
-  async function ensureLoaded() {
-    loaded ??= parsed.noExtensions
-      ? loadKernelOnly()
-      : loadExtensions("standalone");
-    await loaded;
-  }
+  // ensureLoaded() above is idempotent: standalone already loaded
+  // before parse; the local actions (mcp) load lazily here.
   async function call(command: Command) {
     if (c.mode !== "managed") await ensureLoaded();
     validate(command);
