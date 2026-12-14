@@ -12,7 +12,7 @@ Exit check: derived fence, allowlist, forms, reads and MCP tool-list tests equal
 - [x] 1.4 Move the `execute` switch bodies (`src/service.ts:196-407`) and `src/work.ts` verbatim into `src/builtin/{messaging,trust,work,leader,context,usage,model}.ts` and kernel handlers. Each handler receives today's `Context` through the temporary `privileged` capability (OJ5). Verify: `npm test` is green, and a per-builtin `privileged` usage count is reported by a test.
 - [ ] 1.5 Replace the managed regex (`src/service.ts:447-452`) with `modes` and the view/adapter lists (`:455-470`) with `scopes` (adapter `inbox` is `read-form`). Verify: a derived-fence test equals the 1.1 regex set, a derived-allowlist test equals the 1.1 lists, and error precedence tests are unchanged.
 - [ ] 1.6 Build `src/mcp.ts` `tools/list` and `tools/call` from `mcp`-flagged defs (only `inbox status send ack`) using `z.toJSONSchema(def.args)`. Verify: the MCP tool-list snapshot is unchanged and the existing MCP tests pass.
-- [ ] 1.7 Route the `bin/extensions.ts` frame check through the registry and intersect the package grant with `allowed(kind)`. Verify: `tests/extensions.test.ts` is green, and a new test shows that a grant outside the catalogue is refused.
+- [x] 1.7 Route the `bin/extensions.ts` frame check through the registry and intersect the package grant with `allowed(kind)`. Verify: `tests/extensions.test.ts` is green, and a new test shows that a grant outside the catalogue is refused.
 - [ ] 1.8 Add a CLI.md note that the command-by-mode table is generated from the registry. Verify: the doc review shows the table matches the derived fence.
 
 ## 2. Managed unfence + concurrency
