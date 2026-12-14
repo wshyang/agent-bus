@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -158,9 +159,12 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
     st["id"],
   );
 
-  // Pack sources under the operator-home approved root.
-  writeFileSync(join(home, "note.md"), NOTE);
-  writeFileSync(join(home, "data.txt"), DATA);
+  // Pack sources under the narrowed operator-home approved
+  // root (MEDIUM5: <home>/pack-sources, not the whole home tree).
+  const srcDir = join(home, "pack-sources");
+  mkdirSync(srcDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(srcDir, "note.md"), NOTE);
+  writeFileSync(join(srcDir, "data.txt"), DATA);
   const want = packId("Sum");
   const created = packOut.parse(
     l.call(
@@ -169,8 +173,8 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
       "create",
       "--files",
       [
-        join(home, "note.md"),
-        join(home, "data.txt"),
+        join(srcDir, "note.md"),
+        join(srcDir, "data.txt"),
       ].join(","),
       "--summary",
       "Sum",
@@ -199,8 +203,8 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
       "create",
       "--files",
       [
-        join(home, "note.md"),
-        join(home, "data.txt"),
+        join(srcDir, "note.md"),
+        join(srcDir, "data.txt"),
       ].join(","),
       "--summary",
       "Sum",
@@ -252,32 +256,32 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
 
   // Caps and source rules fail the whole create.
   const many = Array.from({ length: 17 }, () =>
-    join(home, "note.md"),
+    join(srcDir, "note.md"),
   ).join(",");
   assert.match(
     JSON.stringify(l.run("a", ["context", "create", "--files", many], 2)),
     /cap/,
   );
-  writeFileSync(join(home, "big.bin"), Buffer.alloc(1024 * 1024 + 1));
+  writeFileSync(join(srcDir, "big.bin"), Buffer.alloc(1024 * 1024 + 1));
   assert.match(
     JSON.stringify(
       l.run(
         "a",
-        ["context", "create", "--files", join(home, "big.bin")],
+        ["context", "create", "--files", join(srcDir, "big.bin")],
         2,
       ),
     ),
     /cap/,
   );
   symlinkSync(
-    join(home, "note.md"),
-    join(home, "link.md"),
+    join(srcDir, "note.md"),
+    join(srcDir, "link.md"),
   );
   assert.match(
     JSON.stringify(
       l.run(
         "a",
-        ["context", "create", "--files", join(home, "link.md")],
+        ["context", "create", "--files", join(srcDir, "link.md")],
         2,
       ),
     ),
@@ -287,6 +291,19 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
   writeFileSync(outside, "x");
   assert.match(
     JSON.stringify(l.run("a", ["context", "create", "--files", outside], 2)),
+    /approved roots/,
+  );
+  // MEDIUM5 narrowing: a file directly under the extension-home
+  // root (outside pack-sources/) is no longer an approved source.
+  writeFileSync(join(home, "root-note.md"), NOTE);
+  assert.match(
+    JSON.stringify(
+      l.run(
+        "a",
+        ["context", "create", "--files", join(home, "root-note.md")],
+        2,
+      ),
+    ),
     /approved roots/,
   );
 
@@ -316,8 +333,8 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
     checkpoint: "cp-one",
   });
 
-  writeFileSync(join(home, "note.md"), NOTE);
-  writeFileSync(join(home, "data.txt"), DATA);
+  writeFileSync(join(srcDir, "note.md"), NOTE);
+  writeFileSync(join(srcDir, "data.txt"), DATA);
   const mcreated = packOut.parse(
     m.call(
       "a",
@@ -325,8 +342,8 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
       "create",
       "--files",
       [
-        join(home, "note.md"),
-        join(home, "data.txt"),
+        join(srcDir, "note.md"),
+        join(srcDir, "data.txt"),
       ].join(","),
       "--summary",
       "Sum",

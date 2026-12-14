@@ -1,11 +1,13 @@
 import {
   closeSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -132,8 +134,9 @@ interface SourceFile {
 }
 
 // Approved pack sources (ticket 21 Q5): the artifacts and
-// context-packs stores, or the operator home allowlist. Symlinks
-// are refused; each source is read once (the snapshot copy).
+// context-packs stores, or the operator pack-sources dir under
+// the extension home (narrowed: not the whole home tree).
+// Symlinks are refused; each source is read once (the snapshot).
 function readSource(ctx: Ctx, src: string): SourceFile {
   const root = ctx.root;
   check(root, "pack store unavailable");
@@ -144,11 +147,15 @@ function readSource(ctx: Ctx, src: string): SourceFile {
   const st = lstatSync(path);
   check(!st.isSymbolicLink() && st.isFile(), "pack source symlink refused");
   const real = realpathSync(path);
+  const homeBase =
+    process.env["AGENT_BUS_TS_HOME"] ?? join(homedir(), ".agent-bus-ts");
   const roots = [
     join(root, "artifacts"),
     join(root, "context-packs"),
-    process.env["AGENT_BUS_TS_HOME"] ??
-      join(homedir(), ".agent-bus-ts"),
+    // MEDIUM5: narrowed from whole-home equivalence to the
+    // dedicated pack-sources subdir; settings/state under the
+    // home root are not pack sources.
+    join(homeBase, "pack-sources"),
   ].map((r) => {
     try {
       return realpathSync(r);
@@ -160,13 +167,29 @@ function readSource(ctx: Ctx, src: string): SourceFile {
     roots.some((r) => real === r || real.startsWith(r + "/")),
     "pack source outside approved roots",
   );
-  check(st.size <= PACK_MAX_FILE_BYTES, "pack file exceeds cap");
   const name = basename(real);
   check(
     /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name),
     "pack file name invalid",
   );
-  return { name, bytes: readFileSync(real) };
+  // Stat-cap on the opened fd, then read that fd: the byte cap is
+  // enforced on the file actually read, not a path re-stat.
+  const fd = openSync(real, "r");
+  try {
+    const fst = fstatSync(fd);
+    check(fst.isFile(), "pack source not a file");
+    check(fst.size <= PACK_MAX_FILE_BYTES, "pack file exceeds cap");
+    const bytes = Buffer.alloc(fst.size);
+    let off = 0;
+    while (off < fst.size) {
+      const n = readSync(fd, bytes, off, fst.size - off, off);
+      check(n > 0, "pack source changed during read");
+      off += n;
+    }
+    return { name, bytes };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 // Temp-then-rename publish (ticket 21 Q11): stale temp dirs are

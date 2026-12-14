@@ -2,8 +2,10 @@
 // snapshot, MailOps, OwnState and CoreOps handed to extension
 // handlers. Every write op is validated against the caller and the
 // manifest capabilities, applied to the kernel's private working
-// copy inside the service transaction, and recorded in an effect
-// list. Any rejected op marks the context failed; the loader wrapper
+// copy inside the service transaction (no separate effect log is
+// built: the transaction draft itself is the record, and notify
+// emits below survive commit). Any rejected op marks the context
+// failed; the loader wrapper
 // turns that into a fault after the handler returns, so the whole
 // transaction rolls back and nothing is partial.
 import {
@@ -40,36 +42,10 @@ import type {
 // Per-extension own-state slice cap, whole-value JSON bytes (5.6).
 export const OWN_STATE_CAP_BYTES = 65536;
 
-// Closed effect union: one entry per applied write op. This list is
-// the seam where a later host:"worker" returns the same ops as data.
-export type Effect =
-  | { op: "mail.send"; id: string; to: string }
-  | { op: "mail.reply"; id: string; parent: string }
-  | { op: "mail.ack"; id: string }
-  | {
-      op: "own.set";
-      name: string;
-      bytes: number;
-    }
-  | {
-      op: "core.section";
-      section: OwnedSection;
-    }
-  | { op: "core.peers.flags"; session: string }
-  | { op: "core.peers.lists"; session: string }
-  | { op: "core.peers.model"; session: string }
-  | {
-      op: "core.claims";
-      action: "claim" | "release" | "cancel" | "consume";
-      id: string;
-    }
-  | { op: "core.hint"; target: string; ref: string };
-
 export type Emitted = { event: NotifyEvent; payload: unknown };
 
 export interface BuiltContext {
   context: CommandContext;
-  effects: Effect[];
   emitted: Emitted[];
   // Set when any op was rejected (design D3: the transaction rolls
   // back whole). The loader wrapper refuses the call if the handler
@@ -240,7 +216,6 @@ export function buildContext(
   const { owner, mode, write } = opts,
     caps = new Set(opts.capabilities),
     isBuiltin = owner.startsWith("builtin:"),
-    effects: Effect[] = [],
     emitted: Emitted[] = [];
   let failed: string | null = null;
   // Run one op: a rejection marks the context failed (whole-
@@ -286,7 +261,6 @@ export function buildContext(
         if (m.allowOffline) args["allow-offline"] = "true";
         if (m.proof !== undefined) args["proof"] = m.proof;
         const out = kernelSend(derived("send", args), args, m.batch ?? "");
-        effects.push({ op: "mail.send", id: out.id, to: m.to });
         return sendResult.parse(out);
       }),
     reply: (mid, m) =>
@@ -299,7 +273,6 @@ export function buildContext(
         if (m.priority !== undefined) args["priority"] = m.priority;
         if (m.artifact !== undefined) args["artifact"] = m.artifact;
         const out = kernelSend(derived("reply", args), args);
-        effects.push({ op: "mail.reply", id: out.id, parent: mid });
         return sendResult.parse(out);
       }),
     ack: (mid) =>
@@ -307,7 +280,6 @@ export function buildContext(
         has("mail.read");
         check(write, "read context rejects mutating op: mail.ack");
         kernelAck(c, findRow(mid));
-        effects.push({ op: "mail.ack", id: mid });
       }),
     find: (q) =>
       op(() => {
@@ -346,7 +318,6 @@ export function buildContext(
           `own state slice cap exceeded: ${size} > ${OWN_STATE_CAP_BYTES} bytes`,
         );
         c.s.ext[owner] = z.json().parse(JSON.parse(text));
-        effects.push({ op: "own.set", name: owner, bytes: size });
       }),
   };
 
@@ -378,7 +349,6 @@ export function buildContext(
                 `section ${k} must be a number`,
               );
             bag[k] = value;
-            effects.push({ op: "core.section", section: k });
           }),
        };
       }),
@@ -392,7 +362,6 @@ export function buildContext(
             check(typeof v === "boolean", `peer flag ${key} must be boolean`);
             p[key] = v;
           }
-          effects.push({ op: "core.peers.flags", session });
         }),
       setLists: (session, l) =>
         op(() => {
@@ -410,14 +379,12 @@ export function buildContext(
             );
             p[key] = [...v];
           }
-          effects.push({ op: "core.peers.lists", session });
         }),
       setModel: (session, model) =>
         op(() => {
           const p = peerBySession(session);
           p.desired = model;
           const generation = ++p.generation;
-          effects.push({ op: "core.peers.model", session });
           return generation;
         }),
     },
@@ -434,7 +401,6 @@ export function buildContext(
           row.claim = me.inc;
           row.until = until;
           c.pledge(me.id, row.id);
-          effects.push({ op: "core.claims", action: "claim", id: mid });
         }),
       release: (mid) =>
         op(() => {
@@ -451,7 +417,6 @@ export function buildContext(
           row.until = 0;
           row.recovery = false;
           c.consume(me.id, row.id);
-          effects.push({ op: "core.claims", action: "release", id: mid });
         }),
       cancel: (mid) =>
         op(() => {
@@ -462,25 +427,21 @@ export function buildContext(
             "claim not cancellable",
           );
           row.cancelled = true;
-          effects.push({ op: "core.claims", action: "cancel", id: mid });
         }),
       setCancelled: (mid) =>
         op(() => {
           const row = findRow(mid);
           row.cancelled = true;
-          effects.push({ op: "core.claims", action: "cancel", id: mid });
         }),
       consume: (session, mid) =>
         op(() => {
           findRow(mid);
           c.consume(session, mid);
-          effects.push({ op: "core.claims", action: "consume", id: mid });
         }),
     },
     hint: (target, ref) =>
       op(() => {
         c.hint(target, ref);
-        effects.push({ op: "core.hint", target, ref });
       }),
   };
 
@@ -526,7 +487,6 @@ export function buildContext(
   Object.freeze(full);
   return {
     context: full,
-    effects,
     emitted,
     get failed() {
       return failed;

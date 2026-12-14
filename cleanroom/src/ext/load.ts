@@ -50,6 +50,14 @@ import {
 import { buildContext } from "./context.ts";
 import { NOTIFY_EVENTS, registerNotifyRaw } from "./events.ts";
 
+// Deadline scope (M5-remainder): bounds the factory execution /
+// registration window only. The staged entry module import above
+// the race is NOT deadline-bounded (bounded instead by the staged
+// file-size cap and local FS), and an async factory that outlives
+// the deadline cannot be cancelled in-process — after the race
+// rejects, its staged registrations are discarded, `settled`
+// refuses late registration, and the orphaned promise's eventual
+// rejection is observed by the race (no unhandled rejection).
 export const LOAD_DEADLINE_MS = 5000;
 const MAX_FILE_BYTES = 2_000_000;
 const EXTERNAL_CAPABILITIES: readonly Capability[] = [
@@ -279,7 +287,8 @@ async function loadExternal(
           // here so the external handler sees its schema's output.
           // The handler context is the full task-5.6 builder: frozen
           // redacted snapshot, MailOps/OwnState/CoreOps over the
-          // transaction draft, effects recorded per applied op.
+          // transaction draft (writes land in the draft directly;
+          // no per-op effect log is built).
           const accessArgs: Record<string, string> = {};
           for (const [key, value] of Object.entries(args))
             if (value !== undefined) accessArgs[key] = value;

@@ -22,8 +22,8 @@ import { OWN_STATE_CAP_BYTES, buildContext } from "../src/ext/context.ts";
 import { lab, ready } from "./util.ts";
 
 // Task 5.6 handler context: frozen redacted snapshot, MailOps,
-// OwnState cap, CoreOps section ownership, effects and atomic
-// rollback. Unit tests drive buildContext directly; the dual-mode
+// OwnState cap, CoreOps section ownership and atomic rollback.
+// Unit tests drive buildContext directly; the dual-mode
 // fixture drives a staged external through both front doors.
 
 const START = owner(String(process.pid));
@@ -233,13 +233,9 @@ test("own state round-trips frozen and enforces the byte cap", () => {
     /cap exceeded/,
   );
   assert.ok(built.failed !== null && built.failed.includes("cap exceeded"));
-  assert.deepEqual(
-    built.effects.map((e) => e.op),
-    ["own.set"],
-  );
 });
 
-test("mail ops are caller-scoped, capability-gated and recorded", () => {
+test("mail ops are caller-scoped and capability-gated", () => {
   const { c } = fakeCtx();
   const built = buildContext(c, {
     owner: "acme.ext",
@@ -259,10 +255,6 @@ test("mail ops are caller-scoped, capability-gated and recorded", () => {
   assert.equal(typeof replied.id, "string");
   mail.ack("m1");
   assert.deepEqual(c.s.messages[0]?.ack, ["pi:x"]);
-  assert.deepEqual(
-    built.effects.map((e) => e.op),
-    ["mail.send", "mail.reply", "mail.ack"],
-  );
   assert.equal(built.failed, null);
 });
 
@@ -316,7 +308,7 @@ test("read context rejects mutating mail/own ops but allows find (HIGH3)", () =>
   assert.ok(built.failed !== null);
 });
 
-test("core ops enforce section ownership and record effects", () => {
+test("core ops enforce section ownership", () => {
   const { c, me, hints } = fakeCtx();
   const built = buildContext(c, {
     owner: "builtin:leader",
@@ -344,19 +336,6 @@ test("core ops enforce section ownership and record effects", () => {
   assert.equal(c.s.messages[0]?.cancelled, true);
   core.hint("claude:y", "m1");
   assert.deepEqual(hints, ["claude:y:m1"]);
-  assert.deepEqual(
-    built.effects.map((e) => e.op),
-    [
-      "core.section",
-      "core.peers.flags",
-      "core.peers.lists",
-      "core.claims",
-      "core.claims",
-      "core.claims",
-      "core.claims",
-      "core.hint",
-    ],
-  );
 });
 
 test("caller is frozen: verified/session cannot be forged (task 3.3)", () => {
