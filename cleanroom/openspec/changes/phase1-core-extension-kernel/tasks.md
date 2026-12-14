@@ -19,7 +19,7 @@ Exit check: derived fence, allowlist, forms, reads and MCP tool-list tests equal
 
 Exit check: kill/restart fault injection on claim, lease and leader epoch shows no double claim and no stale lease after restart (ticket 11). The derived-fence test is updated to the new set.
 
-- [ ] 2.1 Kernel: daemon generation on start, lease revocation, claims marked recovery-required, and the leader kept only if re-verified alive (ticket 11). Verify: restart scenario tests in managed mode.
+- [x] 2.1 Kernel: daemon generation on start, lease revocation, claims marked recovery-required, and the leader kept only if re-verified alive (ticket 11). Verify: restart scenario tests in managed mode.
 - [x] 2.2 Kernel: monotonic daemon time for expiries, exposed to builtins as `clock.mono`. Verify: wall-clock jump tests do not extend or expire leases.
 - [x] 2.3 Flip `modes.managed` to true for `builtin:work` and `builtin:leader` defs (data-only change). `model.*` stays standalone-only (phase 2+). Verify: the derived-fence test diff equals exactly the flipped actions, plus dual-mode scenario tests for claim, fanout, cancel, swarm, tasks, leader and lease.
 - [x] 2.4 Kernel: any verified request counts as a heartbeat for pull clients (ticket 11). Verify: managed pull-client liveness test.
