@@ -215,9 +215,10 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
                   )
                 : undefined) ??
               (await loadTools()).find((t) => t.tool === params.name);
-          // No hidden fallback (task F2): a name the queried writer
-          // catalogue does not list under a transport contract is
-          // not callable through this front door.
+          // No hidden fallback (task F2), except recovery calls above:
+          // they are an intentional catalogue exception resolved via
+          // fixed transport contracts. Any other name the queried
+          // writer catalogue does not list is not callable here.
           check(tool, "unknown tool");
           const args = z
               .record(z.string(), z.string())
