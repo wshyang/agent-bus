@@ -118,6 +118,59 @@ async function exercise(t: TestContext, mode: string) {
   assert.match(gone.err, /parent gone/);
 }
 
+// Follow-up 4.1b: listen-off explicit wait reports listen_off with
+// empty messages and marks nothing delivered; listen-on unchanged.
+async function exerciseListenOff(t: TestContext, mode: string) {
+  const { child, call, issue } = lab(mode);
+  const spawned: ChildProcess[] = [];
+  t.after(() => {
+    for (const c of spawned) c.kill();
+  });
+  if (mode === "managed") {
+    const d = child("op", "daemon", "start");
+    t.after(() => d.kill());
+    await ready(d);
+  }
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  // b registers with listen off (default); mail exists regardless.
+  call("a", "send", "@b", "gated1", "--op", "g1");
+  function runWait(): Promise<WaitResult> {
+    const started = Date.now(),
+      c = child("b", "wait", "--timeout", "5");
+    spawned.push(c);
+    let out = "",
+      err = "";
+    c.stdout?.on("data", (b: Buffer) => (out += String(b)));
+    c.stderr?.on("data", (b: Buffer) => (err += String(b)));
+    return ended(c).then((code) => ({
+      code,
+      out,
+      err,
+      ms: Date.now() - started,
+    }));
+  }
+  const gated = await runWait();
+  assert.equal(gated.code, 0, gated.err);
+  assert.match(gated.out, /"status":"listen_off"/);
+  assert.match(gated.out, /"messages":\[\]/);
+  assert.ok(gated.ms < 4000, `listen_off gate took ${gated.ms}ms`);
+  // Nothing was marked delivered: turning listen on lets a wait
+  // deliver the same mail normally.
+  call("b", "listen", "on");
+  const delivered = await runWait();
+  assert.equal(delivered.code, 0, delivered.err);
+  assert.match(delivered.out, /gated1/);
+  assert.doesNotMatch(delivered.out, /listen_off/);
+}
+
+test("listen-off wait gate, standalone", async (t) => {
+  await exerciseListenOff(t, "standalone");
+});
+test("listen-off wait gate, managed", async (t) => {
+  await exerciseListenOff(t, "managed");
+});
+
 test("kernel wait scenarios, standalone", async (t) => {
   await exercise(t, "standalone");
 });

@@ -251,6 +251,8 @@ async function exercise(t: TestContext, mode: string) {
   assert.match(lens.calls[8]?.text ?? "", /"listen":false/);
 
   call("b", "ack", val(q), "--op", "ackq1");
+  // Kernel wait is listen-gated (4.1b): b must listen to receive.
+  call("b", "listen", "on");
   const waits = batch(args, "b", [
     { name: "wait", arguments: { timeout: "0" } },
     { name: "wait", arguments: { timeout: "abc" } },
