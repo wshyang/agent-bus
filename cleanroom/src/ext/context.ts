@@ -475,13 +475,16 @@ export function buildContext(
       }),
   };
 
-  const caller: Caller = {
+  // Task 3.3: the published caller is frozen — verified is the
+  // kernel identity result (identity.ts callerOf), never settable
+  // by a handler (readonly types alone do not stop a JS handler).
+  const caller: Caller = Object.freeze({
     principal: c.caller.principal,
     kind: c.caller.kind,
     project: c.caller.project,
     session: c.caller.session,
     verified: c.caller.verified,
-  };
+  });
   const context: CommandContext = {
     caller,
     mode,
@@ -507,6 +510,10 @@ export function buildContext(
     ...(caps.has("state.own") ? { own } : {}),
     ...(isBuiltin && caps.has("core.write") ? { core } : {}),
   };
+  // Shallow-freeze the whole published surface so a handler cannot
+  // swap ctx.caller wholesale either; sub-op objects stay live
+  // closures over the draft (their calls are op()-gated).
+  Object.freeze(full);
   return {
     context: full,
     effects,
