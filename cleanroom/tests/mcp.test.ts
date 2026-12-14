@@ -1,10 +1,15 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import { lab, ready, val } from "./util.ts";
+import { ended, lab, ready, val } from "./util.ts";
 import { assertLegacyCompat } from "../src/mcp.ts";
 import { registry } from "../src/registry.ts";
+import { decode, type State } from "../src/domain.ts";
+import { open } from "../src/storage.ts";
 
 type Call = { name: string; arguments: unknown };
 type Out = {
@@ -367,6 +372,119 @@ async function exercise(t: TestContext, mode: string) {
   ]);
   assert.match(delivered.calls[0]?.text ?? "", /later/);
 }
+
+// Fix-D2: when ack's schema drifts in the MCP front door while
+// send stays intact, a legacy-zero session's direct recovery send
+// must still reach the writer (only the requested contract is
+// validated); tools/list and non-recovery calls stay fail-closed.
+// Drift is injected into the MCP subprocess only via --import, so
+// the writer daemon keeps the intact catalogue, as in real drift.
+test("ack drift does not block legacy-zero recovery send; discovery fails closed", async (t) => {
+  const { args, call, child, dir, issue, root, init } = lab("managed");
+  const d = child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  d.kill();
+  await ended(d);
+  const mutate = (fn: (s: State) => void) => {
+    const store = open(root, val(init, "root"), true);
+    try {
+      const row = store.db
+        .prepare("SELECT body FROM project WHERE name='lab'")
+        .get();
+      assert.ok(row);
+      const s = decode(z.string().parse(row["body"]));
+      fn(s);
+      store.db
+        .prepare("UPDATE project SET body=? WHERE name='lab'")
+        .run(JSON.stringify(s));
+    } finally {
+      store.close();
+    }
+  };
+  mutate((s) => {
+    const p = s.peers.find((x) => x.alias === "a");
+    assert.ok(p);
+    p.start = "0".repeat(64);
+  });
+  const d2 = child("op", "daemon", "start");
+  t.after(() => d2.kill());
+  await ready(d2);
+  const drift = join(dir, "drift-ack.mjs");
+  writeFileSync(
+    drift,
+    [
+      `import { z } from ${JSON.stringify(pathToFileURL(join(process.cwd(), "node_modules/zod/index.js")).href)};`,
+      `import { registry } from ${JSON.stringify(pathToFileURL(join(process.cwd(), "src/registry.ts")).href)};`,
+      `const ack = registry.get("ack");`,
+      `if (!ack) throw new Error("ack def missing");`,
+      `ack.args = z.strictObject({ id: z.number().optional() });`,
+    ].join("\n"),
+  );
+  const reqs = [
+    {
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "fake", version: "1" },
+      },
+    },
+    { method: "notifications/initialized" },
+    { id: 2, method: "tools/list" },
+    {
+      id: 100,
+      method: "tools/call",
+      params: {
+        name: "send",
+        arguments: {
+          to: "claude:y",
+          body: "drift-recovered",
+          op: "drift-rec1",
+        },
+      },
+    },
+    {
+      id: 101,
+      method: "tools/call",
+      params: { name: "inbox", arguments: {} },
+    },
+  ];
+  const r = spawnSync(
+    process.execPath,
+    ["--import", drift, ...args("a", "mcp")],
+    {
+      encoding: "utf8",
+      input:
+        reqs.map((v) => JSON.stringify({ ...v, jsonrpc: "2.0" })).join("\n") +
+        "\n",
+      timeout: 15000,
+    },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  const byId = new Map(
+    r.stdout
+      .trim()
+      .split("\n")
+      .map((s) => line.parse(JSON.parse(s)))
+      .filter((x) => x.id !== undefined)
+      .map((x) => [x.id, x]),
+  );
+  assert.equal(byId.get(2)?.error?.code, -32602, "tools/list fails closed");
+  const result = callResult.parse(byId.get(100)?.result);
+  assert.equal(result.isError, false);
+  assert.match(result.content[0]?.text ?? "", /priority/);
+  assert.equal(
+    byId.get(101)?.error?.code,
+    -32602,
+    "non-recovery stays fail-closed",
+  );
+  assert.equal(call("a", "whoami")["verified"], true);
+  assert.match(JSON.stringify(call("b", "inbox")), /drift-recovered/);
+});
 
 test("ticket-20 MCP over stdio, standalone", async (t) => {
   await exercise(t, "standalone");

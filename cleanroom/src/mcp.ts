@@ -173,18 +173,37 @@ function transportShape(def: CommandDef, spec: Transport) {
     );
   return shape;
 }
+function toolFor(spec: Transport) {
+  const def = registry.get(spec.action);
+  if (!def?.mcp) return undefined;
+  return {
+    tool: def.mcp.tool ?? spec.action.replaceAll(".", "_"),
+    action: spec.action,
+    shape: transportShape(def, spec),
+  };
+}
 function toolList() {
   return transport.flatMap((spec) => {
-    const def = registry.get(spec.action);
-    if (!def?.mcp) return [];
-    return [
-      {
-        tool: def.mcp.tool ?? spec.action.replaceAll(".", "_"),
-        action: spec.action,
-        shape: transportShape(def, spec),
-      },
-    ];
+    const t = toolFor(spec);
+    return t ? [t] : [];
   });
+}
+function recoveryTool(toolName: string, kind: Kind) {
+  // Select the requested in-scope recovery contract first, by name
+  // only; transportShape (and its legacy-compat assert) then runs
+  // for that tool alone, so drift in any other tool cannot reject
+  // a recovery call before it reaches the writer. Discovery paths
+  // (toolList via loadTools) still build and validate every tool.
+  const spec = transport.find((s) => {
+    if (!recoveryActions.includes(s.action)) return false;
+    const def = registry.get(s.action);
+    return (
+      !!def?.mcp &&
+      (def.mcp.tool ?? s.action.replaceAll(".", "_")) === toolName &&
+      def.scopes[kind] !== undefined
+    );
+  });
+  return spec ? toolFor(spec) : undefined;
 }
 const message = z.strictObject({
   jsonrpc: z.literal("2.0"),
@@ -294,13 +313,8 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
               .parse(q.params),
             // Fix-A recovery: recovery tools route on fixed transport contracts without describe (zero-start liveness would refuse before send backfills); writer still enforces enabled/scope at service, tools/list stays describe-authoritative.
             tool =
-              ((kind === "session" || kind === "adapter")
-                ? toolList().find(
-                    (t) =>
-                      t.tool === params.name &&
-                      recoveryActions.includes(t.action) &&
-                      registry.get(t.action)?.scopes[kind] !== undefined,
-                  )
+              (kind === "session" || kind === "adapter"
+                ? recoveryTool(params.name, kind)
                 : undefined) ??
               (await loadTools()).find((t) => t.tool === params.name);
           // No hidden fallback (task F2), except recovery calls above:
