@@ -32,6 +32,7 @@ import { transaction, type Store } from "./storage.ts";
 import {
   identity,
   decode,
+  daemonRestart,
   empty,
   human,
   live,
@@ -373,6 +374,7 @@ export function service(
   limits = { scope: 5000, total: 50000 },
   clockNow: () => Clock = systemClock,
   attestedPid?: number,
+  daemonGen = "",
 ): Reply {
   try {
     const { token, root, cmd } = request.parse(raw);
@@ -439,6 +441,22 @@ export function service(
             me && (k === "heartbeat" || live(me, at)),
             "stale binding",
           );
+      }
+      // Task 2.1: first request of a new daemon generation runs the
+      // restart transition for this project (leases revoked, claims
+      // recovery-required, leader kept only if re-verified alive) and
+      // persists it immediately, like the heartbeat-seen update above,
+      // because reads never persist s below.
+      if (
+        store.m.mode === "managed" &&
+        daemonGen &&
+        s.daemonGen !== daemonGen
+      ) {
+        daemonRestart(s, daemonGen, at);
+        db.prepare("UPDATE project SET body=? WHERE name=?").run(
+          JSON.stringify(s),
+          who.project,
+        );
       }
       const fingerprint = hash(
         JSON.stringify([

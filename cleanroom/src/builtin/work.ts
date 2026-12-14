@@ -48,6 +48,7 @@ export function work(c: Privileged): Data {
             sender &&
             permitted(p, sender) &&
             !m.cancelled &&
+            !m.recovery &&
             !m.ack.length &&
             m.until <= at &&
             r[2] === p.role &&
@@ -76,6 +77,7 @@ export function work(c: Privileged): Data {
       );
       m.claim = "";
       m.until = 0;
+      m.recovery = false;
       c.consume(required(c).id, m.id);
       return { released: m.id };
     }

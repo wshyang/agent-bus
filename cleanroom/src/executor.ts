@@ -1,7 +1,7 @@
 import { hub } from "./hub.ts";
 import { parentPort, workerData } from "node:worker_threads";
 import { z } from "zod";
-import { name, digest, hash, check, error, request } from "./common.ts";
+import { name, digest, hash, id, check, error, request } from "./common.ts";
 import { open } from "./storage.ts";
 import { service, serviceWait } from "./service.ts";
 import { loadExtensions } from "./ext/load.ts";
@@ -11,6 +11,9 @@ const x = z
 const port = parentPort;
 check(port);
 const store = open(x.path, x.root, true);
+// Task 2.1: one daemon generation per executor (daemon) lifetime; the
+// first request per project runs the restart transition against it.
+const generation = id();
 check(store.m.operator === hash(x.token));
 // Extensions load in the writing process at worker start (task 5.3);
 // settings changes take effect at the next daemon generation.
@@ -35,7 +38,7 @@ port.on("message", (v: unknown) => {
     // keep flowing while the wait holds its RPC reply.
     void serviceWait(
       r,
-      (raw) => service(store, raw, undefined, undefined, peerPid),
+      (raw) => service(store, raw, undefined, undefined, peerPid, generation),
       undefined,
     )
       .then((response) => port.postMessage({ ref, response }))
@@ -44,7 +47,7 @@ port.on("message", (v: unknown) => {
   }
   port.postMessage({
     ref,
-    response: service(store, r, undefined, undefined, peerPid),
+    response: service(store, r, undefined, undefined, peerPid, generation),
   });
 });
 port.postMessage("ready");
