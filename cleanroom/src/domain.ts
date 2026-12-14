@@ -78,6 +78,11 @@ const mail = z.strictObject({
   claim: text,
   until: time,
   cancelled: z.boolean(),
+  // Daemon-restart transition (task 2.1): an interrupted claim is
+  // recovery-required — not claimable and not ackable via the claim
+  // until the holder releases it or an authorized recovery runs.
+  // Default keeps pre-2.1 states decodable.
+  recovery: z.boolean().default(false),
   artifact: text,
   batch: text,
 });
@@ -110,6 +115,10 @@ const state = z.strictObject({
   epoch: time,
   lead: text,
   expires: time,
+  // Daemon generation stamp (task 2.1): generation that last ran the
+  // restart transition for this project; "" before the first managed
+  // daemon. Default keeps pre-2.1 states decodable.
+  daemonGen: text.default(""),
   checkpoint: text,
   leases: z
     .strictObject({ resource: text, holder: text, expires: time })
@@ -149,6 +158,7 @@ export const empty = () =>
     epoch: 0,
     lead: "",
     expires: 0,
+    daemonGen: "",
     checkpoint: "",
     leases: [],
     trust: false,
@@ -207,6 +217,23 @@ export function verified(p: Peer) {
 }
 export function live(p: Peer, at: number) {
   return !p.stopped && at - p.seen <= 300000 && verified(p);
+}
+// Ticket 11 (task 2.1): a new daemon generation revokes every lease,
+// marks still-active claims recovery-required (no implicit adoption),
+// and keeps the leader only when its holder re-verifies alive at the
+// first post-restart request (live(): verified start + recent seen).
+export function daemonRestart(s: State, gen: string, at: number) {
+  s.leases = [];
+  for (const m of s.messages)
+    if (m.claim && !m.cancelled && !m.ack.length && m.until > at)
+      m.recovery = true;
+  const holder = s.peers.find((p) => p.inc === s.lead);
+  if (s.lead && !(holder && live(holder, at))) {
+    s.lead = "";
+    s.expires = 0;
+    s.checkpoint = "";
+  }
+  s.daemonGen = gen;
 }
 export function resolve(s: State, to: string) {
   const candidates = s.peers.filter((p) =>
@@ -363,6 +390,7 @@ export function send(c: Context, a: Command["args"], batch = "") {
     claim: "",
     until: 0,
     cancelled: false,
+    recovery: false,
   };
   for (const p of targets) {
     c.pledge(p.id, ref);
@@ -391,7 +419,10 @@ export function ack(c: Context, m: Mail) {
   const p = required(c);
   check(
     m.recipients.includes(p.id) ||
-      (m.claim === p.inc && m.until > c.at && !m.cancelled),
+      (m.claim === p.inc &&
+        m.until > c.at &&
+        !m.cancelled &&
+        !m.recovery),
     "not recipient",
   );
   if (!m.ack.includes(p.id)) {
