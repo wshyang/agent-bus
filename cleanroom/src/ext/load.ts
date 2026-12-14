@@ -39,8 +39,10 @@ import {
   type Factory,
   type Log,
   type Manifest,
+  type NotifyEvent,
 } from "./api.ts";
 import { buildContext } from "./context.ts";
+import { NOTIFY_EVENTS, registerNotifyRaw } from "./events.ts";
 
 export const LOAD_DEADLINE_MS = 5000;
 const MAX_FILE_BYTES = 2_000_000;
@@ -213,12 +215,22 @@ async function loadExternal(
   s: Staged,
   mode: "standalone" | "managed",
   taken: Set<string>,
-): Promise<CommandDef[]> {
+): Promise<{
+  defs: CommandDef[];
+  notify: {
+    event: NotifyEvent;
+    h: (p: Readonly<Record<string, unknown>>, log: Log) => void;
+  }[];
+}> {
   const mod: { default?: unknown } = await import(
     pathToFileURL(join(s.dir, s.manifest.entry)).href
   );
   const factory = factorySchema.parse(mod.default);
   const staged: CommandDef[] = [];
+  const stagedNotify: {
+    event: NotifyEvent;
+    h: (p: Readonly<Record<string, unknown>>, log: Log) => void;
+  }[] = [];
   const stagedActions = new Set<string>();
   let settled = false;
   const registerCommand: ExtensionApi["registerCommand"] = (def) => {
@@ -265,6 +277,7 @@ async function loadExternal(
             mode,
             capabilities: s.manifest.capabilities,
           });
+          c.emitted = built.emitted;
           const r: unknown = extHandler(built.context, def.args.parse(args));
           // A thenable counts as an extension fault (design D6):
           // refuse inside the transaction so nothing is stored.
@@ -287,9 +300,16 @@ async function loadExternal(
   const on: ExtensionApi["on"] = (event, h) => {
     check(!settled, `late registration refused: ${s.name}`);
     check(typeof h === "function", "notify handler must be a function");
-    void event;
-    // Notify delivery is task 5.7; handlers are accepted and held by
-    // the staged registrar until then.
+    check(
+      NOTIFY_EVENTS.includes(event),
+      `unknown notify event: ${event}`,
+    );
+    stagedNotify.push({
+      event,
+      h: (p, log) => {
+        Reflect.apply(h, undefined, [p, log]);
+      },
+    });
   };
   const api: ExtensionApi = {
     manifest: s.manifest,
@@ -321,7 +341,7 @@ async function loadExternal(
     settled = true;
     if (timer) clearTimeout(timer);
   }
-  return staged;
+  return { defs: staged, notify: stagedNotify };
 }
 
 function resolveHome(home: string | undefined): string {
@@ -440,9 +460,11 @@ async function doLoad(
       i--;
       progress = true;
       try {
-        const defs = await loadExternal(s, mode, taken);
-        for (const d of defs) taken.add(d.action);
-        externalDefs.push(...defs);
+        const loaded = await loadExternal(s, mode, taken);
+        for (const d of loaded.defs) taken.add(d.action);
+        externalDefs.push(...loaded.defs);
+        for (const n of loaded.notify)
+          registerNotifyRaw(s.name, n.event, n.h);
         satisfied.add(s.name);
         entries.push(
           entry(s.name, "external", "loaded", undefined, s.manifest.apiVersion, s.pin, [

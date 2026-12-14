@@ -46,6 +46,11 @@ import {
 } from "./domain.ts";
 import { backfillStart, callerOf, captureStart } from "./identity.ts";
 import { reads, validate } from "./commands.ts";
+import {
+  deliverCommitted,
+  runGates,
+  type CommittedEvent,
+} from "./ext/events.ts";
 import { registry } from "./registry.ts";
 import { observe } from "./observation.ts";
 import {
@@ -207,11 +212,21 @@ function audit(store: Store, c: Context) {
         .all(c.who.project),
     );
 }
+function recordOf(v: unknown): Readonly<Record<string, unknown>> {
+  return typeof v === "object" && v !== null && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v))
+    : {};
+}
 function execute(store: Store, c: Context): Data {
   // Builtin actions (task 1.4): handler attached to the registry def,
   // receiving today's Context via the privileged escape hatch. Each
   // builtin handler carries its own session-required gate where the
   // old switch had one (context/model.set/tasks.verify had none).
+  // Gate (design D4): command.before runs after the fence, scope
+  // and binding checks in service() and before the handler; a
+  // denial or faulty gate refuses fail-closed (rollback, no receipt).
+  const gate = runGates("command.before", { action: c.cmd.action });
+  if (!gate.allow) fail(gate.reason);
   const def = registry.get(c.cmd.action);
   if (def?.handler) return def.handler(c, c.cmd.args);
   const { s, cmd, at, who } = c,
@@ -385,6 +400,7 @@ export function service(
       a = cmd.args,
       write = !reads.has(k) || a["auto-ack"] === "true";
     let changed = false;
+    let pending: CommittedEvent[] = [];
     const invoke = (): Data => {
       if (store.m.mode === "managed")
         check(
@@ -407,6 +423,7 @@ export function service(
         me = s.peers.find((p) => p.inc === who.inc),
         clock = clockNow(),
         at = clock.now;
+      const leadBefore = s.lead;
       // Pre-2.2 expiries are wall-ms (~1e12); read as mono deadlines they
       // would never expire. Legit mono deadlines are <= mono+TTL, so drop
       // anything beyond that (fail closed, one-time re-claim).
@@ -527,6 +544,7 @@ export function service(
         cmd,
         at,
         clock,
+        mail: [],
         hint(target, ref) {
           db.prepare("INSERT INTO hint(target,ref) VALUES(?,?)").run(
             target,
@@ -603,6 +621,38 @@ export function service(
         db.exec(
           "DELETE FROM audit WHERE seq<(SELECT MAX(seq)-9999 FROM audit)",
         );
+        // Notify (design D4): collect kernel + handler-emitted
+        // events now; deliverCommitted runs only after the
+        // transaction commits, so rollbacks drop everything.
+        const evs: CommittedEvent[] = [];
+        for (const m of ctx.mail ?? [])
+          evs.push({
+            event: "mail.committed",
+            payload: { id: m.id, to: m.to },
+          });
+        if (k === "register")
+          evs.push({
+            event: "peer.registered",
+            payload: {
+              session:
+                a["session"] ??
+                (typeof output["id"] === "string" ? output["id"] : ""),
+            },
+          });
+        if (k === "deregister")
+          evs.push({
+            event: "peer.stopped",
+            payload: { session: who.session },
+          });
+        evs.push({ event: "command.committed", payload: { action: k } });
+        if (s.lead !== leadBefore)
+          evs.push({
+            event: "leader.changed",
+            payload: { session: s.lead },
+          });
+        for (const e of ctx.emitted ?? [])
+          evs.push({ event: e.event, payload: recordOf(e.payload) });
+        pending = evs;
         changed = true;
         for (const key of retired) if (key) hub.revoke(key);
       }
@@ -617,6 +667,7 @@ export function service(
       } catch {
         /* durable hint remains */
       }
+      deliverCommitted(pending);
     }
     return { code: 0, data };
   } catch (e) {
