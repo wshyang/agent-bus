@@ -6,7 +6,11 @@ import { lab, ready, val } from "./util.ts";
 
 type Call = { name: string; arguments: unknown };
 type Out = {
-  tools: { name: string; inputSchema: unknown }[];
+  tools: {
+    name: string;
+    inputSchema: unknown;
+    annotations: { readOnlyHint: boolean };
+  }[];
   calls: { text: string; isError: boolean; code: number | null }[];
 };
 const line = z.strictObject({
@@ -17,7 +21,11 @@ const line = z.strictObject({
 });
 const toolList = z.object({
   tools: z.array(
-    z.strictObject({ name: z.string(), inputSchema: z.unknown() }),
+    z.strictObject({
+      name: z.string(),
+      inputSchema: z.unknown(),
+      annotations: z.strictObject({ readOnlyHint: z.boolean() }),
+    }),
   ),
 });
 const callResult = z.object({

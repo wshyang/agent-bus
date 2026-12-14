@@ -2,12 +2,13 @@ import { z } from "zod";
 import { check, command, id, name, type Command } from "./common.ts";
 import { registry, type Kind } from "./registry.ts";
 
-// Kernel `describe` surface (task 5.5, design D9): managed front doors
-// never load extension code. They parse kernel/builtin argv against the
-// static catalogue; only an action missing there falls back to one
-// `describe` round trip, whose scope-filtered catalogue (caller's kind)
-// supplies the positional/flags mapping for external actions. The
-// daemon still validates every command against its loaded registry.
+// Kernel `describe` surface (task 5.5, design D9; task F2/H3):
+// managed front doors never load extension code. They query the
+// writer's scope-filtered catalogue (caller's kind) via `describe`
+// fail-closed and map argv from it for first-party and external
+// actions alike; standalone writers load extensions in-process and
+// parse the loaded catalogue. The daemon still validates every
+// command against its loaded registry.
 export type Described = {
   action: string;
   positional: string[];
@@ -41,9 +42,9 @@ export function catalogueFor(kind: Kind): Described[] {
         : {}),
     }));
 }
-// True when the static catalogue cannot parse this action, i.e. bin's
-// managed fallback must ask the daemon via `describe` first. Kernel and
-// builtin actions are static, so they never take that round trip.
+// True when the static catalogue cannot parse this action. Retained
+// for tests of static-catalogue membership; the managed relay asks
+// the writer via `describe` before parsing regardless (F2/H3).
 export function needsDescribe(action: string) {
   return registry.get(action) === undefined;
 }

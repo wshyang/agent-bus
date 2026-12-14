@@ -8,10 +8,11 @@ import {
   type Described,
 } from "../src/describe.ts";
 // Task 5.5: kernel `describe` scope-filtered catalogue + managed
-// positional mapping for external actions. Kernel/builtin actions are
-// in the static catalogue, so bin's managed fallback (the only
-// describe caller) is unreachable for them: no round trip.
-test("kernel commands need no describe round trip", () => {
+// positional mapping for external actions. Task F2/H3: the managed
+// relay queries `describe` fail-closed before parsing (first-party
+// and external alike); `needsDescribe` only records static-catalogue
+// membership for the standalone parse.
+test("static catalogue covers kernel actions", () => {
   for (const action of ["peers", "status", "describe", "send", "inbox"])
     assert.equal(needsDescribe(action), false, action);
   assert.equal(needsDescribe("ctx.store"), true);

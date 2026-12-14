@@ -199,9 +199,10 @@ async function run() {
   // Load-before-parse for standalone writers (design D9): prescan
   // argv for --root/--profile/--no-extensions, resolve credentials,
   // and load extensions here so parse() sees the loaded forms.
-  // Managed front doors never load extension code: they parse with
-  // the static catalogue (externals arrive via describe, task 5.5);
-  // the daemon worker loads and enforces the writer settings.
+  // Managed front doors never load extension code: they query the
+  // writer catalogue via `describe` fail-closed and parse against
+  // it (task F2/H3); the daemon worker loads and enforces the
+  // writer settings.
   const pre = prescan(argv);
   const rootName = `agent-bus-ts-${process.getuid?.()}`,
     pinnedRoot = `/tmp/${rootName}`,
@@ -227,24 +228,52 @@ async function run() {
   }
   let describedCmd: Command | undefined;
   let parsed: ReturnType<typeof parse>;
-  try {
-    parsed = parse(argv);
-  } catch (e) {
-    // Managed external action (task 5.5): static parse cannot know it;
-    // ask the daemon for the scope-filtered catalogue via `describe`
-    // and map argv positionals from that. Kernel/builtin actions are
-    // static, so they never reach this fallback (no round trip).
-    if (!preloaded || preloaded.mode !== "managed") throw e;
+  // Managed relay (task F2/H3): parse against the writer catalogue
+  // queried via `describe`, fail-closed. The static catalogue is
+  // never trusted for a managed writer, so an action the writer did
+  // not load (e.g. a builtin disabled in its settings) cannot parse
+  // here. The local front-door extensions group (list/inspect/
+  // stage/enable/disable) keeps the static parse; its one kernel
+  // read, `extensions status`, goes through the queried catalogue.
+  const boolFlags = [
+    "json",
+    "nested",
+    "tui",
+    "auto-ack",
+    "allow-offline",
+    "no-extensions",
+  ];
+  const words: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const x = argv[i] ?? "";
+    if (x === "--") {
+      words.push(...argv.slice(i + 1));
+      break;
+    }
+    if (!x.startsWith("--")) {
+      words.push(x);
+      continue;
+    }
+    const [k = "", ...rest] = x.slice(2).split("=");
+    if (!rest.length && !boolFlags.includes(k)) i++;
+  }
+  if (
+    preloaded?.mode === "managed" &&
+    !(pre.first === "extensions" && words[1] !== "status")
+  ) {
     const r = await rpc(
       preloaded,
       command.parse({ action: "describe", op: id(), args: {} }),
     );
-    const em = r.data["error"];
-    check(!r.code, typeof em === "string" ? em : "describe failed");
+    // Fail-closed without remapping the wire error: an unavailable
+    // daemon surfaces as its own reply (code 1), as before F2.
+    if (r.code) return output(r);
     const mapped = mapArgv(argv, describedCatalogue.parse(r.data).actions);
-    if (!mapped) throw e;
+    check(mapped, "unknown command");
     describedCmd = mapped.cmd;
     parsed = mapped;
+  } else {
+    parsed = parse(argv);
   }
   const cmd = parsed.cmd,
     a = cmd.args,

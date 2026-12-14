@@ -22,13 +22,17 @@ test("managed service checks mode before scope and restricts adapter inbox to re
   // mode-before-scope ordering is asserted against it instead.
   const claim = await rpc(unknown, { action: "model.set", op: "claim", args: {} });
   assert.deepEqual(claim, { code: 2, data: { error: "managed workflow disabled" } });
+  // Task F2/H3: the managed relay parses against the caller's
+  // scope-filtered writer catalogue, which has no `send` for views,
+  // so it refuses at the relay before the daemon's mode/scope
+  // checks (those remain asserted via direct RPC above).
   assert.equal(
     run("view", ["send", "queue:any/dev", "body"], 2)["error"],
-    "managed workflow disabled",
+    "unknown command",
   );
   assert.equal(
     run("view", ["send", "@a", "body"], 2)["error"],
-    "projection only",
+    "unknown command",
   );
   call("view", "projection");
 

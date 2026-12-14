@@ -62,9 +62,19 @@ const transport: readonly Transport[] = [
   { action: "trust.list", fields: [], required: [] },
 ];
 function transportShape(def: CommandDef, spec: Transport) {
+  // Schema-acceptance compat guard (task F2/H1 remainder): every
+  // contract field except the transport-only `op` must be accepted
+  // by the def's args schema itself (its JSON-schema properties),
+  // not merely listed as a CLI positional.
+  const accepted =
+    z
+      .object({
+        properties: z.record(z.string(), z.unknown()).optional(),
+      })
+      .parse(z.toJSONSchema(def.args)).properties ?? {};
   const fields: Record<string, z.ZodType<string | undefined>> = {};
   for (const f of spec.fields) {
-    check(f === "op" || def.positional.includes(f), "transport field drift");
+    check(f === "op" || Object.hasOwn(accepted, f), "transport field drift");
     const required = spec.required.includes(f);
     let s: z.ZodType<string> =
       f === "state"
@@ -98,16 +108,32 @@ const message = z.strictObject({
   params: z.unknown().optional(),
 });
 export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
-  // Enabled tools resolve from the writer-process registry (the catalogue
-  // the serving writer loaded: writer settings via the extension
-  // loader, task 5.3/H3) intersected with the caller's scopes; no
-  // positional discovery and no describe round trip on this front door.
-  // Computed here, not at import, so a standalone writer that loaded
-  // extensions before calling mcp() sees the filtered catalogue.
-  const enabledTools = toolList().filter(
-      (t) => registry.get(t.action)?.scopes[kind] !== undefined,
-    ),
-    byTool = new Map(enabledTools.map((t) => [t.tool, t]));
+  // Enabled tools resolve from the writer catalogue queried via the
+  // kernel `describe` read (task F2/H3), intersected with the
+  // transport contracts and the caller's scopes. The query is
+  // fail-closed: a failed/unparseable describe refuses the request
+  // instead of falling back to this process's static registry list.
+  // Standalone writers answer describe from their own loaded
+  // registry, so the same path covers both modes.
+  async function loadTools() {
+    const d = await call(
+      command.parse({ action: "describe", op: "read", args: {} }),
+    );
+    check(!d.code, "describe failed");
+    const listed = new Map(
+      describedCatalogue.parse(d.data).actions.map((a) => [a.action, a]),
+    );
+    return toolList().flatMap((t) => {
+      const entry = listed.get(t.action);
+      if (
+        !entry ||
+        entry.tool !== t.tool ||
+        registry.get(t.action)?.scopes[kind] === undefined
+      )
+        return [];
+      return [{ ...t, access: entry.access }];
+    });
+  }
   let initialized = false,
     ready = false;
   async function emit(value: unknown) {
@@ -158,9 +184,10 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
         case "tools/list":
           check(ready);
           await respond({
-            tools: enabledTools.map((t) => ({
+            tools: (await loadTools()).map((t) => ({
               name: t.tool,
               inputSchema: z.toJSONSchema(t.shape),
+              annotations: { readOnlyHint: t.access === "read" },
             })),
           });
           break;
@@ -172,45 +199,11 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
                 arguments: z.unknown(),
               })
               .parse(q.params),
-            tool = byTool.get(params.name);
-          if (!tool) {
-            // External action (task 5.5): resolve through `describe`;
-            // only mcp-flagged externals in the caller's scope-filtered
-            // catalogue are callable, and writes require explicit op.
-            // No transport contract exists for externals, so nothing
-            // new is added to tools/list (task 1.6 model).
-            const d = await call(
-              command.parse({ action: "describe", op: "read", args: {} }),
-            );
-            check(!d.code);
-            const entry = describedCatalogue
-              .parse(d.data)
-              .actions.find((x) => x.tool === params.name);
-            check(entry);
-            const raw = z
-              .record(z.string(), z.string())
-              .parse(params.arguments ?? {});
-            const xop = raw["op"];
-            check(entry.access !== "write" || xop);
-            delete raw["op"];
-            for (const key of Object.keys(raw))
-              check(
-                entry.positional.includes(key) ||
-                  entry.flags.includes(key),
-              );
-            const r = await call(
-              command.parse({
-                action: entry.action,
-                op: xop ?? "read",
-                args: raw,
-              }),
-            );
-            await respond({
-              content: [{ type: "text", text: JSON.stringify(r.data) }],
-              isError: r.code !== 0,
-            });
-            break;
-          }
+            tool = (await loadTools()).find((t) => t.tool === params.name);
+          // No hidden fallback (task F2): a name the queried writer
+          // catalogue does not list under a transport contract is
+          // not callable through this front door.
+          check(tool, "unknown tool");
           const args = z
               .record(z.string(), z.string())
               .parse(tool.shape.parse(params.arguments ?? {})),
