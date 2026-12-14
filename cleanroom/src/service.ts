@@ -452,13 +452,22 @@ export function service(
     validate(cmd);
     const { db } = store,
       k = cmd.action,
-      a = cmd.args,
-      // HIGH3 / HIGH B: classify ONCE with the actual args
-      // (arg-dependent access, e.g. inbox --auto-ack, resolves here,
-      // not via reads({})); the frozen result threads via ctx.access
-      // to narrowed builtins, external wrappers and CoreOps so a
-      // stateful access callback cannot disagree on recompute.
-      write = registry.access(k, a) === "write";
+      a = cmd.args;
+    // HIGH3 / HIGH B: classify ONCE with the actual args
+    // (arg-dependent access, e.g. inbox --auto-ack, resolves here,
+    // not via reads({})); the frozen result threads via ctx.access
+    // to narrowed builtins, external wrappers and CoreOps so a
+    // stateful access callback cannot disagree on recompute.
+    // Fix-B2 follow-up: validate that single result fail-closed.
+    // Anything but exactly "read"/"write" (e.g. undefined from a
+    // missing return in a runtime extension callback) denies here,
+    // before the handler, without classifying again.
+    const classified = registry.access(k, a);
+    check(
+      classified === "read" || classified === "write",
+      "invalid access classification",
+    );
+    const write = classified === "write";
     let changed = false;
     let pending: CommittedEvent[] = [];
     const invoke = (): Data => {
@@ -472,7 +481,7 @@ export function service(
       // classification instead of recomputing access(args).
       const grant = registry.get(k)?.scopes[who.kind];
       check(
-        grant === "full" || (grant === "read-form" && !write),
+        grant === "full" || (grant === "read-form" && classified === "read"),
         who.kind === "view"
           ? "projection only"
           : who.kind === "adapter"

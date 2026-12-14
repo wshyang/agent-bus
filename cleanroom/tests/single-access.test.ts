@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { check, json, profile } from "../src/common.ts";
+import { check, hash, json, key, profile } from "../src/common.ts";
 import { defs, installRegistry, type CommandDef } from "../src/registry.ts";
 import { open } from "../src/storage.ts";
 import { service } from "../src/service.ts";
@@ -56,7 +56,43 @@ const def: CommandDef = {
     return { canWrite: ctx.access.canWrite, refused };
   },
 };
-installRegistry([...defs, def]);
+// Fix-B2 follow-up: a classifier whose actual-args path yields
+// undefined (a missing return in a runtime extension callback;
+// classifier objects reach the registry untyped at runtime, so
+// this shape is inexpressible statically and is installed via
+// Reflect.set as in identity.test). The single service-side
+// validation must deny it fail-closed for BOTH a full-grant
+// (session) caller and a read-form (view) caller, before the
+// handler runs, with exactly one classification per dispatch.
+// Catalogue reads with {} args keep the valid "read" guard path,
+// mirroring the stateful def above, so they never consume the
+// dispatch counter.
+let badCalls = 0;
+let badHandler = 0;
+const badDef: CommandDef = {
+  action: "probe.invalid",
+  owner: "builtin:work",
+  args: z.strictObject({ value: z.string().min(1).optional() }),
+  positional: ["value"],
+  access: "read",
+  modes: { standalone: true, managed: true },
+  scopes: {
+    owner: "full",
+    session: "full",
+    view: "read-form",
+    adapter: "read-form",
+  },
+  narrow: () => {
+    badHandler++;
+    return { reached: true };
+  },
+};
+Reflect.set(badDef, "access", (a: Readonly<Record<string, string>>) => {
+  if (a["value"] === undefined) return "read";
+  badCalls++;
+  return a["bogus"]; // absent at runtime: undefined, like a missing return
+});
+installRegistry([...defs, def, badDef]);
 
 test("stateful access callback cannot escalate a read classify (narrowed builtin)", () => {
   const { dir, root, issue, init } = lab();
@@ -114,4 +150,74 @@ test("stateful access callback cannot escalate a read classify (narrowed builtin
   assert.equal(pos.data["canWrite"], true);
   assert.deepEqual(pos.data["refused"], []);
   assert.ok(sqlCounts().pledge >= 1, "write dispatch pledges as before");
+});
+
+test("classifier yielding undefined is denied fail-closed, handler unreached (full and read-form)", () => {
+  const { dir, root, issue, init } = lab();
+  issue("a", "pi:x");
+  const rootTok = val(init, "root");
+  const prof = profile.parse(json(dir + "/a"));
+  const runInvalid = (token: string, op: string) => {
+    const s = open(root, rootTok, false);
+    try {
+      return service(
+        s,
+        {
+          root: prof.root,
+          token,
+          cmd: { action: "probe.invalid", op, args: { value: "boom" } },
+        },
+        { scope: 5000, total: 50000 },
+      );
+    } finally {
+      s.close();
+    }
+  };
+
+  // Full-grant (session) caller: invalid classification denies
+  // before the handler, classified exactly once, never recomputed.
+  const full = runInvalid(prof.token, "badfull");
+  assert.equal(badCalls, 1, "classified exactly once (full)");
+  assert.equal(badHandler, 0, "handler not reached (full)");
+  assert.notEqual(full.code, 0, JSON.stringify(full.data));
+  assert.match(
+    JSON.stringify(full.data),
+    /invalid access classification/,
+    JSON.stringify(full.data),
+  );
+
+  // Read-form (view) caller: seed the binding grant.view would
+  // write (grant.view itself is managed-only, so insert directly).
+  // Pre-fix, !write treated undefined as read and reached the
+  // handler; now the same single validation denies it.
+  const viewTok = key();
+  const seed = open(root, rootTok, false);
+  try {
+    seed.db
+      .prepare("INSERT INTO binding VALUES(?,?,?)")
+      .run(
+        hash(viewTok),
+        "probeview",
+        JSON.stringify({
+          project: "lab",
+          principal: "probeview",
+          kind: "view",
+          session: "",
+          inc: "",
+          package: "",
+          generation: "",
+        }),
+      );
+  } finally {
+    seed.close();
+  }
+  const view = runInvalid(viewTok, "badview");
+  assert.equal(badCalls, 2, "classified exactly once (read-form)");
+  assert.equal(badHandler, 0, "handler not reached (read-form)");
+  assert.notEqual(view.code, 0, JSON.stringify(view.data));
+  assert.match(
+    JSON.stringify(view.data),
+    /invalid access classification/,
+    JSON.stringify(view.data),
+  );
 });
