@@ -1,0 +1,142 @@
+import { z } from "zod";
+import { check, command, id, name, type Command } from "./common.ts";
+import { registry, type Kind } from "./registry.ts";
+
+// Kernel `describe` surface (task 5.5, design D9): managed front doors
+// never load extension code. They parse kernel/builtin argv against the
+// static catalogue; only an action missing there falls back to one
+// `describe` round trip, whose scope-filtered catalogue (caller's kind)
+// supplies the positional/flags mapping for external actions. The
+// daemon still validates every command against its loaded registry.
+export type Described = {
+  action: string;
+  positional: string[];
+  flags: string[];
+  access: "read" | "write";
+  tool?: string | undefined;
+};
+export const describedCatalogue = z.strictObject({
+  actions: z.array(
+    z.strictObject({
+      action: z.string(),
+      positional: z.array(z.string()),
+      flags: z.array(z.string()),
+      access: z.enum(["read", "write"]),
+      tool: z.string().optional(),
+    }),
+  ),
+});
+export function catalogueFor(kind: Kind): Described[] {
+  return registry
+    .all()
+    .filter((d) => d.scopes[kind] !== undefined)
+    .map((d) => ({
+      action: d.action,
+      positional: [...d.positional],
+      flags: [...(d.flags ?? [])],
+      access:
+        typeof d.access === "function" ? d.access({}) : d.access,
+      ...(d.mcp
+        ? { tool: d.mcp.tool ?? d.action.replaceAll(".", "_") }
+        : {}),
+    }));
+}
+// True when the static catalogue cannot parse this action, i.e. bin's
+// managed fallback must ask the daemon via `describe` first. Kernel and
+// builtin actions are static, so they never take that round trip.
+export function needsDescribe(action: string) {
+  return registry.get(action) === undefined;
+}
+const bools = ["json", "nested", "tui", "auto-ack", "allow-offline", "no-extensions"];
+export function mapArgv(
+  argv: string[],
+  catalogue: readonly Described[],
+): {
+  root: string | undefined;
+  file: string | undefined;
+  out: string | undefined;
+  noExtensions: boolean;
+  cmd: Command;
+} | undefined {
+  // Pass 1: leading positionals (action tokens), skipping flag values.
+  const lead: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const x = argv[i] ?? "";
+    if (x === "--") {
+      lead.push(...argv.slice(i + 1));
+      break;
+    }
+    if (!x.startsWith("--")) {
+      lead.push(x);
+      continue;
+    }
+    const [k = "", ...rest] = x.slice(2).split("=");
+    if (!rest.length && !bools.includes(k)) i++;
+  }
+  const first = lead[0],
+    second = lead[1];
+  if (!first) return undefined;
+  const candidates = [
+    ...(second ? [`${first}.${second}`] : []),
+    first,
+  ];
+  const def = catalogue.find((d) => candidates.includes(d.action));
+  if (!def) return undefined;
+  const consumed = candidates[0] === def.action && second ? 2 : 1;
+  // Pass 2: full scan with the resolved def's boolean flags.
+  const opts: Record<string, string> = {},
+    pos: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const x = argv[i] ?? "";
+    if (x === "--") {
+      pos.push(...argv.slice(i + 1));
+      break;
+    }
+    if (!x.startsWith("--")) {
+      pos.push(x);
+      continue;
+    }
+    const [k = "", ...rest] = x.slice(2).split("=");
+    name.parse(k);
+    check(!Object.hasOwn(opts, k), "duplicate option");
+    let v: string | undefined;
+    if (rest.length) v = rest.join("=");
+    else if (bools.includes(k)) v = "true";
+    else if (
+      def.flags.includes(k) &&
+      (argv[i + 1] === undefined || (argv[i + 1] ?? "").startsWith("--"))
+    )
+      v = "true";
+    else v = argv[++i];
+    check(v, "missing option");
+    opts[k] = v;
+  }
+  function take(k: string) {
+    const v = opts[k];
+    delete opts[k];
+    return v;
+  }
+  const root = take("root"),
+    file = take("profile"),
+    out = take("out"),
+    op = take("op") ?? id();
+  take("json");
+  const noExtensions = take("no-extensions") === "true";
+  for (const k of Object.keys(opts))
+    check(
+      def.positional.includes(k) || def.flags.includes(k),
+      "unsupported flag " + k,
+    );
+  for (const v of pos.slice(consumed)) {
+    const field = def.positional.find((f) => !Object.hasOwn(opts, f));
+    check(field, "unexpected argument");
+    opts[field ?? ""] = v;
+  }
+  return {
+    root,
+    file,
+    out,
+    noExtensions,
+    cmd: command.parse({ action: def.action, op, args: opts }),
+  };
+}

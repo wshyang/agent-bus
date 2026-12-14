@@ -6,8 +6,10 @@ import { parse, forms, validate } from "../src/commands.ts";
 import {
   allowUnpinned,
   check,
+  command,
   fail,
   error,
+  id,
   key,
   save,
   hash,
@@ -23,6 +25,7 @@ import { credentials, init, open, repair, inspect } from "../src/storage.ts";
 import { service, serviceWait } from "../src/service.ts";
 import { daemon, rpc } from "../src/wire.ts";
 import { mcp } from "../src/mcp.ts";
+import { describedCatalogue, mapArgv } from "../src/describe.ts";
 import {
   extensionHome,
   inspectStagedDir,
@@ -222,8 +225,28 @@ async function run() {
     preloaded = credentials(p, f, entry, false);
     if (preloaded.mode === "standalone") await ensureLoaded();
   }
-  const parsed = parse(argv),
-    cmd = parsed.cmd,
+  let describedCmd: Command | undefined;
+  let parsed: ReturnType<typeof parse>;
+  try {
+    parsed = parse(argv);
+  } catch (e) {
+    // Managed external action (task 5.5): static parse cannot know it;
+    // ask the daemon for the scope-filtered catalogue via `describe`
+    // and map argv positionals from that. Kernel/builtin actions are
+    // static, so they never reach this fallback (no round trip).
+    if (!preloaded || preloaded.mode !== "managed") throw e;
+    const r = await rpc(
+      preloaded,
+      command.parse({ action: "describe", op: id(), args: {} }),
+    );
+    const em = r.data["error"];
+    check(!r.code, typeof em === "string" ? em : "describe failed");
+    const mapped = mapArgv(argv, describedCatalogue.parse(r.data).actions);
+    if (!mapped) throw e;
+    describedCmd = mapped.cmd;
+    parsed = mapped;
+  }
+  const cmd = parsed.cmd,
     a = cmd.args,
     k = cmd.action;
   if (k === "init")
@@ -250,7 +273,9 @@ async function run() {
   // before parse; the local actions (mcp) load lazily here.
   async function call(command: Command) {
     if (c.mode !== "managed") await ensureLoaded();
-    validate(command);
+    // Describe-mapped externals validate daemon-side against the
+    // loaded registry; static validation would refuse them here.
+    if (command !== describedCmd) validate(command);
     if (c.mode === "managed") return rpc(c, command);
     if (command.action === "wait")
       // Kernel wait (4.1), standalone: fresh store per snapshot (no DB

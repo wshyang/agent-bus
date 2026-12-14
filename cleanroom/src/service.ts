@@ -1,4 +1,5 @@
 import { hub } from "./hub.ts";
+import { catalogueFor } from "./describe.ts";
 import {
   mkdirSync,
   existsSync,
@@ -257,6 +258,18 @@ function execute(store: Store, c: Context): Data {
       return { events: audit(store, c) };
     case "peers":
       return { peers: list(c) };
+    case "describe":
+      // Kernel read (task 5.5): scope-filtered catalogue so managed
+      // front doors can map external argv without loading extensions.
+      return {
+        actions: catalogueFor(who.kind).map((d) => ({
+          action: d.action,
+          positional: d.positional,
+          flags: d.flags,
+          access: d.access,
+          ...(d.tool ? { tool: d.tool } : {}),
+        })),
+      };
     case "extensions.status": {
       // Kernel read (task 5.4): the writer process's own load report.
       // Scope permits session by catalogue default (as trust.project),

@@ -9,6 +9,7 @@ import {
 } from "./common.ts";
 import { lines } from "./wire.ts";
 import { registry, type CommandDef, type Kind } from "./registry.ts";
+import { describedCatalogue } from "./describe.ts";
 import { once } from "node:events";
 // Transport contracts (task 1.6/H1): the registry derives which actions
 // are MCP tools and their tool -> action mapping; the specs below derive
@@ -172,7 +173,44 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
               })
               .parse(q.params),
             tool = byTool.get(params.name);
-          check(tool);
+          if (!tool) {
+            // External action (task 5.5): resolve through `describe`;
+            // only mcp-flagged externals in the caller's scope-filtered
+            // catalogue are callable, and writes require explicit op.
+            // No transport contract exists for externals, so nothing
+            // new is added to tools/list (task 1.6 model).
+            const d = await call(
+              command.parse({ action: "describe", op: "read", args: {} }),
+            );
+            check(!d.code);
+            const entry = describedCatalogue
+              .parse(d.data)
+              .actions.find((x) => x.tool === params.name);
+            check(entry);
+            const raw = z
+              .record(z.string(), z.string())
+              .parse(params.arguments ?? {});
+            const xop = raw["op"];
+            check(entry.access !== "write" || xop);
+            delete raw["op"];
+            for (const key of Object.keys(raw))
+              check(
+                entry.positional.includes(key) ||
+                  entry.flags.includes(key),
+              );
+            const r = await call(
+              command.parse({
+                action: entry.action,
+                op: xop ?? "read",
+                args: raw,
+              }),
+            );
+            await respond({
+              content: [{ type: "text", text: JSON.stringify(r.data) }],
+              isError: r.code !== 0,
+            });
+            break;
+          }
           const args = z
               .record(z.string(), z.string())
               .parse(tool.shape.parse(params.arguments ?? {})),

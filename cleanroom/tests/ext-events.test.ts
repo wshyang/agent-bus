@@ -384,7 +384,8 @@ async function exerciseNotify(t: TestContext, mode: string) {
   assert.ok(lines().includes("reg:claude:y"));
   call("b", "listen", "on");
 
-  if (mode === "standalone") {
+  // External actions run in both modes (managed via describe, 5.5).
+  {
     const pinged = raw("a", ["nt", "ping", "x"]);
     assert.equal(pinged["pinged"], "x");
     assert.ok(lines().includes("mail:emit1:peer1"));
@@ -393,9 +394,6 @@ async function exerciseNotify(t: TestContext, mode: string) {
     const failed = run("a", ["nt", "failafteremit"], 2);
     assert.match(JSON.stringify(failed), /boom after emit/);
     assert.equal(lines().length, before, "rollback drops buffered emits");
-  } else {
-    const refused = run("a", ["nt", "ping", "x"], 2);
-    assert.match(JSON.stringify(refused), /unsupported/);
   }
 
   const sent = raw("a", ["send", "@b", "hello"]);
