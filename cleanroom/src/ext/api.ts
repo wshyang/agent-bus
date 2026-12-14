@@ -15,8 +15,7 @@ export type Capability =
   | "peers.read" // external-grantable
   | "core.write"
   | "events.gate"
-  | "view"
-  | "privileged"; // builtin-only
+  | "view";
 
 export interface Manifest {
   // extension.json
@@ -41,7 +40,7 @@ export interface Log {
 
 // A command definition as an extension registers it: the registry def
 // minus kernel-owned fields, with the handler receiving the published
-// CommandContext instead of the privileged draft.
+// CommandContext instead of the raw kernel draft.
 export type ExtensionCommandDef<
   A extends z.ZodType<Readonly<Record<string, string | undefined>>> =
     z.ZodType<Readonly<Record<string, string | undefined>>>,
@@ -87,7 +86,6 @@ export interface CommandContext<Own = unknown> {
   readonly mail?: MailOps; // "mail.send" / "mail.read"
   readonly own?: OwnState<Own>; // "state.own"
   readonly core?: CoreOps; // "core.write": builtin-only
-  readonly privileged?: PrivilegedDraft; // OJ5 escape hatch, removed in 5.12
   emit<E extends NotifyEvent>(event: E, payload: NotifyPayload[E]): void;
   fail(message: string, code?: number): never;
 }
@@ -207,10 +205,6 @@ export interface CoreOps {
   };
   hint(target: string, ref: string): void;
 }
-
-// Temporary OJ5 escape hatch (tasks 1.4/5.12): today's raw handler
-// context, builtin-only, deleted before phase-1 exit.
-export type PrivilegedDraft = Readonly<Record<string, unknown>>;
 
 export type GateEvent = "command.before" | "mail.before_send";
 export type NotifyEvent =
