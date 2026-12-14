@@ -15,31 +15,27 @@ import {
   sid,
   result,
   file,
-  bounded,
+  fail,
   type Reply,
   type Data,
 } from "./common.ts";
 import { transaction, type Store } from "./storage.ts";
 import {
-  ack,
   identity,
   decode,
   empty,
-  findMail,
   human,
   live,
-  read,
   required,
   resolve,
-  send,
   verified,
   type Binding,
   type Context,
   type Peer,
 } from "./domain.ts";
 import { reads, validate } from "./commands.ts";
+import { registry } from "./registry.ts";
 import { observe } from "./observation.ts";
-import { work } from "./work.ts";
 const scope = (store: Store, token: string, project: string): Binding => {
   if (hash(token) === store.m.operator)
     return {
@@ -194,6 +190,12 @@ function audit(store: Store, c: Context) {
     );
 }
 function execute(store: Store, c: Context): Data {
+  // Builtin actions (task 1.4): handler attached to the registry def,
+  // receiving today's Context via the privileged escape hatch. Each
+  // builtin handler carries its own session-required gate where the
+  // old switch had one (context/model.set/tasks.verify had none).
+  const def = registry.get(c.cmd.action);
+  if (def?.handler) return def.handler(c, c.cmd.args);
   const { s, cmd, at, who } = c,
     a = cmd.args,
     k = cmd.action;
@@ -270,38 +272,6 @@ function execute(store: Store, c: Context): Data {
       human(c);
       s.trust = z.enum(["on", "off"]).parse(a["state"]) === "on";
       return { trust: s.trust };
-    case "model.set": {
-      human(c);
-      const p = resolve(s, a["session"] ?? "");
-      check(
-        p.id.startsWith("pi:") && live(p, at) && !p.nested,
-        "unsupported model target",
-      );
-      p.desired = name.parse(a["model"]);
-      return { generation: ++p.generation };
-    }
-    case "context.create":
-    case "stage-artifact": {
-      const body = bounded(a["body"] ?? "", 8192),
-        ref = hash(k + "\n" + body);
-      if (!s.artifacts.some((x) => x.id === ref))
-        s.artifacts.push({
-          id: ref,
-          kind: k,
-          body,
-          author: who.session || "operator",
-        });
-      return { id: ref };
-    }
-    case "context.show": {
-      const x = s.artifacts.find((t) => t.id === a["id"]);
-      check(x && hash(x.kind + "\n" + x.body) === x.id);
-      return x;
-    }
-    case "context.list":
-      return { items: s.artifacts.map((x) => x.id) };
-    case "tasks.verify":
-      return work(c);
   }
   const p = required(c);
   switch (k) {
@@ -335,16 +305,6 @@ function execute(store: Store, c: Context): Data {
     case "quota.resume":
       p.paused = k === "quota.pause";
       return { paused: p.paused };
-    case "send":
-    case "post":
-    case "reply":
-      return send(c, a);
-    case "ack":
-      return ack(c, findMail(c));
-    case "inbox":
-    case "board":
-    case "thread":
-      return read(c);
     case "attest.mint":
       check(who.kind === "adapter");
       s.proofs = s.proofs.filter((x) => x.expires > at);
@@ -356,54 +316,8 @@ function execute(store: Store, c: Context): Data {
         fingerprint: digest.parse(a["fingerprint"]),
       });
       return { expires: at + 10000 };
-    case "block.add":
-    case "block.remove":
-    case "block.list":
-    case "allowlist.list":
-    case "allowlist.add":
-    case "allowlist.set":
-    case "allowlist.remove":
-    case "allowlist.off":
-    case "trust.add":
-    case "trust.deny":
-    case "trust.revoke":
-    case "trust.list": {
-      if (k === "allowlist.off") p.allow = null;
-      else if (!k.endsWith(".list")) {
-        const sender = sid.parse(a["sender"]);
-        if (k.startsWith("block"))
-          p.block =
-            k === "block.add"
-              ? [...new Set([...p.block, sender])]
-              : p.block.filter((x) => x !== sender);
-        else if (k.startsWith("allowlist"))
-          p.allow =
-            k === "allowlist.set"
-              ? [sender]
-              : k === "allowlist.add"
-                ? [...new Set([...(p.allow ?? []), sender])]
-                : (p.allow ?? []).filter((x) => x !== sender);
-        else {
-          const t = resolve(s, sender);
-          p.trust = p.trust.filter((x) => x !== t.inc);
-          p.deny = p.deny.filter((x) => x !== sender);
-          if (k === "trust.add") {
-            check(live(t, at));
-            p.trust.push(t.inc);
-          }
-          if (k === "trust.deny") p.deny.push(sender);
-        }
-      }
-      return {
-        block: p.block,
-        allow: p.allow,
-        trust: p.trust,
-        deny: p.deny,
-        project: s.trust,
-      };
-    }
     default:
-      return work(c);
+      return fail("unsupported profile");
   }
 }
 function flush({ db, m }: Store) {

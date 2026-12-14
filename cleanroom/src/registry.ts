@@ -4,9 +4,18 @@
 // shape set. Equality with those frozen literals is asserted in
 // tests/registry-snapshot.test.ts; src/service.ts and src/mcp.ts
 // still carry their own copies until steps 1.5-1.6 replace them.
+// Builtin handlers are attached per-def below (task 1.4); kernel
+// handlers stay in src/service.ts:execute.
 import { z } from "zod";
 import type { Data } from "./common.ts";
-import type { Context } from "./domain.ts";
+import type { Context, PrivilegedHandler } from "./domain.ts";
+import { handlers as messagingHandlers } from "./builtin/messaging.ts";
+import { handlers as trustHandlers } from "./builtin/trust.ts";
+import { handlers as workHandlers } from "./builtin/work.ts";
+import { handlers as leaderHandlers } from "./builtin/leader.ts";
+import { handlers as contextHandlers } from "./builtin/context.ts";
+import { handlers as usageHandlers } from "./builtin/usage.ts";
+import { handlers as modelHandlers } from "./builtin/model.ts";
 
 export type Kind = "owner" | "session" | "adapter" | "view";
 export type Access = "read" | "write";
@@ -34,7 +43,7 @@ export interface CommandDef<
   scopes: Partial<Record<Kind, ScopeGrant>>;
   mcp?: { tool?: string; description: string }; // tool defaults to action with dots -> underscores
   cli?: { group?: string; summary?: string }; // group defaults to the action prefix before "."
-  handler?(ctx: Context, args: z.infer<A>): Data; // sync; attached per-def in step 1.4 (service switch is live until then)
+  handler?(ctx: Context, args: z.infer<A>): Data; // sync; builtin handlers attached per-def in step 1.4 via the privileged escape hatch
 }
 export interface Registry {
   get(action: string): CommandDef | undefined;
@@ -944,6 +953,21 @@ export const defs: readonly CommandDef[] = [
     scopes: { owner: "full", session: "full" },
   },
 ];
+
+// Task 1.4: attach each builtin's handler (OJ5 privileged Context) to its defs.
+const builtinHandlers: Record<string, PrivilegedHandler> = {
+  ...messagingHandlers,
+  ...trustHandlers,
+  ...workHandlers,
+  ...leaderHandlers,
+  ...contextHandlers,
+  ...usageHandlers,
+  ...modelHandlers,
+};
+for (const d of defs) {
+  const h = builtinHandlers[d.action];
+  if (h) d.handler = h;
+}
 
 function resolveAccess(def: CommandDef, args: Args): Access {
   return typeof def.access === "function" ? def.access(args) : def.access;
