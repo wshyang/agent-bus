@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, openSync, readFileSync } from "node:fs";
-import { connect, createServer } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,6 +27,7 @@ test(
   async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "attest-"));
     const path = join(dir, "s.sock");
+    let connectorPid: number | undefined;
     const result = new Promise<string>((resolve, reject) => {
       const onSock = (sock: import("node:net").Socket) => {
         const child = spawn(bin, [], {
@@ -59,11 +60,22 @@ test(
       const server = createServer(onSock);
       t.after(() => server.close());
       server.listen(path, () => {
-        const client = connect(path);
-        t.after(() => client.destroy());
+        // H4: the connector is a distinct process, not this test process.
+        const connector = spawn(
+          process.execPath,
+          [
+            "-e",
+            `const {connect}=require("net");const s=connect(${JSON.stringify(path)});setTimeout(()=>{},8000);`,
+          ],
+          { stdio: ["ignore", "ignore", "ignore"] },
+        );
+        connectorPid = connector.pid;
+        t.after(() => connector.kill());
       });
     });
-    assert.equal(Number(await result), process.pid);
+    const reported = Number(await result);
+    assert.equal(reported, connectorPid);
+    assert.notEqual(reported, process.pid);
   },
 );
 

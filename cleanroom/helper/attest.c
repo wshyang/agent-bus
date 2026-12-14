@@ -11,7 +11,8 @@
  * Linux (prebuilt deferred): SO_PEERCRED connect-time snapshot. SO_PEERPIDFD
  * is not probed here: a pidfd cannot cross to the daemon via stdout, so any
  * pidfd use belongs to the daemon wiring (task 3.2), not this helper.
- * See README.md. Not wired into the daemon yet.
+ * See README.md. Wired into the daemon by src/identity.ts (task 3.2); a
+ * matching SHA256SUMS checksum is byte-integrity only, not provenance.
  */
 #include <errno.h>
 #include <stdio.h>

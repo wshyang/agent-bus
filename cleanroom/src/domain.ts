@@ -168,9 +168,20 @@ export const identity = z.strictObject({
   generation: text,
 });
 export type Binding = z.infer<typeof identity>;
+// Kernel identity result (design D3): frozen, built only in identity.ts
+// from OS start-time + connect attestation. Never settable by request data
+// or by an extension op.
+export type Caller = Readonly<{
+  principal: string;
+  kind: Binding["kind"];
+  project: string;
+  session: string;
+  verified: boolean;
+}>;
 export type Context = {
   s: State;
   who: Binding;
+  caller: Caller;
   me: Peer | undefined;
   at: number;
   cmd: Command;
