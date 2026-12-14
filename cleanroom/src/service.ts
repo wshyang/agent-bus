@@ -408,15 +408,33 @@ export function service(
       if (who.session && me && me.id === who.session)
         backfillStart(me, k);
       const caller = callerOf(who, me, attestedPid, store.m.mode);
-      if (who.session)
+      if (who.session) {
         check(
           me &&
             me.id === who.session &&
             !me.stopped &&
             caller.verified &&
-            (k === "heartbeat" || live(me, at)),
+            verified(me),
           "stale binding",
         );
+        if (who.kind === "session") {
+          // Ticket 11 (task 2.4): any verified request is a heartbeat for
+          // pull clients. Persisted immediately because reads (the pull
+          // path) never persist `s` below. Adapters keep the explicit
+          // heartbeat command instead.
+          if (me && me.seen !== at) {
+            me.seen = at;
+            db.prepare("UPDATE project SET body=? WHERE name=?").run(
+              JSON.stringify(s),
+              who.project,
+            );
+          }
+        } else
+          check(
+            me && (k === "heartbeat" || live(me, at)),
+            "stale binding",
+          );
+      }
       const fingerprint = hash(
         JSON.stringify([
           1,
