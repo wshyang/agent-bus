@@ -6,11 +6,16 @@
 // the registry. Every failure skips only its extension (named in
 // the load report); the kernel and builtins always load.
 import {
+  chmodSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +26,7 @@ import {
   digest,
   fail,
   hash,
+  id,
   json,
   modeOk,
   uidOk,
@@ -501,33 +507,188 @@ function doKernelOnly(): LoadReport {
 }
 
 let current: Promise<LoadReport> | undefined;
+let resolvedReport: LoadReport | undefined;
+function tracked(p: Promise<LoadReport>): Promise<LoadReport> {
+  return p.then((r) => {
+    resolvedReport = r;
+    return r;
+  });
+}
+
+// Load status for the kernel read (task 5.4): the report of the load
+// this writer process performed, once it has settled.
+export function loadReport(): LoadReport | undefined {
+  return resolvedReport;
+}
 
 export function loadExtensions(
   mode: "standalone" | "managed",
   home?: string,
 ): Promise<LoadReport> {
-  current ??= doLoad(mode, home).catch((e: unknown) => ({
-    entries: [
-      entry("<loader>", "external", "skipped", `loader failed: ${reasonOf(e)}`),
-    ],
-    commands: registry.all().length,
-  }));
+  current ??= tracked(
+    doLoad(mode, home).catch((e: unknown) => ({
+      entries: [
+        entry("<loader>", "external", "skipped", `loader failed: ${reasonOf(e)}`),
+      ],
+      commands: registry.all().length,
+    })),
+  );
   return current;
 }
 
 // --no-extensions (front door, design D5): kernel defs only.
 export function loadKernelOnly(): Promise<LoadReport> {
-  current ??= Promise.resolve().then(() => {
-    try {
-      return doKernelOnly();
-    } catch (e) {
-      return {
-        entries: [
-          entry("<loader>", "external", "skipped", `loader failed: ${reasonOf(e)}`),
-        ],
-        commands: registry.all().length,
-      };
-    }
-  });
+  current ??= tracked(
+    Promise.resolve().then(() => {
+      try {
+        return doKernelOnly();
+      } catch (e) {
+        return {
+          entries: [
+            entry("<loader>", "external", "skipped", `loader failed: ${reasonOf(e)}`),
+          ],
+          commands: registry.all().length,
+        };
+      }
+    }),
+  );
   return current;
+}
+
+// Front-door operator group (task 5.4, design D7): local edits to the
+// operator home only. These helpers read/validate manifests and
+// settings; they never import or execute staged code.
+export function extensionHome(): string {
+  return resolveHome(undefined);
+}
+
+function homeWritable(home: string): void {
+  try {
+    const st = lstatSync(home);
+    check(st.isDirectory() && uidOk(st.uid) && modeOk(st.mode), "extension home is not same-UID owner-only");
+    return;
+  } catch (e) {
+    if (e instanceof Error && e.message === "extension home is not same-UID owner-only") throw e;
+  }
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  chmodSync(home, 0o700);
+  const st = lstatSync(home);
+  check(st.isDirectory() && uidOk(st.uid) && modeOk(st.mode), "extension home is not same-UID owner-only");
+}
+
+export function readSettingsEntries(home: string): string[] {
+  if (!existsSync(home)) return [];
+  check(safeDir(home), "extension home is not same-UID owner-only");
+  const settingsPath = join(home, "settings.json");
+  if (!existsSync(settingsPath)) return [];
+  return [...settingsSchema.parse(json(settingsPath)).extensions];
+}
+
+export function writeSettingsEntries(
+  home: string,
+  entries: readonly string[],
+): void {
+  homeWritable(home);
+  const tmp = join(home, `settings.json.${id()}`);
+  writeFileSync(tmp, JSON.stringify({ extensions: [...entries] }), {
+    mode: 0o600,
+    flag: "wx",
+  });
+  renameSync(tmp, join(home, "settings.json"));
+}
+
+export type StagedInfo = {
+  name: string;
+  version: string;
+  apiVersion: number;
+  digest: string;
+  capabilities: readonly string[];
+  files: Readonly<Record<string, string>>;
+  entry: string;
+  requires: readonly string[];
+};
+
+// Validate a staged (or to-be-staged) external dir: manifest schema
+// and checks, exact contents, file digests. The digest pin is the
+// sha256 of the extension.json bytes, as at load.
+export function inspectStagedDir(dir: string): StagedInfo {
+  const st = lstatSync(dir);
+  check(st.isDirectory() && uidOk(st.uid), "staged dir missing or unsafe");
+  const raw = readFileSync(join(dir, "extension.json"));
+  const pin = hash(raw);
+  const jsonText: unknown = JSON.parse(
+    new TextDecoder("utf8", { fatal: true }).decode(raw),
+  );
+  const manifest = checkManifest(manifestSchema.parse(jsonText));
+  const present = readdirSync(dir).sort();
+  const expected = ["extension.json", ...Object.keys(manifest.files)].sort();
+  check(
+    JSON.stringify(present) === JSON.stringify(expected),
+    "staged dir contents differ from manifest files",
+  );
+  for (const [p, want] of Object.entries(manifest.files)) {
+    const fst = lstatSync(join(dir, p));
+    check(
+      fst.isFile() && uidOk(fst.uid) && fst.size <= MAX_FILE_BYTES,
+      `unsafe staged file: ${p}`,
+    );
+    check(hash(readFileSync(join(dir, p))) === want, `digest mismatch: ${p}`);
+  }
+  return {
+    name: manifest.name,
+    version: manifest.version,
+    apiVersion: manifest.apiVersion,
+    digest: pin,
+    capabilities: manifest.capabilities,
+    files: manifest.files,
+    entry: manifest.entry,
+    requires: manifest.requires ?? [],
+  };
+}
+
+export function stagedPins(home: string, name: string): string[] {
+  const base = join(home, "extensions", name);
+  if (!existsSync(base)) return [];
+  return readdirSync(base)
+    .filter((p) => digest.safeParse(p).success)
+    .sort();
+}
+
+export function stagedExternals(
+  home: string,
+): { name: string; digest: string }[] {
+  const base = join(home, "extensions");
+  if (!existsSync(base)) return [];
+  const out: { name: string; digest: string }[] = [];
+  for (const name of readdirSync(base).sort())
+    for (const pin of stagedPins(home, name)) out.push({ name, digest: pin });
+  return out;
+}
+
+// Copy a validated source dir into the operator home at its digest
+// pin (0500 dir, 0400 files), refusing to overwrite an existing pin.
+export function stageExternal(
+  source: string,
+  home: string,
+): { name: string; digest: string; path: string } {
+  const info = inspectStagedDir(source);
+  homeWritable(home);
+  const base = join(home, "extensions", info.name);
+  if (!existsSync(base)) mkdirSync(base, { recursive: true, mode: 0o700 });
+  const dest = join(base, info.digest);
+  check(!existsSync(dest), "already staged at digest");
+  const tmp = join(base, `.tmp-${id()}`);
+  mkdirSync(tmp, { mode: 0o700 });
+  try {
+    writeFileSync(join(tmp, "extension.json"), readFileSync(join(source, "extension.json")), { mode: 0o400, flag: "wx" });
+    for (const p of Object.keys(info.files))
+      writeFileSync(join(tmp, p), readFileSync(join(source, p)), { mode: 0o400, flag: "wx" });
+    check(inspectStagedDir(tmp).digest === info.digest, "digest mismatch");
+    chmodSync(tmp, 0o500);
+    renameSync(tmp, dest);
+  } catch (e) {
+    rmSync(tmp, { recursive: true, force: true });
+    throw e;
+  }
+  return { name: info.name, digest: info.digest, path: dest };
 }

@@ -92,6 +92,14 @@ export function parse(argv: string[]) {
     "daemon.status": "",
     mcp: "",
     wait: "timeout parent",
+    // Front-door operator group (task 5.4): local commands handled in
+    // bin/bus.ts, not registry actions. extensions.status stays a
+    // registry (kernel read) command resolved via forms below.
+    "extensions.list": "",
+    "extensions.inspect": "path",
+    "extensions.stage": "path",
+    "extensions.enable": "target",
+    "extensions.disable": "target",
   };
   const fields =
     (Object.hasOwn(local, action)

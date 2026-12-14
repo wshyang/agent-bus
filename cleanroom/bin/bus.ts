@@ -17,12 +17,23 @@ import {
   type Profile,
   type Command,
   type Reply,
+  type Data,
 } from "../src/common.ts";
 import { credentials, init, open, repair, inspect } from "../src/storage.ts";
 import { service, serviceWait } from "../src/service.ts";
 import { daemon, rpc } from "../src/wire.ts";
 import { mcp } from "../src/mcp.ts";
-import { loadExtensions, loadKernelOnly } from "../src/ext/load.ts";
+import {
+  extensionHome,
+  inspectStagedDir,
+  loadExtensions,
+  loadKernelOnly,
+  readSettingsEntries,
+  stageExternal,
+  stagedExternals,
+  stagedPins,
+  writeSettingsEntries,
+} from "../src/ext/load.ts";
 process.umask(0o077);
 const entry = realpathSync(fileURLToPath(import.meta.url));
 function output(r: Reply) {
@@ -30,6 +41,98 @@ function output(r: Reply) {
     JSON.stringify(r.data) + "\n",
   );
   process.exitCode = r.code;
+}
+// Front-door operator group (task 5.4, design D7): local commands
+// editing only $AGENT_BUS_TS_HOME. Not registry actions, so no RPC,
+// MCP or supervisor path reaches them; bin/bus.ts gates them to
+// owner-kind profiles before this runs. Staged code is validated
+// (manifest/digests), never imported or executed here.
+const EXT_NOTE =
+  "Standalone: takes effect on next invocation. Managed: takes effect at next daemon start (new daemon generation); the running daemon keeps its loaded catalogue.";
+function extensionsGroup(k: string, a: Record<string, string>): Data {
+  const home = extensionHome();
+  if (k === "extensions.list") {
+    const entries = readSettingsEntries(home).map((raw) => {
+      const toggle = /^([+-])builtin:([a-z][a-z0-9-]*)$/.exec(raw);
+      if (toggle)
+        return {
+          entry: raw,
+          name: `builtin:${toggle[2]}`,
+          kind: "builtin",
+          enabled: toggle[1] === "+",
+        };
+      const pinned = /^([a-z][a-z0-9.-]*)@([0-9a-f]{64})$/.exec(raw);
+      if (pinned)
+        return {
+          entry: raw,
+          name: pinned[1] ?? "",
+          kind: "external",
+          digest: pinned[2] ?? "",
+          enabled: true,
+        };
+      if (/^[a-z][a-z0-9.-]*$/.test(raw))
+        return { entry: raw, name: raw, kind: "external", enabled: true, pinned: false };
+      return { entry: raw.slice(0, 128), error: "malformed settings entry" };
+    });
+    return { home, entries, staged: stagedExternals(home) };
+  }
+  if (k === "extensions.inspect") {
+    check(a["path"], "path required");
+    const info = inspectStagedDir(a["path"] ?? "");
+    return {
+      path: a["path"],
+      name: info.name,
+      version: info.version,
+      apiVersion: info.apiVersion,
+      digest: info.digest,
+      entry: info.entry,
+      requires: [...info.requires],
+      capabilities: [...info.capabilities],
+      files: info.files,
+      warning:
+        "Trusted local code only. Runs inside the bus writer with your user's permissions. No isolation.",
+    };
+  }
+  if (k === "extensions.stage") {
+    check(a["path"], "path required");
+    const r = stageExternal(a["path"] ?? "", home);
+    return { name: r.name, digest: r.digest, path: r.path };
+  }
+  // enable | disable <target>: builtin:<name> or <name>[@<sha256>].
+  const target = a["target"] ?? "";
+  const enabled = k === "extensions.enable";
+  const entries = readSettingsEntries(home);
+  const builtin = /^builtin:([a-z][a-z0-9-]*)$/.exec(target);
+  if (builtin) {
+    const name = `builtin:${builtin[1]}`;
+    const kept = entries.filter(
+      (e) => e !== `+${name}` && e !== `-${name}`,
+    );
+    kept.push(`${enabled ? "+" : "-"}${name}`);
+    writeSettingsEntries(home, kept);
+    return { name, kind: "builtin", enabled, changed: kept.length !== entries.length || kept.some((e, i) => entries[i] !== e), note: EXT_NOTE };
+  }
+  const pinned = /^([a-z][a-z0-9.-]*)@([0-9a-f]{64})$/.exec(target);
+  const plain = /^([a-z][a-z0-9.-]*)$/.exec(target);
+  check(pinned || plain, "invalid extension target");
+  const name = (pinned ?? plain)?.[1] ?? "";
+  const isForName = (e: string) =>
+    e === name || e.startsWith(`${name}@`);
+  if (!enabled) {
+    const kept = entries.filter((e) => !isForName(e));
+    writeSettingsEntries(home, kept);
+    return { name, kind: "external", enabled, changed: kept.length !== entries.length, note: EXT_NOTE };
+  }
+  let pin = pinned?.[2] ?? "";
+  if (!pin) {
+    const pins = stagedPins(home, name);
+    check(pins.length === 1, "pin required: stage the extension or pass name@<sha256>");
+    pin = pins[0] ?? "";
+  }
+  const kept = entries.filter((e) => !isForName(e));
+  kept.push(`${name}@${pin}`);
+  writeSettingsEntries(home, kept);
+  return { name, kind: "external", enabled, digest: pin, changed: true, note: EXT_NOTE };
 }
 async function body() {
   const parts: Buffer[] = [];
@@ -132,6 +235,16 @@ async function run() {
     return output({
       code: 0,
       data: { mode: inspect(p).mode, root: c.root, informational: true },
+    });
+  if (k.startsWith("extensions.") && k !== "extensions.status")
+    // Front-door operator group (task 5.4): owner-kind profiles only;
+    // handled locally in both modes, never routed to call()/RPC.
+    return output({
+      code: 0,
+      data: (() => {
+        check(c.kind === "owner", "operator required");
+        return extensionsGroup(k, a);
+      })(),
     });
   // ensureLoaded() above is idempotent: standalone already loaded
   // before parse; the local actions (mcp) load lazily here.
