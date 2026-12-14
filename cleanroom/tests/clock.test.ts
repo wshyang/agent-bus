@@ -76,6 +76,7 @@ function ctx(s: State, me: Peer, clock: Clock): CommandContext {
     owner: "builtin:leader",
     mode: "standalone",
     capabilities: ["core.write"],
+    write: true,
   }).context;
 }
 function fails(fn: () => unknown, code: number) {

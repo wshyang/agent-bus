@@ -46,7 +46,7 @@ import {
   type Peer,
 } from "./domain.ts";
 import { backfillStart, callerOf, captureStart } from "./identity.ts";
-import { reads, validate } from "./commands.ts";
+import { validate } from "./commands.ts";
 import {
   deliverCommitted,
   runGates,
@@ -242,6 +242,7 @@ function execute(store: Store, c: Context): Data {
       mode: store.m.mode,
       root: store.rootDir,
       capabilities: BUILTIN_CAPABILITIES[def.owner] ?? [],
+      write: registry.access(c.cmd.action, c.cmd.args) === "write",
     });
     c.emitted = built.emitted;
     const out = def.narrow(built.context, c.cmd.args, c.cmd.action);
@@ -449,7 +450,9 @@ export function service(
     const { db } = store,
       k = cmd.action,
       a = cmd.args,
-      write = !reads.has(k) || a["auto-ack"] === "true";
+      // HIGH3: classify once with the actual args (arg-dependent
+      // access, e.g. inbox --auto-ack, resolves here, not via reads({})).
+      write = registry.access(k, a) === "write";
     let changed = false;
     let pending: CommittedEvent[] = [];
     const invoke = (): Data => {

@@ -49,6 +49,9 @@ export interface Registry {
   all(): readonly CommandDef[]; // frozen after load
   forms(): Record<string, string>; // derived, for legacy callers
   reads(): ReadonlySet<string>;
+  // Actual-args classification (HIGH3): function access resolved
+  // with the real args; unknown action fails safe to "write".
+  access(action: string, args: Args): Access;
   permitsMode(
     action: string,
     mode: "standalone" | "managed",
@@ -942,6 +945,10 @@ export function createRegistry(allDefs: readonly CommandDef[]): Registry {
           .filter((d) => resolveAccess(d, {}) === "read")
           .map((d) => d.action),
       ),
+    access: (action, args) => {
+      const def = byAction.get(action);
+      return def ? resolveAccess(def, args) : "write";
+    },
     permitsMode: (action, mode, args) => {
       const def = byAction.get(action);
       return def !== undefined && permitsMode(def, mode, args);
@@ -1002,6 +1009,10 @@ export const registry: Registry = {
         .filter((d) => resolveAccess(d, {}) === "read")
         .map((d) => d.action),
     ),
+  access: (action, args) => {
+    const def = liveByAction.get(action);
+    return def ? resolveAccess(def, args) : "write";
+  },
   permitsMode: (action, mode, args) => {
     const def = liveByAction.get(action);
     return def !== undefined && permitsMode(def, mode, args);

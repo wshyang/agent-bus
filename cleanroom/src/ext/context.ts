@@ -231,9 +231,13 @@ export function buildContext(
     mode: "standalone" | "managed";
     capabilities: readonly string[];
     root?: string;
+    // HIGH3: enclosing command's actual-args classification.
+    // Read contexts reject mutating mail/own ops (outside the
+    // write txn they could not persist); find/get stay available.
+    write: boolean;
   },
 ): BuiltContext {
-  const { owner, mode } = opts,
+  const { owner, mode, write } = opts,
     caps = new Set(opts.capabilities),
     isBuiltin = owner.startsWith("builtin:"),
     effects: Effect[] = [],
@@ -273,6 +277,7 @@ export function buildContext(
     send: (m) =>
       op(() => {
         has("mail.send");
+        check(write, "read context rejects mutating op: mail.send");
         const args: Record<string, string> = { to: m.to, body: m.body };
         if (m.subject !== undefined) args["subject"] = m.subject;
         if (m.kind !== undefined) args["kind"] = m.kind;
@@ -287,6 +292,7 @@ export function buildContext(
     reply: (mid, m) =>
       op(() => {
         has("mail.send");
+        check(write, "read context rejects mutating op: mail.reply");
         const args: Record<string, string> = { id: mid, body: m.body };
         if (m.subject !== undefined) args["subject"] = m.subject;
         if (m.kind !== undefined) args["kind"] = m.kind;
@@ -299,6 +305,7 @@ export function buildContext(
     ack: (mid) =>
       op(() => {
         has("mail.read");
+        check(write, "read context rejects mutating op: mail.ack");
         kernelAck(c, findRow(mid));
         effects.push({ op: "mail.ack", id: mid });
       }),
@@ -330,6 +337,7 @@ export function buildContext(
     set: (next) =>
       op(() => {
         has("state.own");
+        check(write, "read context rejects mutating op: own.set");
         const text = JSON.stringify(next);
         check(text !== undefined, "own state must be JSON");
         const size = bytes(text);
