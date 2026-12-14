@@ -92,6 +92,17 @@ export interface CommandContext<Own = unknown> {
   fail(message: string, code?: number): never;
 }
 
+// Full kernel-send result (widened in task 5.8 for the narrowed
+// builtin messaging handler, which must preserve the legacy send
+// output shape; additive fields only).
+export type MailSendResult = {
+  id: string;
+  priority: string;
+  thread: string;
+  parent: string | null;
+  recipients: number;
+}
+
 export interface MailOps {
   send(m: {
     to: string;
@@ -100,11 +111,20 @@ export interface MailOps {
     kind?: string;
     priority?: string;
     artifact?: string;
-  }): { id: string };
+    batch?: string; // fanout batch label (task 5.8)
+    allowOffline?: boolean; // legacy allow-offline flag
+    proof?: string; // legacy attested-send proof
+  }): MailSendResult;
   reply(
     id: string,
-    m: { body: string; subject?: string; kind?: string },
-  ): { id: string };
+    m: {
+      body: string;
+      subject?: string;
+      kind?: string;
+      priority?: string;
+      artifact?: string;
+    },
+  ): MailSendResult;
   ack(id: string): void;
   find(q: {
     id?: string;
@@ -151,7 +171,7 @@ export interface PeerFlagView {
 
 export interface PeerListView {
   block: readonly string[];
-  allow: readonly string[];
+  allow: readonly string[] | null;
   trust: readonly string[];
   deny: readonly string[];
 }
@@ -171,11 +191,19 @@ export interface CoreOps {
   peers: {
     setFlags(session: string, f: Partial<PeerFlagView>): void;
     setLists(session: string, l: Partial<PeerListView>): void;
+    // Desired-model write (task 5.8, for builtin:model): sets the
+    // peer's desired model and returns the bumped generation.
+    setModel(session: string, model: string): number;
   };
   claims: {
     claim(id: string, until: number): void;
     release(id: string): void;
     cancel(id: string): void;
+    // Unconditional cancel/consume (task 5.8, for builtin:work
+    // verify: the reviewer cancels the review mail without being
+    // its sender or claim holder, and drops the claimant's pledge).
+    setCancelled(id: string): void;
+    consume(session: string, id: string): void;
   };
   hint(target: string, ref: string): void;
 }

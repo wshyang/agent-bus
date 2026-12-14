@@ -12,11 +12,13 @@ import {
   fail,
   id,
   num,
+  type Data,
 } from "../common.ts";
 import { z } from "zod";
 import {
   ack as kernelAck,
   live,
+  peer,
   required,
   send as kernelSend,
   type Context,
@@ -55,9 +57,10 @@ export type Effect =
     }
   | { op: "core.peers.flags"; session: string }
   | { op: "core.peers.lists"; session: string }
+  | { op: "core.peers.model"; session: string }
   | {
       op: "core.claims";
-      action: "claim" | "release" | "cancel";
+      action: "claim" | "release" | "cancel" | "consume";
       id: string;
     }
   | { op: "core.hint"; target: string; ref: string };
@@ -103,6 +106,14 @@ const SECTION_KIND: Record<OwnedSection, "array" | "string" | "number"> = {
   artifacts: "array",
   proofs: "array",
 };
+
+const sendResult = z.strictObject({
+  id: z.string(),
+  priority: z.string(),
+  thread: z.string(),
+  parent: z.string().nullable(),
+  recipients: z.number(),
+});
 
 const NOTIFY_EVENTS: readonly NotifyEvent[] = [
   "command.committed",
@@ -266,9 +277,11 @@ export function buildContext(
         if (m.kind !== undefined) args["kind"] = m.kind;
         if (m.priority !== undefined) args["priority"] = m.priority;
         if (m.artifact !== undefined) args["artifact"] = m.artifact;
-        const out = kernelSend(derived("send", args), args);
+        if (m.allowOffline) args["allow-offline"] = "true";
+        if (m.proof !== undefined) args["proof"] = m.proof;
+        const out = kernelSend(derived("send", args), args, m.batch ?? "");
         effects.push({ op: "mail.send", id: out.id, to: m.to });
-        return { id: out.id };
+        return sendResult.parse(out);
       }),
     reply: (mid, m) =>
       op(() => {
@@ -276,9 +289,11 @@ export function buildContext(
         const args: Record<string, string> = { id: mid, body: m.body };
         if (m.subject !== undefined) args["subject"] = m.subject;
         if (m.kind !== undefined) args["kind"] = m.kind;
+        if (m.priority !== undefined) args["priority"] = m.priority;
+        if (m.artifact !== undefined) args["artifact"] = m.artifact;
         const out = kernelSend(derived("reply", args), args);
         effects.push({ op: "mail.reply", id: out.id, parent: mid });
-        return { id: out.id };
+        return sendResult.parse(out);
       }),
     ack: (mid) =>
       op(() => {
@@ -327,11 +342,12 @@ export function buildContext(
   };
 
   const core: CoreOps = {
-    section: (k) => {
-      check(
-        SECTION_OWNERS[k] === owner,
-        `section ${k} owned by ${SECTION_OWNERS[k]}`,
-      );
+    section: (k) =>
+      op(() => {
+        check(
+          SECTION_OWNERS[k] === owner,
+          `section ${k} owned by ${SECTION_OWNERS[k]}`,
+        );
       const bag: Record<string, unknown> = c.s;
       return {
         get: () =>
@@ -355,8 +371,8 @@ export function buildContext(
             bag[k] = value;
             effects.push({ op: "core.section", section: k });
           }),
-      };
-    },
+       };
+      }),
     peers: {
       setFlags: (session, f) =>
         op(() => {
@@ -387,6 +403,14 @@ export function buildContext(
           }
           effects.push({ op: "core.peers.lists", session });
         }),
+      setModel: (session, model) =>
+        op(() => {
+          const p = peerBySession(session);
+          p.desired = model;
+          const generation = ++p.generation;
+          effects.push({ op: "core.peers.model", session });
+          return generation;
+        }),
     },
     claims: {
       claim: (mid, until) =>
@@ -416,6 +440,7 @@ export function buildContext(
           );
           row.claim = "";
           row.until = 0;
+          row.recovery = false;
           c.consume(me.id, row.id);
           effects.push({ op: "core.claims", action: "release", id: mid });
         }),
@@ -429,6 +454,18 @@ export function buildContext(
           );
           row.cancelled = true;
           effects.push({ op: "core.claims", action: "cancel", id: mid });
+        }),
+      setCancelled: (mid) =>
+        op(() => {
+          const row = findRow(mid);
+          row.cancelled = true;
+          effects.push({ op: "core.claims", action: "cancel", id: mid });
+        }),
+      consume: (session, mid) =>
+        op(() => {
+          findRow(mid);
+          c.consume(session, mid);
+          effects.push({ op: "core.claims", action: "consume", id: mid });
         }),
     },
     hint: (target, ref) =>
@@ -478,4 +515,172 @@ export function buildContext(
       return failed;
     },
   };
+}
+
+// --- Narrowed builtin seams (task 5.8) ---------------------------------
+// Builtin handlers receive only the CommandContext above. These
+// helpers parse the builtin full snapshot (view) into typed rows and
+// re-express the old domain gates (required/resolve/leader/human)
+// over it, so the ported bodies keep their legacy checks, messages
+// and codes while writes go through the ops.
+
+export type NarrowHandler = (
+  ctx: CommandContext,
+  args: Readonly<Record<string, string>>,
+  action: string,
+) => Data;
+
+// Capabilities granted to each builtin owner when service.ts builds
+// its context. CoreOps attach only for builtin owners declaring
+// core.write (see buildContext); mail ops attach per declaration.
+export const BUILTIN_CAPABILITIES: Readonly<Record<string, readonly string[]>> =
+  {
+    "builtin:messaging": ["mail.send", "mail.read"],
+    "builtin:trust": ["core.write"],
+    "builtin:work": ["mail.send", "core.write"],
+    "builtin:leader": ["core.write"],
+    "builtin:context": ["core.write"],
+    "builtin:usage": ["core.write"],
+    "builtin:model": ["core.write"],
+  };
+
+const mailRow = z.strictObject({
+  id: z.string(),
+  from: z.string(),
+  at: z.number(),
+  to: z.string(),
+  subject: z.string(),
+  body: z.string(),
+  kind: z.string(),
+  priority: z.enum(["urgent", "normal", "low"]),
+  thread: z.string(),
+  parent: z.string().nullable(),
+  recipients: z.array(z.string()),
+  ack: z.array(z.string()),
+  delivered: z.array(z.string()),
+  muted: z.array(z.string()),
+  granted: z.array(z.string()),
+  attested: z.boolean(),
+  claim: z.string(),
+  until: z.number(),
+  cancelled: z.boolean(),
+  recovery: z.boolean(),
+  artifact: z.string(),
+  batch: z.string(),
+});
+export type MailRow = z.infer<typeof mailRow>;
+
+export const taskRow = z.strictObject({
+  id: z.string(),
+  title: z.string(),
+  deps: z.array(z.string()),
+  state: z.string(),
+  worker: z.string(),
+  vendor: z.string(),
+  reviewer: z.string(),
+  review: z.string(),
+  revision: z.string(),
+  request: z.string(),
+  run: z.string(),
+});
+export type TaskRow = z.infer<typeof taskRow>;
+
+export const leaseRow = z.strictObject({
+  resource: z.string(),
+  holder: z.string(),
+  expires: z.number(),
+});
+export type LeaseRow = z.infer<typeof leaseRow>;
+
+export const usageRow = z.strictObject({
+  spawn: z.string(),
+  fresh: z.number().nullable(),
+  cacheRead: z.number().nullable(),
+  cacheWrite: z.number().nullable(),
+  output: z.number().nullable(),
+  cost: z.number().nullable(),
+});
+export type UsageRow = z.infer<typeof usageRow>;
+
+export const artifactRow = z.strictObject({
+  id: z.string(),
+  kind: z.string(),
+  body: z.string(),
+  author: z.string(),
+});
+export type ArtifactRow = z.infer<typeof artifactRow>;
+
+const scalarsSchema = z.looseObject({
+  lead: z.string(),
+  epoch: z.number(),
+  expires: z.number(),
+  checkpoint: z.string(),
+  trust: z.boolean(),
+  run: z.string(),
+  verifier: z.string(),
+  request: z.string(),
+});
+export type StateScalars = z.infer<typeof scalarsSchema>;
+
+export function peerRows(ctx: CommandContext): Peer[] {
+  return peer.array().parse(ctx.view["peers"]);
+}
+export function mailRows(ctx: CommandContext): MailRow[] {
+  return mailRow.array().parse(ctx.view["messages"]);
+}
+export function taskRows(ctx: CommandContext): TaskRow[] {
+  return taskRow.array().parse(ctx.view["tasks"]);
+}
+export function leaseRows(ctx: CommandContext): LeaseRow[] {
+  return leaseRow.array().parse(ctx.view["leases"]);
+}
+export function usageRows(ctx: CommandContext): UsageRow[] {
+  return usageRow.array().parse(ctx.view["usage"]);
+}
+export function artifactRows(ctx: CommandContext): ArtifactRow[] {
+  return artifactRow.array().parse(ctx.view["artifacts"]);
+}
+export function stateScalars(ctx: CommandContext): StateScalars {
+  return scalarsSchema.parse(ctx.view);
+}
+
+// domain.required(c), over the snapshot: the caller must be a
+// registered session peer.
+export function requiredPeer(ctx: CommandContext): Peer {
+  const me = peerRows(ctx).find((p) => p.id === ctx.caller.session);
+  check(me, "session required");
+  return me;
+}
+
+// domain.resolve(s, to), over the snapshot rows.
+export function resolvePeer(ctx: CommandContext, to: string): Peer {
+  const candidates = peerRows(ctx).filter((p) =>
+    to.startsWith("@") ? p.alias === to.slice(1) : p.id === to,
+  );
+  const p = candidates[0];
+  check(p && candidates.length === 1, "unknown or ambiguous peer");
+  return p;
+}
+
+// domain.leader(c), over the snapshot: caller holds an unexpired
+// lease at the presented epoch.
+export function leaderPeer(
+  ctx: CommandContext,
+  epoch: string | undefined,
+): Peer {
+  const me = requiredPeer(ctx),
+    sc = stateScalars(ctx);
+  check(
+    sc.lead === me.inc &&
+      sc.expires > ctx.clock.mono &&
+      String(sc.epoch) === epoch,
+    "stale epoch",
+    6,
+  );
+  return me;
+}
+
+// domain.human(c), over the caller kind.
+export function humanOp(ctx: CommandContext): void {
+  check(ctx.caller.kind === "owner", "operator required");
 }

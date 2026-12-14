@@ -2,13 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registry } from "../src/registry.ts";
+import { BUILTIN_CAPABILITIES } from "../src/ext/context.ts";
 
-// Task 1.4 verify: every builtin action's handler is attached to its
-// registry def and runs through the OJ5 privileged escape hatch
-// (today's Context). The per-builtin privileged usage count is the
-// number of actions per builtin owner dispatched that way; it must
-// fall to 0 by task 5.12 when the escape hatch is deleted. Kernel
-// defs must carry no handler (they stay in src/service.ts:execute).
+// Task 5.8 verify (inverts the task 1.4 OJ5 check): every builtin
+// action's handler is attached to its registry def and runs through
+// the narrowed ext/context CommandContext — never the raw privileged
+// Context. The per-builtin narrowed count is the number of actions
+// per builtin owner dispatched that way; kernel defs carry neither
+// handler nor narrow (they stay in src/service.ts:execute).
 const EXPECTED: Record<string, number> = {
   "builtin:messaging": 7,
   "builtin:trust": 12,
@@ -19,22 +20,28 @@ const EXPECTED: Record<string, number> = {
   "builtin:model": 4,
 };
 
-test("per-builtin privileged handler counts cover every builtin def", () => {
+test("per-builtin narrowed handler counts cover every builtin def", () => {
   const counts: Record<string, number> = {};
   const distinct = new Map<string, Set<unknown>>();
   for (const def of registry.all()) {
     if (def.owner === "kernel") {
       assert.equal(def.handler, undefined, def.action);
+      assert.equal(def.narrow, undefined, def.action);
       continue;
     }
-    assert.equal(typeof def.handler, "function", def.action);
+    assert.equal(def.handler, undefined, def.action);
+    assert.equal(typeof def.narrow, "function", def.action);
+    assert.ok(
+      (BUILTIN_CAPABILITIES[def.owner] ?? []).length > 0,
+      def.action + ": capabilities declared",
+    );
     counts[def.owner] = (counts[def.owner] ?? 0) + 1;
     const seen = distinct.get(def.owner) ?? new Set();
-    seen.add(def.handler);
+    seen.add(def.narrow);
     distinct.set(def.owner, seen);
   }
   assert.deepEqual(counts, EXPECTED);
-  // One shared dispatch handler per builtin file receives Privileged.
+  // One shared dispatch handler per builtin file receives the context.
   for (const [owner, seen] of distinct) assert.equal(seen.size, 1, owner);
   assert.equal(
     Object.values(counts).reduce((a, b) => a + b, 0),
@@ -42,7 +49,7 @@ test("per-builtin privileged handler counts cover every builtin def", () => {
   );
 });
 
-test("each builtin file declares the privileged escape hatch exactly once", () => {
+test("each builtin file declares the narrowed handler exactly once", () => {
   for (const name of [
     "messaging",
     "trust",
@@ -56,7 +63,8 @@ test("each builtin file declares the privileged escape hatch exactly once", () =
       new URL(`../src/builtin/${name}.ts`, import.meta.url),
       "utf8",
     );
-    const uses = src.match(/\(c: Privileged\)/g) ?? [];
+    const uses = src.match(/ctx: CommandContext/g) ?? [];
     assert.equal(uses.length, 1, name);
+    assert.equal(src.includes("Privileged"), false, name);
   }
 });

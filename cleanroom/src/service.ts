@@ -54,6 +54,7 @@ import {
 import { registry } from "./registry.ts";
 import { observe } from "./observation.ts";
 import { loadReport } from "./ext/load.ts";
+import { buildContext, BUILTIN_CAPABILITIES } from "./ext/context.ts";
 import {
   LEASE_TTL,
   LEADER_TTL,
@@ -229,6 +230,21 @@ function execute(store: Store, c: Context): Data {
   const gate = runGates("command.before", { action: c.cmd.action });
   if (!gate.allow) fail(gate.reason);
   const def = registry.get(c.cmd.action);
+  // Narrowed builtin handlers (task 5.8): build the ext/context
+  // CommandContext for the builtin owner and dispatch onto it. A
+  // rejected op faults the whole transaction (design D3), even if
+  // the handler caught it and returned normally.
+  if (def?.narrow) {
+    const built = buildContext(c, {
+      owner: def.owner,
+      mode: store.m.mode,
+      capabilities: BUILTIN_CAPABILITIES[def.owner] ?? [],
+    });
+    c.emitted = built.emitted;
+    const out = def.narrow(built.context, c.cmd.args, c.cmd.action);
+    if (built.failed !== null) fail(built.failed);
+    return out;
+  }
   if (def?.handler) return def.handler(c, c.cmd.args);
   const { s, cmd, at, who } = c,
     a = cmd.args,
