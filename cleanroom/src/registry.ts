@@ -225,6 +225,16 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     access: "read",
   },
   {
+    // Kernel read (task 5.4): extension load status. Owner-only is
+    // enforced by the handler (human(c), as trust.project); no MCP
+    // flag, so it is never an MCP tool.
+    action: "extensions.status",
+    owner: "kernel",
+    args: z.strictObject({}),
+    positional: [],
+    access: "read",
+  },
+  {
     action: "send",
     owner: "builtin:messaging",
     args: z.strictObject({

@@ -47,6 +47,7 @@ import { backfillStart, callerOf, captureStart } from "./identity.ts";
 import { reads, validate } from "./commands.ts";
 import { registry } from "./registry.ts";
 import { observe } from "./observation.ts";
+import { loadReport } from "./ext/load.ts";
 import {
   LEASE_TTL,
   LEADER_TTL,
@@ -240,6 +241,25 @@ function execute(store: Store, c: Context): Data {
       return { events: audit(store, c) };
     case "peers":
       return { peers: list(c) };
+    case "extensions.status": {
+      // Kernel read (task 5.4): the writer process's own load report.
+      // Scope permits session by catalogue default (as trust.project),
+      // so the owner gate lives here; never on MCP (no mcp flag).
+      human(c);
+      const report = loadReport();
+      return {
+        extensions: (report?.entries ?? []).map((e) => ({
+          name: e.name,
+          kind: e.kind,
+          state: e.state,
+          ...(e.reason !== undefined ? { reason: e.reason } : {}),
+          ...(e.apiVersion !== undefined ? { apiVersion: e.apiVersion } : {}),
+          ...(e.digest !== undefined ? { digest: e.digest } : {}),
+          capabilities: [...e.capabilities],
+        })),
+        commands: report?.commands ?? registry.all().length,
+      };
+    }
     case "status":
     case "monitor":
     case "escalations": {
