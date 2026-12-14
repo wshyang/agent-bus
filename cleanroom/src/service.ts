@@ -221,10 +221,11 @@ function recordOf(v: unknown): Readonly<Record<string, unknown>> {
     : {};
 }
 function execute(store: Store, c: Context): Data {
-  // Builtin actions (task 1.4): handler attached to the registry def,
-  // receiving today's Context via the privileged escape hatch. Each
-  // builtin handler carries its own session-required gate where the
-  // old switch had one (context/model.set/tasks.verify had none).
+  // Builtin actions (tasks 1.4/5.8): narrowed handler attached to
+  // the registry def, receiving the ext/context CommandContext
+  // built below. Each builtin handler carries its own
+  // session-required gate where the old switch had one
+  // (context/model.set/tasks.verify had none).
   // Gate (design D4): command.before runs after the fence, scope
   // and binding checks in service() and before the handler; a
   // denial or faulty gate refuses fail-closed (rollback, no receipt).

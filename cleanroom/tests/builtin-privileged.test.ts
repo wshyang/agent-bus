@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { registry } from "../src/registry.ts";
 import { BUILTIN_CAPABILITIES } from "../src/ext/context.ts";
 
@@ -67,4 +67,22 @@ test("each builtin file declares the narrowed handler exactly once", () => {
     assert.equal(uses.length, 1, name);
     assert.equal(src.includes("Privileged"), false, name);
   }
+});
+
+test("task 5.12: no privileged token remains anywhere in src", () => {
+  const root = new URL("../src/", import.meta.url);
+  const walk = (dir: URL, prefix = ""): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const rel = prefix + e.name;
+      return e.isDirectory()
+        ? walk(new URL(e.name + "/", dir), rel + "/")
+        : e.name.endsWith(".ts")
+          ? [rel]
+          : [];
+    });
+  const offenders: string[] = [];
+  for (const name of walk(root))
+    if (/privileged/i.test(readFileSync(new URL(name, root), "utf8")))
+      offenders.push(name);
+  assert.deepEqual(offenders, []);
 });

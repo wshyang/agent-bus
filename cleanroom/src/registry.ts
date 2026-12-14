@@ -877,7 +877,7 @@ export const defs: readonly CommandDef[] = entries.map((d) => ({
 }));
 
 // Task 5.8: attach each builtin's narrowed handler to its defs
-// (formerly the privileged Context escape hatch, task 1.4).
+// (formerly the raw Context escape hatch, task 1.4).
 const builtinHandlers: Record<string, NarrowHandler> = {
   ...messagingHandlers,
   ...trustHandlers,

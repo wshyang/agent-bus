@@ -86,7 +86,6 @@ const capability = z.enum([
   "core.write",
   "events.gate",
   "view",
-  "privileged",
 ]);
 const manifestSchema = z.strictObject({
   name: z
