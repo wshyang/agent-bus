@@ -1,0 +1,308 @@
+#!/usr/bin/env node
+import { z } from "zod";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import {
+  existsSync,
+  mkdirSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  readdirSync,
+  writeFileSync,
+  chmodSync,
+  renameSync,
+} from "node:fs";
+import { resolve } from "node:path";
+import {
+  hash,
+  file,
+  check,
+  fail,
+  modeOk,
+  uidOk,
+  digest,
+  command,
+  id,
+  error,
+  bytes,
+  name,
+  projectFrame,
+  type Reply,
+} from "../src/common.ts";
+import { credentials } from "../src/storage.ts";
+import { lines, rpc } from "../src/wire.ts";
+import { validate } from "../src/commands.ts";
+process.umask(0o077);
+const schema = z.strictObject({
+  name: name,
+  version: z.literal("1.0.0"),
+  wire: z.literal(1),
+  node: z.string(),
+  os: z.string(),
+  argv: z.string().array(),
+  kind: z.enum(["pack", "console", "adapter"]),
+  grants: name.array(),
+  files: z.record(z.string().regex(/^[a-z]+\.(ts|md|html|js)$/), digest),
+  maxFrame: z.literal(65536),
+});
+function inspect(dir: string) {
+  check(realpathSync(dir) === dir && lstatSync(dir).isDirectory());
+  const read = (n: string) => {
+    const f = dir + "/" + n;
+    file(f, 128000);
+    return readFileSync(f);
+  };
+  const raw = read("manifest.json"),
+    m = schema.parse(JSON.parse(raw.toString()));
+  check(m.node === process.version && m.os === process.platform);
+  const pack = m.kind === "pack",
+    web = m.kind === "console";
+  check(
+    m.grants.join() ===
+      (pack
+        ? "inbox,card"
+        : web
+          ? "projection"
+          : "inbox,status,ack,send,heartbeat,signal,demand,publish") &&
+      JSON.stringify(m.argv) === JSON.stringify(pack ? [] : ["main.ts"]),
+  );
+  const files = new Map([["manifest.json", raw]]);
+  for (const [n, d] of Object.entries(m.files)) {
+    const b = read(n);
+    check(hash(b) === d && (!pack || (n.endsWith(".md") && b.length <= 2048)));
+    files.set(n, b);
+  }
+  check(
+    files.size <= 16 &&
+      files.size === readdirSync(dir).length &&
+      (pack || files.has("main.ts")),
+  );
+  return { m, files, sha: hash(raw) };
+}
+const write = (x: unknown) => process.stdout.write(JSON.stringify(x) + "\n");
+async function main() {
+  const [action, path = "", third = "", fourth = "", f = "", preset, role] =
+    process.argv.slice(2);
+  const { m, sha, files } = inspect(path);
+  if (action === "inspect")
+    return write({
+      digest: sha,
+      manifest: m,
+      warning:
+        "Trusted local code only. Same-user OS access. No hostile-code isolation.",
+    });
+  if (action === "stage") {
+    check(sha === fourth, "digest mismatch");
+    const dest = resolve(third);
+    if (!existsSync(dest)) mkdirSync(dest, { mode: 0o700 });
+    const st = lstatSync(dest);
+    check(realpathSync(dest) === dest && uidOk(st.uid) && modeOk(st.mode));
+    const d = dest + "/" + sha,
+      tmp = dest + "/" + id();
+    check(!existsSync(d));
+    mkdirSync(tmp, { mode: 0o700 });
+    for (const [n, b] of files)
+      writeFileSync(tmp + "/" + n, b, { mode: 0o400, flag: "wx" });
+    check(inspect(tmp).sha === sha);
+    chmodSync(tmp, 0o500);
+    renameSync(tmp, d);
+    return write({ path: d });
+  }
+  const metadata = action === "metadata",
+    sample = action === "sample";
+  check(
+    (action === "run" || ((metadata || sample) && m.kind === "adapter")) &&
+      sha === third &&
+      path.endsWith("/" + sha) &&
+      !(lstatSync(path).mode & 0o222),
+    "stage and approve package",
+  );
+  const c = credentials(
+    fourth,
+    f,
+    realpathSync(fileURLToPath(new URL("./bus.ts", import.meta.url))),
+  );
+  if (m.kind === "pack") {
+    check(c.kind === "session");
+    if (preset === "card") {
+      const n = name.parse(role) + ".md",
+        b = files.get(n);
+      check(b);
+      return write({
+        sha: hash(b),
+        policy: new TextDecoder("utf8", { fatal: true }).decode(b),
+      });
+    }
+    check(preset === "inbox");
+    const q = { action: "inbox", args: {}, op: id() };
+    if (c.mode === "managed") return write(await rpc(c, q));
+    const { open } = await import("../src/storage.ts"),
+      { service } = await import("../src/service.ts");
+    const s = open(c.path, c.root, false);
+    try {
+      return write(service(s, { root: c.root, token: c.token, cmd: q }));
+    } finally {
+      s.close();
+    }
+  }
+  const web = m.kind === "console";
+  check(
+    c.mode === "managed" && c.kind === (web ? "view" : "adapter"),
+    "managed grant required",
+  );
+  const proof = await rpc(c, {
+    action: web ? "projection" : "whoami",
+    op: id(),
+    args: {},
+  });
+  check(!proof.code && proof.data["package"] === sha, "grant mismatch");
+  const session = web ? "" : z.string().parse(proof.data["id"]);
+  check(web || session.startsWith(m.name + ":"), "wrong host");
+  if (metadata)
+    check(preset && proof.data["observation"], "observation grant required");
+  const h = {
+    metadata,
+    sample,
+    v: 1,
+    nonce: id(),
+    generation: name.parse(proof.data["generation"]),
+    digest: sha,
+    session,
+  };
+  const child = spawn(process.execPath, ["main.ts"], {
+    cwd: path,
+    env: {},
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const close = () => {
+    child.kill("SIGKILL");
+  };
+  process.once("SIGTERM", close);
+  process.once("SIGINT", close);
+  process.once("exit", close);
+  child.stdin.on("error", close);
+  const deadline = setTimeout(close, 4000);
+  const send = (v: unknown) => {
+    check(
+      child.stdin.write(JSON.stringify(v) + "\n") ||
+        child.stdin.writableLength < 220000,
+    );
+  };
+  try {
+    send(h);
+    const frames = lines(child.stdout);
+    check(
+      (await frames.next()).value === JSON.stringify(h),
+      "private handshake failed",
+    );
+    if (web) {
+      const frame = z
+        .strictObject({
+          url: z.string().regex(/^http:\/\/127\.0\.0\.1:\d+\/#\w{64}$/),
+        })
+        .parse(JSON.parse((await frames.next()).value ?? ""));
+      write(frame);
+      clearTimeout(deadline);
+    } else if (metadata) {
+      send({ path: preset });
+      for await (const line of frames) {
+        deadline.refresh();
+        const event = z
+          .strictObject({
+            observation: z.enum(["baseline", "quiet", "active", "gap"]),
+          })
+          .parse(JSON.parse(line));
+        const state = await rpc(c, { action: "whoami", op: id(), args: {} });
+        check(
+          !state.code &&
+            state.data["observation"] === proof.data["observation"],
+          "observation revoked",
+        );
+        if (event.observation === "active") {
+          const r = await rpc(c, {
+            action: "signal",
+            op: id(),
+            args: { seq: String(Date.now()) },
+          });
+          check(!r.code, "activity unavailable");
+        }
+        if (event.observation !== "quiet") write(event);
+        if (event.observation === "gap") return;
+        send({ next: true });
+        deadline.refresh();
+      }
+      return fail("metadata source unavailable");
+    } else if (sample) {
+      const demand = await rpc(c, { action: "demand", op: id(), args: {} });
+      const ticket = name.parse(demand.data["ticket"]);
+      check(
+        !demand.code &&
+          String(demand.data["profile"]).startsWith(
+            "synthetic." + m.name + "-",
+          ),
+        "active synthetic grant required",
+      );
+      const records = z
+        .unknown()
+        .array()
+        .max(32)
+        .parse(
+          JSON.parse((await lines(process.stdin, 48000).next()).value ?? ""),
+        );
+      send({ ticket, records });
+    } else {
+      const event = z
+        .strictObject({
+          native: name,
+          action: name,
+          args: z.record(name, z.string()),
+          op: name.optional(),
+        })
+        .parse(JSON.parse((await lines(process.stdin).next()).value ?? ""));
+      check(
+        m.name + ":" + event.native === session &&
+          (!["send", "ack"].includes(event.action) ||
+            event.op ||
+            event.action === "ack"),
+        "native event or operation ID required",
+      );
+      send(event);
+    }
+    let start = Date.now(),
+      count = 0;
+    for await (const line of frames) {
+      if (Date.now() - start >= 1000) {
+        count = 0;
+        start = Date.now();
+      }
+      check(++count <= 12, "extension rate");
+      const q = validate(command.parse(JSON.parse(line)));
+      check(
+        (sample ? q.action === "publish" : q.action !== "publish") &&
+          m.grants.includes(q.action) &&
+          !q.args["auto-ack"],
+      );
+      const r: Reply = await rpc(c, q);
+      if (web) {
+        send(r);
+        continue;
+      }
+      check(!r.code, "operation failed");
+      const data = JSON.stringify(r.data);
+      check(bytes(data) <= 8191, "result exceeds native limit");
+      return write(r.data);
+    }
+    return fail("adapter detached");
+  } finally {
+    clearTimeout(deadline);
+    close();
+  }
+}
+main().catch((e: unknown) => {
+  const r = error(e);
+  process.stderr.write(
+    JSON.stringify({ error: projectFrame(String(r.data["error"])) }) + "\n",
+  );
+  process.exitCode = 2;
+});

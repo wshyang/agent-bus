@@ -1,0 +1,60 @@
+
+> airlock-bus@0.1.0 pretest
+> node bin/build.ts
+
+
+> airlock-bus@0.1.0 test
+> node --test --test-concurrency=2 tests/*.test.ts
+
+✔ normal and scoped limits, restart, reserved ACK and replay (4996.872382ms)
+✔ no-state paths and immutable foreign tree (3262.287763ms)
+✔ synthetic CLI goldens, immutable replay, scoped ACK and board (16697.526543ms)
+✔ two independent processes race for one role claim (6609.595537ms)
+✔ managed lock survives pause and kill never downgrades (9814.085813ms)
+✔ crash after commit before hint and response, recover original selection (7320.989004ms)
+✔ Unix ingress and scoped credential rotation (11256.28587ms)
+✔ staged Pi decoder to browser JSON and revoke in a private root (14209.5226ms)
+✔ independent staged data pack reads without ACK (8403.953759ms)
+✔ out of tree native pull witness and generation retirement (13925.662336ms)
+✔ all deployable directories stage independently (8285.159349ms)
+✔ bounded per-view content, independent revocation, stale capabilities (16.795072ms)
+✔ 20 source burst, global input budget, stall and queue loss visible (25.907353ms)
+✔ managed projection synthetic-only, closed without active Follow, independent metadata (13938.545909ms)
+✔ staged native hooks, stat-only relay, generation revoke (31390.075847ms)
+✔ Pi v3 binding, retry streak, typed errors, committed entry dedupe (11.807945ms)
+✔ LF, split UTF8, clipped record, malformed input, bounded progress (6.613034ms)
+✔ authorized exact handle, no history, shrink and larger replacement (39.198739ms)
+✔ Claude error precedence and isolated display batches (3.336942ms)
+✔ OpenCode local explicit assistant, continuity, no part fallback (0.816524ms)
+✔ Agy existing headless only, mismatched init, duplicates and omissions (1.434606ms)
+✔ visible text is bounded and sensitive shapes are suppressed (2.650421ms)
+✔ mixed stdio MCP and non-MCP, shared receipt, explicit ACK (14825.848326ms)
+✔ local skill plan pins source, installation and drift separately (6522.776343ms)
+✔ deny precedence and low mail, owner rotation, immutable evidence (10430.060868ms)
+✔ fenced lead, atomic leases, rollback of invalid fanout and dependencies (13581.332301ms)
+✔ projection hides subagents and unshared evidence (10786.549871ms)
+✔ twenty contending ticket requesters each progress under fixed-order polling (46.598746ms)
+✔ committed hint survives crash and spool is bounded metadata (6363.077577ms)
+✔ crossed Unix socket sends no business operation, disabled managed routes (7197.369979ms)
+✔ kill managed after commit, recover same ACK and isolate incoming selection (10262.9855ms)
+✔ terminal frames and synthetic independent verification without ACK coupling (10964.362382ms)
+✔ refuse incompatible schema before database changes (766.374186ms)
+✔ nested SQL rollback includes hints (743.039867ms)
+✔ explicit repair after marked (4137.839401ms)
+✔ explicit repair after initialized (3718.797159ms)
+✔ twenty panes, stable pins, pause and gap (21.490257ms)
+✔ actual file growth, metadata only, replacement and shrink (864.664783ms)
+✔ independent browser, read grant, denied writes, revocation (9972.837791ms)
+ℹ tests 39
+ℹ suites 0
+ℹ pass 39
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 138273.81032
+npm notice
+npm notice New major version of npm available! 11.19.1 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice

@@ -1,0 +1,193 @@
+import { hub } from "./hub.ts";
+import { z } from "zod";
+import { check, id, num, hash, name, type Data } from "./common.ts";
+import { resolve, human, required, live, type Context } from "./domain.ts";
+const seen = new Map<string, { seq: number; at: number }>();
+export function observe(c: Context, root: string, events: Data[]): Data {
+  const { s, cmd, who, at } = c,
+    a = cmd.args;
+  const now = performance.now();
+  hub.expire(now);
+  if (cmd.action === "content") {
+    human(c);
+    const p = resolve(s, a["session"] ?? "");
+    check(!p.nested && p.adapter && live(p, at));
+    if (z.enum(["on", "off"]).parse(a["state"]) === "off") {
+      p.source = "";
+      p.grant = "";
+      return { enabled: false };
+    }
+    const src = z
+      .enum([
+        "synthetic.pi-v3",
+        "synthetic.claude-display",
+        "synthetic.opencode-local",
+        "synthetic.agy-headless",
+      ])
+      .parse(a["source"]);
+    check(
+      src.startsWith("synthetic." + p.id.split(":")[0] + "-"),
+      "source mismatch",
+    );
+    p.source = src;
+    p.grant = id();
+    return { source: src, synthetic: true };
+  }
+  if (cmd.action === "demand" || cmd.action === "publish") {
+    const p = required(c);
+    check(who.kind === "adapter" && p.adapter === who.generation);
+    if (cmd.action === "demand")
+      return { ticket: hub.reserve(p.grant, now), profile: p.source || null };
+    const q = z
+      .strictObject({ ticket: name, events: z.unknown() })
+      .parse(JSON.parse(a["body"] ?? ""));
+    hub.put(p.grant, q.ticket, now, q.events);
+    return { accepted: true };
+  }
+  if (cmd.action === "observe") {
+    human(c);
+    const p = resolve(s, a["session"] ?? "");
+    check(!p.nested);
+    p.observation =
+      z.enum(["on", "off"]).parse(a["state"]) === "on" ? id() : "";
+    return { enabled: !!p.observation };
+  }
+  if (cmd.action === "signal") {
+    const p = required(c);
+    check(who.kind === "adapter" && p.observation);
+    const seq = num(a["seq"], Number.MAX_SAFE_INTEGER),
+      key = root + p.observation + who.generation;
+    const old = seen.get(key);
+    check(!old || seq > old.seq, "old activity");
+    if (seen.size >= 2048) seen.clear();
+    seen.set(key, { seq, at: old && at - old.at < 1000 ? old.at : at });
+    p.adapter = who.generation;
+    return { accepted: true };
+  }
+  check(who.kind === "view" && cmd.action === "projection");
+  const peers = s.peers.filter((p) => !p.nested).slice(0, 100);
+  const visible = new Set(peers.map((p) => p.id));
+  // Sequence numbers are global. Expose only opaque event IDs inside the project.
+  events = events
+    .filter(
+      (e) =>
+        (e["actor"] === "operator" || visible.has(String(e["actor"]))) &&
+        (!String(e["ref"]).includes(":") || visible.has(String(e["ref"]))),
+    )
+    .map(({ seq, ...event }) => ({
+      ...event,
+      event: hash(root + who.project + String(seq)),
+    }));
+  const pending = s.messages.filter((m) => visible.has(m.from) && !m.cancelled);
+  const rows = peers.map((p) => {
+    const alive = live(p, at),
+      signal =
+        p.observation && alive
+          ? (seen.get(root + p.observation + p.adapter)?.at ?? 0)
+          : 0;
+    const items = pending.filter(
+      (m) =>
+        m.recipients.includes(p.id) && !m.ack.includes(p.id) && !m.cancelled,
+    );
+    return {
+      inc: p.inc,
+      alias: p.alias,
+      id: p.id,
+      alive,
+      seen: p.seen,
+      role: p.role,
+      signal: at - signal < 60000 ? signal : 0,
+      observation: !p.observation
+        ? "unavailable"
+        : signal && at - signal < 60000
+          ? "fresh"
+          : "gap",
+      unread: items.length,
+      blockers: items
+        .filter((m) => ["decision.needed", "blocker"].includes(m.kind))
+        .map((m) => m.id)
+        .slice(-10),
+    };
+  });
+  let inspector: Data | null = null,
+    evidence: Data | null = null;
+  if (a["peer"]) {
+    const p = peers.find((x) => x.inc === a["peer"]);
+    check(p);
+    inspector = {
+      id: p.id,
+      listen: p.listen,
+      filters: { blocked: p.block.length, allowed: p.allow?.length ?? null },
+      pending: pending
+        .filter((m) => m.recipients.includes(p.id) && !m.ack.includes(p.id))
+        .slice(-20)
+        .map((m) => ({
+          id: m.id,
+          kind: m.kind,
+          mention: m.to.startsWith("board:"),
+          artifact: m.artifact || null,
+        })),
+      events: events.filter((e) => e["actor"] === p.id).slice(0, 10),
+    };
+  }
+  if (a["evidence"]) {
+    const ref = name.parse(a["evidence"]),
+      x = s.artifacts.find((x) => x.id === ref);
+    check(
+      x &&
+        (x.author === "operator" || visible.has(x.author)) &&
+        pending.some(
+          (m) =>
+            m.artifact === ref &&
+            m.recipients.some(
+              (target) => visible.has(target) && !m.ack.includes(target),
+            ),
+        ) &&
+        hash(x.kind + "\n" + x.body) === ref,
+      "evidence unavailable",
+    );
+    evidence = { id: x.id, text: x.body };
+  }
+  const tasks = s.tasks
+    .filter((t) => t.run === s.run)
+    .slice(0, 100)
+    .map((t) => ({
+      id: t.id,
+      state: t.state,
+      revision: t.revision,
+      deps: t.deps,
+      owner: t.worker,
+      blocked: t.deps.some(
+        (d) =>
+          !s.tasks.some(
+            (x) => x.id === d && x.run === s.run && x.state === "done",
+          ),
+      ),
+      review: "human",
+      cleanup: "unknown",
+    }));
+  const followed = peers.find(
+    (p) => p.inc === a["follow"] && p.source && p.grant && live(p, at),
+  );
+  for (const [k, x] of hub.sources)
+    if (x.viewer === who.generation && k !== followed?.grant) hub.revoke(k);
+  let content: Data | string = "unavailable";
+  if (followed) {
+    hub.grant(followed.grant, followed.source);
+    content = hub.request(followed.grant, who.generation, now) ?? "gap";
+  }
+  return {
+    project: who.project,
+    package: who.package,
+    generation: who.generation,
+    asOf: at,
+    peers: rows,
+    inspector,
+    evidence,
+    events,
+    tasks,
+    version: hash(JSON.stringify(tasks)),
+    trust: s.trust ? "granted" : "absent",
+    content,
+  };
+}

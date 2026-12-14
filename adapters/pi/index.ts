@@ -466,6 +466,8 @@ export default function (pi: ExtensionAPI) {
 			"--pid",
 			String(process.pid),
 		];
+		const envParent = (process.env.AGENT_BUS_PARENT_SESSION ?? "").trim();
+		if (envParent) regArgs.push("--parent", envParent);
 		const envAlias = (process.env.AGENT_BUS_ALIAS ?? "").trim();
 		if (envAlias) regArgs.push("--alias", envAlias);
 		const envModel = (process.env.AGENT_BUS_MODEL ?? "").trim();
@@ -498,9 +500,51 @@ export default function (pi: ExtensionAPI) {
 		if (sessionId) runBusAsync(["--session", sessionId, "heartbeat", "--status", "busy"]);
 	});
 
+	// Best-effort child usage self-report (spawned children only): scan session
+	// entries for usage records; fire-and-forget, never throws/blocks. Missing
+	// stats simply produce no row (child then shows in usage unknown_spawns).
+	// shortcut: spawn_id idempotency is first-wins, so an agent_settled report
+	// freezes totals until the parent-spawn report path exists; upgrade if
+	// settled-then-shutdown double reporting ever needs last-wins.
+	function reportUsage(ctx: ExtensionContext | undefined): void {
+		try {
+			if (!sessionId || !ctx) return;
+			const parent = (process.env.AGENT_BUS_PARENT_SESSION ?? "").trim();
+			if (!parent) return;
+			const spawnId = (process.env.AGENT_BUS_SPAWN_ID ?? "").trim() || sessionId;
+			const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0);
+			let input = 0, output = 0, cacheRead = 0, cacheWrite = 0, turns = 0, cost = 0, seen = false;
+			const entries: any[] = (ctx as any)?.sessionManager?.getEntries?.() ?? [];
+			for (const e of entries) {
+				const usages: any[] = [];
+				if (e?.message?.usage) usages.push(e.message.usage);
+				if (e?.usage) usages.push(e.usage);
+				for (const u of usages) {
+					seen = true;
+					input += num(u.input); output += num(u.output);
+					cacheRead += num(u.cacheRead); cacheWrite += num(u.cacheWrite);
+					const c = typeof u.cost === "number" ? u.cost : u.cost?.total;
+					if (typeof c === "number" && Number.isFinite(c) && c > 0) cost += c;
+					turns += 1;
+				}
+			}
+			if (!seen) return;
+			const args = ["--session", sessionId, "usage", "report", "--spawn-id", spawnId, "--parent", parent, "--source", "self",
+				"--input", String(input), "--output", String(output), "--cache-read", String(cacheRead),
+				"--cache-write", String(cacheWrite), "--cost", String(cost), "--turns", String(turns)];
+			try { const ct = (ctx as any)?.getContextUsage?.()?.tokens; if (typeof ct === "number" && ct > 0) args.push("--context-tokens", String(Math.trunc(ct))); } catch { /* ignore */ }
+			const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
+			if (model) args.push("--model", model);
+			runBusAsync(args);
+		} catch {
+			// Best-effort telemetry: never break the agent loop or shutdown.
+		}
+	}
+
 	pi.on("agent_settled", async (_event, ctx) => {
 		busy = false;
 		lastCtx = ctx;
+		reportUsage(ctx);
 		if (sessionId) runBusAsync(["--session", sessionId, "heartbeat", "--status", "idle"]);
 		drainSpool(); // pick up compact/model records written during the final turn
 		runPendingCompact(ctx);
@@ -521,7 +565,8 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("session_shutdown", async () => {
+	pi.on("session_shutdown", async (_event, ctx) => {
+		reportUsage(ctx ?? lastCtx);
 		cleanup();
 		if (sessionId) {
 			runBusSync(["--session", sessionId, "deregister"]);

@@ -1,0 +1,25 @@
+import { hub } from "./hub.ts";
+import { parentPort, workerData } from "node:worker_threads";
+import { z } from "zod";
+import { name, digest, hash, check, request } from "./common.ts";
+import { open } from "./storage.ts";
+import { service } from "./service.ts";
+const x = z
+  .strictObject({ root: name, path: z.string(), token: digest })
+  .parse(workerData);
+const port = parentPort;
+check(port);
+const store = open(x.path, x.root, true);
+check(store.m.operator === hash(x.token));
+const sweep = setInterval(() => hub.expire(performance.now()), 500);
+sweep.unref();
+port.on("message", (v: unknown) => {
+  if (v === "stop") {
+    store.close();
+    port.close();
+    return;
+  }
+  const { r, ref } = z.strictObject({ ref: name, r: request }).parse(v);
+  port.postMessage({ ref, response: service(store, r) });
+});
+port.postMessage("ready");

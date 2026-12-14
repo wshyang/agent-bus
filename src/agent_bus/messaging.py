@@ -296,10 +296,15 @@ def register_session(
     auto_compact: bool | None = None,
     pid: int | None = None,
     meta: dict[str, Any] | None = None,
+    parent_session_id: str | None = None,
     now: int | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
     harness, native_id = parse_session_id(session_id)
+    clean_parent: str | None = None
+    if parent_session_id and str(parent_session_id).strip():
+        ph, pn = parse_session_id(str(parent_session_id).strip())
+        clean_parent = f"{ph}:{pn}"
     clean_role = validate_role(role)
     clean_alias = validate_alias(alias)
     clean_model = validate_model(model, allow_wildcard=False)
@@ -390,14 +395,15 @@ def register_session(
         )
         conn.execute(
             "INSERT INTO sessions(session_id, harness, native_session_id, alias, role, mode, "
-            "project, cwd, worktree_path, pid, pid_start, listen_mode, status, model, stopped_at, resume_ttl, "
+            "project, cwd, worktree_path, parent_session_id, pid, pid_start, listen_mode, status, model, stopped_at, resume_ttl, "
             "last_context_pack_id, auto_compact, desired_model, desired_model_gen, desired_model_failed_gen, "
             "last_seen, registered_at, meta_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(session_id) DO UPDATE SET "
             "alias = COALESCE(excluded.alias, sessions.alias), "
             "role = excluded.role, mode = excluded.mode, project = excluded.project, "
             "cwd = excluded.cwd, worktree_path = COALESCE(excluded.worktree_path, sessions.worktree_path), "
+            "parent_session_id = COALESCE(excluded.parent_session_id, sessions.parent_session_id), "
             "pid = excluded.pid, pid_start = excluded.pid_start, "
             "listen_mode = excluded.listen_mode, status = 'online', auto_compact = excluded.auto_compact, "
             "desired_model = excluded.desired_model, desired_model_gen = excluded.desired_model_gen, "
@@ -417,6 +423,7 @@ def register_session(
                 eff_project,
                 eff_cwd,
                 eff_worktree_path,
+                clean_parent,
                 owner_pid,
                 owner_start,
                 listen_mode,
@@ -528,7 +535,7 @@ def register_session(
             "session.registered",
             session_id,
             f"Registered {session_id} (role={clean_role}, mode={mode}, listen={listen_mode})",
-            {"alias": clean_alias, "model": clean_model, "pid": owner_pid},
+            {"alias": clean_alias, "model": clean_model, "pid": owner_pid, "parent_session_id": clean_parent},
             ts,
         )
         row = conn.execute(
@@ -542,6 +549,155 @@ def register_session(
     if resume_brief is not None:
         out["resume_brief"] = resume_brief
     return out
+
+
+def _usage_count(name: str, value: Any) -> int:
+    if type(value) is not int or value < 0:  # bool is not int here (type check)
+        raise FirewallError("USAGE_INVALID", f"usage count {name!r} must be a non-negative integer, got {value!r}")
+    return value
+
+
+def record_usage(
+    conn: sqlite3.Connection,
+    *,
+    reporter_session: str,
+    parent_session_id: str,
+    spawn_id: str,
+    session_id: str | None = None,
+    project: str | None = None,
+    agent: str | None = None,
+    model: str | None = None,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    cache_read: int = 0,
+    cache_write: int = 0,
+    cost_usd: float = 0.0,
+    turns: int = 0,
+    context_tokens: int = 0,
+    source: str | None = None,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Store one idempotent child-usage row; authorise before the duplicate check.
+
+    source='self': reporter must be the child session and pass _is_owner_tree_caller
+    against the child's pid (the SESSION_IN_USE owner-tree rule).
+    source='parent': reporter must equal the recorded parent. When source is
+    omitted it is inferred from the reporter (parent if reporter==parent, else self).
+    """
+    ts = int(time.time()) if now is None else now
+    clean_spawn = str(spawn_id or "").strip()
+    if not clean_spawn:
+        raise FirewallError("USAGE_INVALID", "usage report requires a non-empty --spawn-id")
+    if not parent_session_id or not str(parent_session_id).strip():
+        raise FirewallError("USAGE_INVALID", "usage report requires --parent <session-id>")
+    ph, pn = parse_session_id(str(parent_session_id).strip())
+    clean_parent = f"{ph}:{pn}"
+    counts = {
+        "input": _usage_count("input", input_tokens),
+        "output": _usage_count("output", output_tokens),
+        "cache_read": _usage_count("cache_read", cache_read),
+        "cache_write": _usage_count("cache_write", cache_write),
+        "turns": _usage_count("turns", turns),
+        "context_tokens": _usage_count("context_tokens", context_tokens),
+    }
+    if isinstance(cost_usd, bool) or not isinstance(cost_usd, (int, float)) or not (cost_usd >= 0) or cost_usd != cost_usd:
+        raise FirewallError("USAGE_INVALID", f"usage cost must be a non-negative number, got {cost_usd!r}")
+    reporter = str(reporter_session)
+    if source is None:
+        eff_source = "parent" if reporter == clean_parent else "self"
+    else:
+        eff_source = str(source).strip().lower()
+        if eff_source not in ("self", "parent"):
+            raise FirewallError("USAGE_INVALID", f"usage source must be 'self' or 'parent', got {source!r}")
+    clean_child: str | None = None
+    if session_id and str(session_id).strip():
+        ch, cn = parse_session_id(str(session_id).strip())
+        clean_child = f"{ch}:{cn}"
+    elif eff_source == "self":
+        clean_child = reporter
+    clean_agent = str(agent).strip()[:128] if agent and str(agent).strip() else None
+    clean_model = str(model).strip()[:256] if model and str(model).strip() else None
+
+    with immediate_tx(conn):
+        reporter_row = conn.execute(
+            "SELECT session_id, project, pid, parent_session_id FROM sessions WHERE session_id = ?", (reporter,)
+        ).fetchone()
+        parent_row = conn.execute(
+            "SELECT session_id, project, pid FROM sessions WHERE session_id = ?", (clean_parent,)
+        ).fetchone()
+        child_row = (
+            conn.execute(
+                "SELECT session_id, project, pid, parent_session_id FROM sessions WHERE session_id = ?", (clean_child,)
+            ).fetchone()
+            if clean_child else None
+        )
+        # --- authorisation (owner-tree rule behind SESSION_IN_USE) ---
+        if eff_source == "self":
+            if reporter != clean_child or child_row is None or not _is_owner_tree_caller(int(child_row["pid"])):
+                raise FirewallError(
+                    "USAGE_REPORTER_UNAUTHORISED",
+                    f"self usage report for {clean_child!r} requires the child session's owner process "
+                    "or its direct adapter child",
+                )
+            recorded = child_row["parent_session_id"]
+            if recorded is not None and str(recorded) != clean_parent:
+                raise FirewallError(
+                    "USAGE_REPORTER_UNAUTHORISED",
+                    f"child {clean_child!r} is recorded under parent {recorded!r}, not {clean_parent!r}",
+                )
+        else:  # parent
+            if reporter != clean_parent:
+                raise FirewallError(
+                    "USAGE_REPORTER_UNAUTHORISED",
+                    f"parent usage report requires reporter == recorded parent {clean_parent!r}, got {reporter!r}",
+                )
+            if child_row is not None:
+                recorded = child_row["parent_session_id"]
+                # Recorded parent on the child session is authoritative when present.
+                if recorded is not None and str(recorded) != clean_parent:
+                    raise FirewallError(
+                        "USAGE_REPORTER_UNAUTHORISED",
+                        f"child {clean_child!r} is recorded under parent {recorded!r}, not {clean_parent!r}",
+                    )
+                if recorded is None:
+                    raise FirewallError(
+                        "USAGE_REPORTER_UNAUTHORISED",
+                        f"child {clean_child!r} has no recorded parent; cannot be reported by {clean_parent!r}",
+                    )
+        eff_project = None
+        for r in (child_row, parent_row, reporter_row):
+            if r is not None:
+                eff_project = str(r["project"])
+                break
+        if eff_project is None:
+            if not project:
+                raise FirewallError("USAGE_REPORTER_UNAUTHORISED", f"unknown reporter session {reporter!r}")
+            eff_project = normalize_project(project)
+        elif project and normalize_project(project) != eff_project:
+            raise FirewallError("USAGE_INVALID", f"project {project!r} does not match session project {eff_project!r}")
+
+        existing = conn.execute(
+            "SELECT * FROM usage_events WHERE project = ? AND spawn_id = ?", (eff_project, clean_spawn)
+        ).fetchone()
+        if existing is not None:
+            out = row_to_dict(existing) or {}
+            out["idempotent_replay"] = True
+            return out
+        row_id = gen_id("use")
+        conn.execute(
+            "INSERT INTO usage_events(id, project, session_id, parent_session_id, spawn_id, agent, model, "
+            "input, output, cache_read, cache_write, cost_usd, turns, context_tokens, source, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (row_id, eff_project, clean_child, clean_parent, clean_spawn, clean_agent, clean_model,
+             counts["input"], counts["output"], counts["cache_read"], counts["cache_write"],
+             float(cost_usd), counts["turns"], counts["context_tokens"], eff_source, ts),
+        )
+        record_audit(conn, eff_project, "usage.recorded", reporter,
+                     f"usage recorded spawn={clean_spawn} source={eff_source} child={clean_child} parent={clean_parent}",
+                     {"spawn_id": clean_spawn, "source": eff_source, "session_id": clean_child,
+                      "parent_session_id": clean_parent}, ts)
+        row = conn.execute("SELECT * FROM usage_events WHERE id = ?", (row_id,)).fetchone()
+        return row_to_dict(row) or {}
 
 
 def request_model_switch(

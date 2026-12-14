@@ -1,0 +1,11 @@
+✔ bounded per-view content, independent revocation, stale capabilities (14.131682ms)
+✔ 20 source burst, global input budget, stall and queue loss visible (2387.380502ms)
+✔ managed projection synthetic-only, closed without active Follow, independent metadata (17884.52212ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 21079.84646

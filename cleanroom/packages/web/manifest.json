@@ -1,0 +1,22 @@
+{
+  "name": "web",
+  "version": "1.0.0",
+  "wire": 1,
+  "node": "v24.23.0",
+  "os": "darwin",
+  "argv": [
+    "main.ts"
+  ],
+  "kind": "console",
+  "grants": [
+    "projection"
+  ],
+  "files": {
+    "channel.ts": "35d5635b0a961682013b32301e9876739b466ec8cfe1226e856df245b18b7760",
+    "main.ts": "308e64eb034e1715d8c5517f654da89d6aeda56aed252eb4b398e6c1184d803a",
+    "browser.js": "2fe2da6d41b54aa2192a37e0ab210cd13b4b4ad28ca5aa892663e8986b54cbd9",
+    "layout.js": "e93675d7277b43420a6c5fd1bb325d085a0d73217fc7e7b48e5070d404945444",
+    "index.html": "d7f37d369179a41aa20f3e693fc98c3364f2bbe5232c8a9c99c69ac4e1be201e"
+  },
+  "maxFrame": 65536
+}

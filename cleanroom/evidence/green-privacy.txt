@@ -1,0 +1,21 @@
+✔ bounded per-view content, independent revocation, stale capabilities (10.616855ms)
+✔ 20 source burst, global input budget, stall and queue loss visible (16.317376ms)
+✔ managed projection synthetic-only, closed without active Follow, independent metadata (8661.669953ms)
+✔ Pi v3 binding, retry streak, typed errors, committed entry dedupe (10.176751ms)
+✔ LF, split UTF8, clipped record, malformed input, bounded progress (3.517219ms)
+✔ authorized exact handle, no history, shrink and larger replacement (6.280062ms)
+✔ Claude error precedence and isolated display batches (4.473164ms)
+✔ OpenCode local explicit assistant, continuity, no part fallback (0.425839ms)
+✔ Agy existing headless only, mismatched init, duplicates and omissions (0.357905ms)
+✔ visible text is bounded and sensitive shapes are suppressed (0.343678ms)
+✔ projection hides subagents and unshared evidence (5944.31504ms)
+✔ twenty contending ticket requesters each progress under fixed-order polling (15.421365ms)
+✔ committed hint survives crash and spool is bounded metadata (3561.786309ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 19405.20457

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "native": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "inbox",
+        "status",
+        "heartbeat",
+        "signal",
+        "send",
+        "ack"
+      ]
+    },
+    "args": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "op": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"
+    }
+  },
+  "required": [
+    "native",
+    "action",
+    "args"
+  ],
+  "additionalProperties": false
+}

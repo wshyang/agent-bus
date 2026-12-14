@@ -1,0 +1,139 @@
+✔ no-state paths and immutable foreign tree (3643.693925ms)
+✖ synthetic CLI goldens, immutable replay, scoped ACK and board (3713.228113ms)
+✖ two independent processes race for one role claim (3627.874253ms)
+✔ managed lock survives pause and kill never downgrades (5243.137585ms)
+✖ crash after commit before hint and response, recover original selection (1195.455872ms)
+✖ deny precedence and low mail, owner rotation, immutable evidence (1322.543272ms)
+✖ fenced lead, atomic leases, rollback of invalid fanout and dependencies (1158.006208ms)
+✔ nested SQL rollback includes hints (277.561476ms)
+✔ explicit repair after marked (1673.289843ms)
+✔ explicit repair after initialized (1341.018769ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 5
+ℹ fail 5
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 24530.043877
+
+✖ failing tests:
+
+test at tests/core.test.ts:14:1
+✖ synthetic CLI goldens, immutable replay, scoped ACK and board (3713.228113ms)
+  AssertionError [ERR_ASSERTION]: inbox {"error":"denied"}
+  
+  
+  2 !== 0
+  
+      at run (file:///workspace/airlock/tests/util.ts:15:8)
+      at call (file:///workspace/airlock/tests/util.ts:19:46)
+      at TestContext.<anonymous> (file:///workspace/airlock/tests/core.test.ts:17:18)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests/core.test.ts:31:1
+✖ two independent processes race for one role claim (3627.874253ms)
+  AssertionError [ERR_ASSERTION]: send queue:any/dev job --kind task.assign {"error":"denied"}
+  
+  
+  2 !== 0
+  
+      at run (file:///workspace/airlock/tests/util.ts:15:8)
+      at call (file:///workspace/airlock/tests/util.ts:19:46)
+      at TestContext.<anonymous> (file:///workspace/airlock/tests/core.test.ts:34:1)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests/core.test.ts:46:1
+✖ crash after commit before hint and response, recover original selection (1195.455872ms)
+  AssertionError [ERR_ASSERTION]: send @b first {"error":"denied"}
+  
+  
+  2 !== 0
+  
+      at run (file:///workspace/airlock/tests/util.ts:15:8)
+      at call (file:///workspace/airlock/tests/util.ts:19:46)
+      at TestContext.<anonymous> (file:///workspace/airlock/tests/core.test.ts:49:1)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests/policy.test.ts:4:1
+✖ deny precedence and low mail, owner rotation, immutable evidence (1322.543272ms)
+  AssertionError [ERR_ASSERTION]: block add pi:q {"error":"denied"}
+  
+  
+  2 !== 0
+  
+      at run (file:///workspace/airlock/tests/util.ts:15:8)
+      at call (file:///workspace/airlock/tests/util.ts:19:46)
+      at TestContext.<anonymous> (file:///workspace/airlock/tests/policy.test.ts:7:1)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests/policy.test.ts:16:1
+✖ fenced lead, atomic leases, rollback of invalid fanout and dependencies (1158.006208ms)
+  AssertionError [ERR_ASSERTION]: leader claim {"error":"denied"}
+  
+  
+  2 !== 0
+  
+      at run (file:///workspace/airlock/tests/util.ts:15:8)
+      at call (file:///workspace/airlock/tests/util.ts:19:46)
+      at TestContext.<anonymous> (file:///workspace/airlock/tests/policy.test.ts:19:1)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

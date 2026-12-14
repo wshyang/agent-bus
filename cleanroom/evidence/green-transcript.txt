@@ -1,0 +1,15 @@
+✔ Pi v3 binding, retry streak, typed errors, committed entry dedupe (7.417822ms)
+✔ LF, split UTF8, clipped record, malformed input, bounded progress (7.394404ms)
+✔ authorized exact handle, no history, shrink and larger replacement (6.406598ms)
+✔ Claude error precedence and isolated display batches (3.339779ms)
+✔ OpenCode local explicit assistant, continuity, no part fallback (0.53555ms)
+✔ Agy existing headless only, mismatched init, duplicates and omissions (3.921278ms)
+✔ visible text is bounded and sensitive shapes are suppressed (0.417903ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 560.05671

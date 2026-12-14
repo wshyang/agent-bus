@@ -1,0 +1,12 @@
+✔ crossed Unix socket sends no business operation, disabled managed routes (4319.008231ms)
+✔ kill managed after commit, recover same ACK and isolate incoming selection (5906.966372ms)
+✔ terminal frames and synthetic independent verification without ACK coupling (9137.820911ms)
+✔ refuse incompatible schema before database changes (1167.514374ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 20956.07829

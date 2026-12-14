@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterator
 from .firewall import FirewallError
 from .paths import db_path
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     filter_mode          TEXT NOT NULL DEFAULT 'open'
                          CHECK (filter_mode IN ('open','allowlist','allowlist-mute')),
     worktree_path        TEXT,
+    parent_session_id    TEXT,
     last_seen            INTEGER NOT NULL,
     registered_at        INTEGER NOT NULL,
     meta_json            TEXT NOT NULL DEFAULT '{}',
@@ -247,6 +248,7 @@ CREATE TABLE IF NOT EXISTS swarm_tasks (
     implementer_vendor   TEXT,
     wave_id              TEXT,
     merged_at            INTEGER,
+    depends_on_json      TEXT NOT NULL DEFAULT '[]',
     created_at           INTEGER NOT NULL,
     updated_at           INTEGER NOT NULL
 );
@@ -371,6 +373,30 @@ CREATE TABLE IF NOT EXISTS swarm_waves (
 
 CREATE INDEX IF NOT EXISTS idx_swarm_waves_project_state
     ON swarm_waves(project, state);
+
+CREATE TABLE IF NOT EXISTS usage_events (
+    id                TEXT PRIMARY KEY,
+    project           TEXT NOT NULL,
+    session_id        TEXT,
+    parent_session_id TEXT,
+    spawn_id          TEXT NOT NULL,
+    agent             TEXT,
+    model             TEXT,
+    input             INTEGER NOT NULL DEFAULT 0 CHECK (input >= 0),
+    output            INTEGER NOT NULL DEFAULT 0 CHECK (output >= 0),
+    cache_read        INTEGER NOT NULL DEFAULT 0 CHECK (cache_read >= 0),
+    cache_write       INTEGER NOT NULL DEFAULT 0 CHECK (cache_write >= 0),
+    cost_usd          REAL NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
+    turns             INTEGER NOT NULL DEFAULT 0 CHECK (turns >= 0),
+    context_tokens    INTEGER NOT NULL DEFAULT 0 CHECK (context_tokens >= 0),
+    source            TEXT NOT NULL CHECK (source IN ('self','parent')),
+    created_at        INTEGER NOT NULL,
+    UNIQUE (project, spawn_id)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_project_parent
+    ON usage_events(project, parent_session_id);
+CREATE INDEX IF NOT EXISTS idx_usage_session
+    ON usage_events(session_id);
 """
 
 
@@ -733,6 +759,34 @@ def _migrate_v11_to_v12(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS passcodes")
 
 
+def _migrate_v12_to_v13(conn: sqlite3.Connection) -> None:
+    # Guarded: earlier migrations replay SCHEMA_SQL, which already carries these.
+    if "parent_session_id" not in _table_columns(conn, "sessions"):
+        conn.execute("ALTER TABLE sessions ADD COLUMN parent_session_id TEXT")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS usage_events ("
+        "id TEXT PRIMARY KEY, project TEXT NOT NULL, session_id TEXT, parent_session_id TEXT, "
+        "spawn_id TEXT NOT NULL, agent TEXT, model TEXT, "
+        "input INTEGER NOT NULL DEFAULT 0 CHECK (input >= 0), "
+        "output INTEGER NOT NULL DEFAULT 0 CHECK (output >= 0), "
+        "cache_read INTEGER NOT NULL DEFAULT 0 CHECK (cache_read >= 0), "
+        "cache_write INTEGER NOT NULL DEFAULT 0 CHECK (cache_write >= 0), "
+        "cost_usd REAL NOT NULL DEFAULT 0 CHECK (cost_usd >= 0), "
+        "turns INTEGER NOT NULL DEFAULT 0 CHECK (turns >= 0), "
+        "context_tokens INTEGER NOT NULL DEFAULT 0 CHECK (context_tokens >= 0), "
+        "source TEXT NOT NULL CHECK (source IN ('self','parent')), "
+        "created_at INTEGER NOT NULL, UNIQUE (project, spawn_id))"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_project_parent ON usage_events(project, parent_session_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_session ON usage_events(session_id)")
+
+
+def _migrate_v13_to_v14(conn: sqlite3.Connection) -> None:
+    # Guarded: SCHEMA_SQL replay on fresh/earlier-migrated DBs already carries it.
+    if "depends_on_json" not in _table_columns(conn, "swarm_tasks"):
+        conn.execute("ALTER TABLE swarm_tasks ADD COLUMN depends_on_json TEXT NOT NULL DEFAULT '[]'")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (2, _migrate_v1_to_v2),
     (3, _migrate_v2_to_v3),
@@ -745,6 +799,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (10, _migrate_v9_to_v10),
     (11, _migrate_v10_to_v11),
     (12, _migrate_v11_to_v12),
+    (13, _migrate_v12_to_v13),
+    (14, _migrate_v13_to_v14),
 )
 
 

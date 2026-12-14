@@ -1,0 +1,9 @@
+✔ mixed stdio MCP and non-MCP, shared receipt, explicit ACK (4841.675759ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5237.684161

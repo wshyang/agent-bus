@@ -1,0 +1,65 @@
+# Pilot CLI contract and compatibility boundary
+
+The CLI compatibility table supplies command groups, selected option names, defaults, target forms and exit categories. There are no exact owner-approved legacy stdin/argv/stdout/stderr snapshots in this input. The following are independently designed forms. **Do not redirect existing automation without a fixture comparison.** Keep frozen observations limited to normalized, redacted input/output, status and externally visible postconditions. A source checkout is unnecessary.
+
+Run `node bin/bus.ts --help` for the parser field inventory. Dots in command keys mean subcommands separated by a space. The inventory includes internal fields and gated operations. Prefer named flags for non-leading values. --root, --profile, --json, --op and --out can appear before or after the command. --json is redundant. Output is JSON to stdout on success except for a terminal dump. Machine errors go to stderr. Protocol bridges own their stdout. No implicit flag pass-through. IDs are scoped to the principal and root. Operator credentials, session credentials and adapter credentials are distinct.
+
+| Operation | Standalone | Managed CLI / Unix | MCP |
+| --- | --- | --- | --- |
+| init, repair | Local owner | Local owner before daemon | No |
+| register, rotate, revoke | Operator | Operator | No |
+| whoami, peers, listen on/off, quota pause/resume, deregister | Session | Session | No |
+| heartbeat | Disabled without a trusted adapter | Adapter only | No |
+| status, inbox, send, ack | Session | Session or adapter | Only these four tools |
+| reply, post, board, thread, wait, inbox --auto-ack | Session | Session, explicit pull | No |
+| block, allowlist, individual trust | Recipient | Recipient | No |
+| trust project | Operator | Operator | No |
+| context create/show/list, stage-artifact | Project text snapshot | Same | No |
+| claim, release-claim, fanout, cancel | Partial role queues | Disabled | No |
+| leader claim/status/checkpoint/release/transfer, lease acquire/renew/release/list/check | Fenced pilot | Disabled | No |
+| swarm init/status/close, tasks add/list/update/verify | Pilot | Disabled | No |
+| monitor, escalations, archive, watch, usage report/summary | Partial snapshots | Partial snapshots | No |
+| recover, prune | Caller scope | Caller scope | No |
+| grant adapter, grant view, observe, content, view revoke | Disabled | Operator | No |
+| projection, demand, signal, publish | Disabled | Scoped read or ephemeral protocol only | No |
+| daemon start, daemon status | Status informational | Foreground, informational status | No |
+| model | Desired state only, no applied-host validation | Disabled | No |
+| worktree, wave landing, headless, cleanup, GC, other unsupported forms | Refused | Refused | No |
+
+Synthetic syntax examples using the standalone README function
+
+```bash
+printf 'What is the milestone?' | bus a send @two --kind query --subject 'Milestone' --op q1
+bus b inbox --offset 0 --limit 10
+bus b post 'Review @one' --op post1
+bus b board --dump-frame 80x24
+bus b wait --timeout 0
+bus a leader claim
+bus a lease acquire 'src/**,lock:docs'
+bus a swarm init run1 --epoch 1
+bus a tasks add api --epoch 1
+bus a tasks add docs --depends-on api --epoch 1
+bus a send queue:any/dev 'Check docs' --kind task.assign
+bus b claim
+bus a fanout '[{"to":"@two","body":"review"}]'
+```
+
+A project recipient is project:demo. Board posts use board:demo. Direct addresses are native IDs or @alias. Queue form is queue:harness/role, with any as wildcard harness. Filters run before trust. Role names and external text do not create permissions. Message body bytes are limited to 4096 or 8192 for task.result, subject to 160. Leader changes default to normal. A project notice defaults to low. Lease, leader, session freshness and claim defaults are 1800, 120, 300 and 900 seconds respectively. There is no automatic model delivery.
+
+Pilot exit categories are 0 for success including empty inbox, 1 for operational unavailability, no claim or wait timeout, 2 for invalid, unsupported or unauthorized, 3 for missing wait parent, 4 for lease conflict, 5 for occupied leadership and 6 for stale epoch. Worktree exit 7 has no enabled path. --dump-frame uses bounded WIDTHxHEIGHT, 20–240 by 4–100. TUI is a snapshot. watch returns a finite event snapshot. Inbox lists at most 20 oldest unacknowledged selections per request. Explicit --auto-ack freezes the result and operation ID transactionally. After result pruning, retries report committed and unavailable. Do not use a new ID after an unknown submission. --out creates a new private profile. If issuance loses its local destination or response, rotate explicitly with a new owner operation and fresh --out file.
+
+## Local MCP
+
+Launch `node bin/bus.ts --root "$d/root" --profile "$d/a" mcp` in the managed rehearsal. The bridge uses JSON-RPC over newline-delimited stdio, initialized before tools/list or tools/call. Each call is serialized. Mutations require an explicit op. Examples to pipe as three input lines follow.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inbox","arguments":{}}}
+```
+
+No remote listener or automatic replay. Tool results carry JSON encoded text. Unsupported protocol options and cancellation behavior need host-level qualification.
+
+## Separate local skill manager
+
+Use `node bin/skill-manager.ts /absolute/private/catalog.json plan`. The directory must be private and contain a regular SKILL.md. Catalog shape is `{"version":1,"source":"SKILL.md","digest":"SHA256_HEX","target":"review.md"}`. Authorize with `install PLAN_ID approve-write` and append `replace` for an edited existing file. Replanning is required after drift. No network, arbitrary source commands, archives, package discovery, plugin installation or implicit user writes. This deliberately supports a single local text source.

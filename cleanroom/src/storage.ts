@@ -1,0 +1,297 @@
+import { generateKeyPairSync } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import {
+  closeSync,
+  openSync,
+  fsyncSync,
+  existsSync,
+  readdirSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  readSync,
+  statfsSync,
+} from "node:fs";
+import { dirname } from "node:path";
+import { z } from "zod";
+import {
+  check,
+  dirLock,
+  file,
+  fault,
+  marker,
+  hash,
+  id,
+  json,
+  key,
+  modeOk,
+  save,
+  uidOk,
+  profile,
+  type Marker,
+  type Profile,
+  mode,
+} from "./common.ts";
+const sql = `
+CREATE TABLE identity(root TEXT PRIMARY KEY, mode TEXT NOT NULL, version INTEGER NOT NULL) STRICT;
+CREATE TABLE project(name TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
+CREATE TABLE binding(token TEXT PRIMARY KEY, principal TEXT NOT NULL UNIQUE, scope TEXT NOT NULL) STRICT;
+CREATE TABLE receipt(principal TEXT, op TEXT, fingerprint TEXT NOT NULL, result TEXT, terminal INTEGER NOT NULL, PRIMARY KEY(principal,op)) STRICT;
+CREATE TABLE pledge(project TEXT, item TEXT, recipient TEXT, PRIMARY KEY(project,item,recipient)) STRICT;
+CREATE TABLE audit(seq INTEGER PRIMARY KEY, project TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, at INTEGER NOT NULL, ref TEXT NOT NULL) STRICT;
+CREATE TABLE hint(seq INTEGER PRIMARY KEY, target TEXT NOT NULL, ref TEXT NOT NULL, sent INTEGER DEFAULT 0) STRICT;
+PRAGMA user_version=1;`;
+function sync(dir: string) {
+  const fd = openSync(dir, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+function publish(m: Marker) {
+  const f = m.path + "/marker";
+  save(f + ".new", m);
+  renameSync(f + ".new", f);
+  sync(m.path);
+}
+function validate(p: string) {
+  const st = lstatSync(p);
+  check(
+    st.isDirectory() &&
+      uidOk(st.uid) &&
+      modeOk(st.mode) &&
+      realpathSync(p) === p &&
+      p.length < 92 &&
+      !/^\/tmp\/agent-bus(?:-\d+)?$/.test(p),
+    "private dedicated path required",
+  );
+  // Filesystem whitelist is Linux-defined; other platforms skip it (PORTING.md).
+  check(
+    process.platform !== "linux" ||
+      [0x794c7630, 0xef53, 0x1021994, 0x58465342].includes(statfsSync(p).type),
+    "unsupported filesystem",
+  );
+}
+export function inspect(p: string, repair = false) {
+  validate(p);
+  check(existsSync(p + "/marker"), "unmarked root");
+  const m = marker.parse(json(p + "/marker"));
+  check(
+    m.path === p && (repair || m.phase === "READY"),
+    "incomplete or relocated root",
+  );
+  return m;
+}
+export function credentials(
+  p: string,
+  f: string,
+  entry: string,
+  repair = false,
+) {
+  const m = inspect(p, repair),
+    c = profile.parse(json(f));
+  check(
+    m.root === c.root &&
+      m.peer === c.peer &&
+      m.mode === c.mode &&
+      p === c.path &&
+      c.entry === entry &&
+      c.runtime === process.execPath,
+    "profile mismatch",
+  );
+  return c;
+}
+function lock(p: string, wait: boolean) {
+  validate(p);
+  return dirLock(p, wait);
+}
+function files(p: string) {
+  for (const f of readdirSync(p)) {
+    check(
+      /^(marker(\.new)?|store(\-wal|\-shm|\-journal)?|bus\.sock|hints)$/.test(
+        f,
+      ),
+      "foreign state",
+    );
+    const path = p + "/" + f;
+    if (f === "bus.sock") {
+      check(lstatSync(path).isSocket() && uidOk(lstatSync(path).uid));
+      continue;
+    }
+    if (f === "hints") {
+      validate(path);
+      continue;
+    }
+    check(
+      modeOk(file(path, Number.MAX_SAFE_INTEGER).mode),
+      "private data required",
+    );
+  }
+}
+function connect(m: Marker, create = false) {
+  const p = m.path + "/store";
+  files(m.path);
+  if (!create) {
+    const fd = openSync(p, "r");
+    try {
+      const b = Buffer.alloc(100);
+      check(
+        readSync(fd, b) === 100 && b.readUInt32BE(60) === 1,
+        "incompatible database",
+      );
+    } finally {
+      closeSync(fd);
+    }
+  }
+  const db = new DatabaseSync(p, { timeout: 5000 });
+  try {
+    db.exec(
+      "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;",
+    );
+    if (create) {
+      db.exec("BEGIN IMMEDIATE;" + sql);
+      db.prepare("INSERT INTO identity VALUES(?,?,1)").run(m.root, m.mode);
+      db.exec("COMMIT");
+    }
+    const row = z.strictObject({
+      root: z.literal(m.root),
+      mode: z.literal(m.mode),
+      version: z.literal(1),
+    });
+    row.parse(db.prepare("SELECT * FROM identity").get());
+    check(
+      db.prepare("PRAGMA user_version").get()?.["user_version"] === 1,
+      "schema mismatch",
+    );
+    if (create) db.exec("PRAGMA journal_mode=WAL");
+    return db;
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+}
+export function init(p: string, f: string, entry: string, requested: string) {
+  const kind = mode.parse(requested);
+  check(
+    !existsSync(f) &&
+      !f.startsWith(p + "/") &&
+      realpathSync(dirname(f)) === dirname(f),
+    "new external profile required",
+  );
+  if (!existsSync(p)) {
+    check(
+      realpathSync(dirname(p)) === dirname(p) &&
+        !/^\/tmp\/agent-bus(?:-\d+)?$/.test(p),
+    );
+    mkdirSync(p, { mode: 0o700 });
+    sync(dirname(p));
+  }
+  const release = lock(p, false);
+  try {
+    check(!readdirSync(p).length, "nonempty root");
+    const pair = generateKeyPairSync("ed25519");
+    const c: Profile = {
+      mode: kind,
+      token: key(),
+      peer: pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
+      privateKey: pair.privateKey
+        .export({ type: "pkcs8", format: "pem" })
+        .toString(),
+      root: id(),
+      path: p,
+      wire: 1,
+      entry,
+      runtime: process.execPath,
+      kind: "owner",
+    };
+    save(f, c);
+    sync(dirname(f));
+    const m: Marker = {
+      phase: "INITIALIZING",
+      schema: 1,
+      mode: kind,
+      root: c.root,
+      path: p,
+      operator: hash(c.token),
+      peer: c.peer,
+    };
+    publish(m);
+    fault("marked");
+    connect(m, true).close();
+    sync(p);
+    fault("initialized");
+    publish({ ...m, phase: "READY" });
+    return { root: c.root, mode: kind };
+  } finally {
+    release();
+  }
+}
+export function repair(c: Profile) {
+  const p = c.path,
+    release = lock(p, false);
+  try {
+    const m = inspect(p, true);
+    check(m.root === c.root && hash(c.token) === m.operator);
+    files(p);
+    if (existsSync(p + "/marker.new")) {
+      const n = marker.parse(json(p + "/marker.new"));
+      check(
+        n.root === m.root &&
+          n.phase === "READY" &&
+          n.operator === m.operator &&
+          n.mode === m.mode &&
+          n.path === p &&
+          n.peer === m.peer,
+      );
+    }
+    check(existsSync(p + "/store") || m.phase === "INITIALIZING");
+    connect(m, !existsSync(p + "/store")).close();
+    if (m.phase === "INITIALIZING") {
+      if (existsSync(p + "/marker.new")) {
+        renameSync(p + "/marker.new", p + "/marker");
+        sync(p);
+      } else publish({ ...m, phase: "READY" });
+    }
+    return { ready: true, root: c.root };
+  } finally {
+    release();
+  }
+}
+export function open(p: string, root: string, managed: boolean) {
+  const release = lock(p, !managed);
+  try {
+    const m = inspect(p);
+    check(
+      m.root === root && m.mode === (managed ? "managed" : "standalone"),
+      "root mode mismatch",
+    );
+    const db = connect(m);
+    return {
+      m,
+      db,
+      close() {
+        db.close();
+        release();
+      },
+    };
+  } catch (e) {
+    release();
+    throw e;
+  }
+}
+export type Store = ReturnType<typeof open>;
+export function transaction<T>(db: DatabaseSync, fn: () => T): T {
+  const nested = db.isTransaction;
+  db.exec(nested ? "SAVEPOINT sub" : "BEGIN IMMEDIATE");
+  try {
+    const r = fn();
+    db.exec(nested ? "RELEASE sub" : "COMMIT");
+    return r;
+  } catch (e) {
+    if (db.isTransaction)
+      db.exec(nested ? "ROLLBACK TO sub; RELEASE sub" : "ROLLBACK");
+    throw e;
+  }
+}

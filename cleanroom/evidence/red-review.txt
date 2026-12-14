@@ -1,0 +1,39 @@
+✔ crossed Unix socket sends no business operation, disabled managed routes (4833.013475ms)
+✔ kill managed after commit, recover same ACK and isolate incoming selection (5676.872149ms)
+✖ terminal frames and synthetic independent verification without ACK coupling (4078.744211ms)
+✔ refuse incompatible schema before database changes (819.752478ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 3
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15757.30374
+
+✖ failing tests:
+
+test at tests/release.test.ts:29:1
+✖ terminal frames and synthetic independent verification without ACK coupling (4078.744211ms)
+  AssertionError [ERR_ASSERTION]: swarm init demo --epoch 1 --request 25a97482b6fe2a48cd35ca721e28ad52cb5f1cf73a26acb5bb2aabf87138083d --verifier queue:any/review {"error":"unsupported flag verifier"}
+  
+  
+  2 !== 0
+  
+      at run (file:///workspace/airlock/tests/util.ts:15:8)
+      at call (file:///workspace/airlock/tests/util.ts:19:46)
+      at TestContext.<anonymous> (file:///workspace/airlock/tests/release.test.ts:40:1)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

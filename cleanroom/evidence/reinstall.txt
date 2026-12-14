@@ -1,0 +1,19 @@
+
+added 5 packages in 7s
+
+> airlock-bus@0.1.0 build
+> node bin/build.ts
+
+npm notice
+npm notice New major version of npm available! 11.19.1 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+Rebuilt package hashes identical
+{"version":"0.1.0"}
+{"root":"e4c6f778607b4363aa2c7c6b","mode":"standalone"}
+{"id":"pi:p","inc":"1e1079b901a5d4dc7af2db09","generation":"c61ac921bf4ce094fd2cfe8e","principal":"cdb26e9a9b7b87fbd4c81b3f3fbdfe43e11402f12d18e29b0f0d935fad944411"}
+{"id":"claude:c","inc":"4c6b64cdb3172a66508dc152","generation":"40ac2136fb7afecd4f47ef3f","principal":"84526c55f07b1a7e2583c24a0745bc6fee4299f604940c125bb08820e737db02"}
+{"id":"c66822da39fc8c6103af8b99","priority":"normal","thread":"c66822da39fc8c6103af8b99","parent":null,"recipients":1}
+{"messages":[{"id":"c66822da39fc8c6103af8b99","at":1797171189909,"thread":"c66822da39fc8c6103af8b99","parent":null,"kind":"notice","from":"pi:p","to":"claude:c","priority":"normal","subject":"notice","data":{"untrustedText":"hello","artifact":null},"provenance":"unverified","cancelled":false}]}
+{"project":"demo","peers":[{"id":"pi:p","alias":"one","inc":"1e1079b901a5d4dc7af2db09","role":"dev","busy":false,"listen":false,"paused":false,"live":true,"seen":1797171187960,"model":"","desired":"","generation":0},{"id":"claude:c","alias":"two","inc":"4c6b64cdb3172a66508dc152","role":"dev","busy":false,"listen":false,"paused":false,"live":true,"seen":1797171188625,"model":"","desired":"","generation":0}],"run":null,"unread":1,"overdue":[],"blockers":[],"unfilled":[],"delivery":"pull","automaticTurns":false}

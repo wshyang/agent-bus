@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"
+    },
+    "version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "wire": {
+      "type": "number",
+      "const": 1
+    },
+    "node": {
+      "type": "string",
+      "const": "v24.22.3"
+    },
+    "os": {
+      "type": "string",
+      "const": "linux"
+    },
+    "argv": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "pack",
+        "console",
+        "adapter"
+      ]
+    },
+    "grants": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"
+      }
+    },
+    "files": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z]+\\.(ts|md|html|js)$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "maxFrame": {
+      "type": "number",
+      "const": 65536
+    }
+  },
+  "required": [
+    "name",
+    "version",
+    "wire",
+    "node",
+    "os",
+    "argv",
+    "kind",
+    "grants",
+    "files",
+    "maxFrame"
+  ],
+  "additionalProperties": false
+}

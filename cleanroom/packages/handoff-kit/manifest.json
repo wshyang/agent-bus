@@ -1,0 +1,20 @@
+{
+  "name": "handoff-kit",
+  "version": "1.0.0",
+  "wire": 1,
+  "node": "v24.23.0",
+  "os": "darwin",
+  "argv": [],
+  "kind": "pack",
+  "grants": [
+    "inbox",
+    "card"
+  ],
+  "files": {
+    "planner.md": "3322c732b2b5782d48f6037e36a3b6fcd20e01673ad3c9f538621a4d8eb4c8c6",
+    "lead.md": "808a482fa6408a88107fc6bec81e96d86b1c2c986e4f20557c6e4501d8bc41c2",
+    "deputy.md": "3552871fceae9dcb60330f9f4aa9f6188dfbc87773fb4b603b78c42ef909bab8",
+    "verifier.md": "0f039f2cf97de1dfc2baf83f6207aba04de12ecb877acb0ac846f402dcf68230"
+  },
+  "maxFrame": 65536
+}

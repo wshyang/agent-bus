@@ -1,0 +1,123 @@
+import { z } from "zod";
+import { check, bytes, id } from "./common.ts";
+const event = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("excerpt"),
+    text: z
+      .string()
+      .min(1)
+      .refine(
+        (v) =>
+          bytes(v) <= 2048 &&
+          Buffer.from(v).toString() === v &&
+          !/<|>|[\\/]|\b(?:sk-|ghp_|bearer|password|token|secret|api.?key)|\w\s*=|\$\{?\w+|[\p{Cf}]|[\x00-\x08\x0b-\x1f]/iu.test(
+            v,
+          ),
+      ),
+  }),
+  z.strictObject({
+    kind: z.literal("stopped"),
+    reason: z.enum(["stop", "length", "toolUse"]),
+    streak: z.literal(0),
+  }),
+  z.strictObject({
+    kind: z.literal("retry"),
+    streak: z.int().positive().max(100000),
+  }),
+  z.strictObject({
+    kind: z.literal("error"),
+    category: z.enum(["rate", "network", "quota", "service", "reported"]),
+  }),
+  z.strictObject({ kind: z.literal("gap") }),
+  z.strictObject({ kind: z.literal("unavailable") }),
+]);
+type State = {
+  profile: string;
+  viewer: string;
+  until: number;
+  ticket: string;
+  last: number;
+  events: z.infer<typeof event>[];
+};
+export class Hub {
+  sources = new Map<string, State>();
+  starts: number[] = [];
+  waiters = new Map<string, number>();
+  grant(k: string, profile: string) {
+    if (this.sources.get(k)?.profile === profile) return;
+    check(this.sources.size < 20, "content source limit");
+    this.sources.set(k, {
+      profile,
+      viewer: "",
+      until: 0,
+      ticket: "",
+      last: -Infinity,
+      events: [],
+    });
+  }
+  revoke(k: string) {
+    this.sources.delete(k);
+    this.waiters.delete(k);
+  }
+  expire(now: number) {
+    for (const [k, v] of this.sources)
+      if (v.viewer && v.until <= now) this.revoke(k);
+  }
+  request(k: string, viewer: string, now: number) {
+    this.expire(now);
+    const s = this.sources.get(k);
+    if (!s) return null;
+    if (s.viewer && s.viewer !== viewer) {
+      s.events = [{ kind: "gap" }];
+      s.ticket = "";
+    }
+    s.viewer = viewer;
+    s.until = now + 3500;
+    return {
+      profile: s.profile,
+      events: s.events.splice(0),
+      limits: "2048 bytes per excerpt · synthetic only",
+    };
+  }
+  reserve(k: string, now: number) {
+    this.expire(now);
+    const s = this.sources.get(k);
+    this.starts = this.starts.filter((t) => now - t < 1000);
+    if (!s || !s.viewer || now - s.last < 1000) return null;
+    // An eager caller cannot continually take the next rolling window.
+    for (const [key, asked] of this.waiters)
+      if (now - asked > 1500) this.waiters.delete(key);
+    this.waiters.set(k, now);
+    if (this.starts.length >= 4 || this.waiters.keys().next().value !== k)
+      return null;
+    this.waiters.delete(k);
+    if (s.ticket) s.events = [{ kind: "gap" }];
+    s.ticket = id();
+    s.last = now;
+    this.starts.push(now);
+    return s.ticket;
+  }
+  put(k: string, ticket: string, now: number, raw: unknown) {
+    this.expire(now);
+    const s = this.sources.get(k);
+    check(
+      s && ticket && ticket === s.ticket && now - s.last < 1000,
+      "stale content ticket",
+    );
+    s.ticket = "";
+    const events = event.array().max(128).parse(raw);
+    const size = (x: unknown) => bytes(JSON.stringify(x));
+    if (
+      size([...s.events, ...events]) > 49152 ||
+      s.events.length + events.length > 128
+    ) {
+      s.events = [{ kind: "gap" }];
+      return;
+    }
+    s.events.push(...events);
+  }
+}
+export const hub = new Hub();
+export function endView(viewer: string) {
+  for (const [key, s] of hub.sources) if (s.viewer === viewer) hub.revoke(key);
+}

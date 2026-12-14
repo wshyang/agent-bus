@@ -1,0 +1,22 @@
+{
+  "change": "greenfield-agent-bus-typescript",
+  "source_version": 5,
+  "contract": {
+    "capabilities": 11,
+    "requirements": 90,
+    "scenarios": 178
+  },
+  "tests": {
+    "tests": 39,
+    "pass": 39,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0
+  },
+  "strict_ts_files": 77,
+  "strict_openspec": true,
+  "installed_harness_versions_verified": [],
+  "legacy_observed": false,
+  "rollout": "hold"
+}

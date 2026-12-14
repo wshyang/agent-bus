@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Agent Bus · Observatory</title
+  ><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0 auto;
+      padding: 3vw;
+      max-width: 1550px;
+      background: #101923;
+      color: #e8edf2;
+      font: 15px/1.55 system-ui;
+    }
+    main,
+    header,
+    nav {
+      display: flex;
+      gap: 14px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    header {
+      border-bottom: 1px solid #344454;
+      padding-bottom: 16px;
+      justify-content: space-between;
+    }
+    h1 {
+      font-size: 25px;
+      margin: 0;
+    }
+    h2 {
+      font-size: 17px;
+    }
+    small,
+    #status {
+      color: #9fc5d8;
+    }
+    nav {
+      padding: 14px 0;
+    }
+    button,
+    input {
+      font: inherit;
+      color: inherit;
+      background: #182736;
+      border: 1px solid #41576c;
+      border-radius: 7px;
+      padding: 7px 14px;
+      cursor: pointer;
+    }
+    button:hover,
+    button[aria-pressed="true"] {
+      border-color: #63dbbc;
+      color: #74e7c8;
+    }
+    button:focus-visible {
+      outline: 3px solid #ffd880;
+    }
+    #panes {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(238px, 1fr));
+      gap: 12px;
+    }
+    article,
+    section {
+      border-radius: 12px;
+      border: 1px solid #2b4054;
+      padding: 16px;
+      background: #152230;
+    }
+    article {
+      max-width: 480px;
+      overflow-wrap: anywhere;
+    }
+    article button {
+      font-size: 13px;
+      margin: 8px 6px 0 0;
+    }
+    article strong {
+      display: block;
+      font-size: 19px;
+    }
+    article.hot {
+      border-color: #d59159;
+    }
+    section {
+      margin-top: 16px;
+    }
+    pre {
+      font-size: 13px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    #attention {
+      color: #ffbd7f;
+    }
+    #warning {
+      margin: 16px 0;
+      color: #9fc5d8;
+    }
+    #badge {
+      color: #79dcc5;
+      font: bold 12px monospace;
+      letter-spacing: 2px;
+    }
+    footer {
+      padding: 16px 0;
+      color: #92acbf;
+    }
+  </style>
+  <header>
+    <div>
+      <div id="badge">AGENT BUS / OBSERVATORY</div>
+      <h1>Live Sessions</h1>
+    </div>
+    <div id="status" role="status">Connecting…</div>
+  </header>
+  <div id="warning">
+    Read-only prototype · Metadata by default · Host support unverified
+  </div>
+  <main>
+    <button id="pause">Pause arrangement</button><span id="attention"></span>
+  </main>
+  <nav id="nav"></nav>
+  <div id="panes"></div>
+  <section id="detail">
+    <h2 id="title">Peer inspector</h2>
+    <pre id="items">Select a session to inspect it.</pre>
+    <button id="content" hidden>Request Follow excerpts</button>
+    <pre id="excerpt"></pre>
+    <div id="references"></div>
+  </section>
+  <footer>
+    Activity measures observed events. Quiet panes do not imply completion.
+    Follow text may contain sensitive information.
+  </footer>
+  <script type="module" src="/browser.js"></script>
+</html>

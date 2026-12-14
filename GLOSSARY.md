@@ -60,11 +60,11 @@ A Session state (`paused_quota`) indicating its Harness hit model usage or rate 
 _Avoid_: offline, crashed, dead
 
 **Lease**:
-A time-bounded exclusive claim over a file glob, task identifier, or named local resource within a project.
+A time-bounded exclusive claim over a file glob, task identifier, or named local resource within a project; an operator or leader may release one early only by naming it.
 _Avoid_: mutex, OS file lock, reservation
 
 **Context Pack**:
-A portable, firewall-bounded bundle of discovered repository facts, architectural decisions, and linked local artifacts allowing a new or resumed Session to start warm without raw transcript bloat.
+An immutable, firewall-bounded snapshot of discovered repository facts, architectural decisions, and read-only copies of linked local artifacts, allowing a new or resumed Session to start warm without raw transcript bloat.
 _Avoid_: chat dump, prompt cache, KV-cache clone
 
 **Stopped Slot**:
@@ -103,14 +103,98 @@ _Avoid_: firewall rule, blacklist, whitelist, mute list
 An optional, single-instance host companion started explicitly from a human terminal (`agent-bus daemon start`), guarded by `flock` on `<bus_root>/daemon.lock` and coordinating through the `daemon_requests` table — never a socket. It periodically reaps stale sessions, retires tombstones, emits stall nudges, drains bounded requests, and probes worker health. The bus remains fully serverless with the daemon off; `DAEMON_VERSION_DRIFT` warns when its recorded runtime hash no longer matches the installed sources.
 _Avoid_: server, background service, supervisor
 
+**Managed Daemon**:
+The unsandboxed single writer that owns the bus socket in managed mode; every managed-mode request reaches it over that socket, and it verifies the caller's identity at accept. Distinct from the **Sidecar Daemon**, which only adds housekeeping to the serverless bus.
+_Avoid_: sidecar, server, broker
+
 **Worker Health**:
 Flag-and-notify probe results recorded per session in `session_health` and surfaced by `agent-bus status`: `WORKER_STALLED` (busy/open work with no worktree changes and no transcript growth past their idle TTLs) and `WORKER_LOG_ERROR` (structured harness error records tailed read-only from the last 64 KB of a pi/claude JSONL transcript). Alerts are edge-triggered `urgent` notices to the live project leader; workers are never killed automatically and raw transcript text is never stored.
 _Avoid_: watchdog, health check kill, supervisor
 
 **Model Switch**:
-A generation-versioned desired-model request (`desired_model`/`desired_model_gen`/`desired_model_failed_gen`, schema v10) spooled to a pi session as `post_action: "set_model"` and applied by the pi adapter at idle. Pi-only: non-pi targets and pi subagents are rejected (`MODEL_SWITCH_UNSUPPORTED`) and store nothing. `sessions.model` changes only on the target's attested `model applied` confirmation; `model failed` retains desired state for reconcile, and a manual `/model` cancels a pending switch (`model cleared`).
+A generation-versioned request that a non-subagent pi **Session** use a different model; the session's reported model changes only when the target itself confirms the current generation. A failed attempt keeps the request for retry, a manual model change by the local user cancels it, and a stale generation can never overwrite a newer request.
 _Avoid_: model pinning (quota resume), forced model change
 
 **Wave**:
-A recorded round of work in a project's swarm run: slices fanned out into one worktree each, merged `--no-ff` into an integration branch, optionally reviewed through the Verifier Gate (implementer vendor set = every slice's vendor), then fast-forwarded into the base branch. The bus does git plumbing only and never runs build or test commands.
+A recorded round of work in a project's swarm run: slices fanned out into one worktree each, merged `--no-ff` into an integration branch, optionally reviewed through the Verifier Gate (implementer vendor set = every slice's vendor), then fast-forwarded into the base branch, or ended as abandoned with no git action. The bus does git plumbing only and never runs build or test commands.
 _Avoid_: pipeline, playbook, release train
+
+**Real-Host Profile**:
+The content-observation profile for one installed **Harness** at a set of verified versions, decoding that harness's real transcript or event stream instead of synthetic fixtures. Each profile has its own **Rollout State**.
+_Avoid_: live profile, host gate, adapter (the adapter is the executable package, not the profile)
+
+**Rollout State**:
+Where a **Real-Host Profile** stands: `hold` (real-source reading off) or `canary` (an operator has enabled it on one machine and can revoke it). A profile falls back to `hold` on its own when the **Drift Guard** trips or its evidence stops holding.
+_Avoid_: release stage, enabled/disabled
+
+**Drift Guard**:
+The per-source check that a **Real-Host Profile**'s decoder still recognises what the **Harness** writes, measured as the share of unknown record types or keys over recent records. Tripping it returns the profile to `hold`.
+_Avoid_: schema check, version check
+
+**Pending Resume**:
+The outcome of a **Model Switch** for a target that is stopped or not listening: accepted now, applied once the target returns. It is an outcome, not a **Session** state.
+_Avoid_: queued switch
+
+**Git Effect**:
+A bus action that changes repository refs or workspace directories rather than only reading them.
+_Avoid_: git operation, git command
+
+**Operator Approval**:
+The human operator's authorisation of one named **Git Effect** or maintenance action, checked again when the action runs.
+_Avoid_: human override, force, sudo
+
+**Role Handoff**:
+Transfer of planning or operational authority between roles, passing through offered, accepted-pending and active; it becomes active only against the confirmed **Plan Revision** and **Epoch**.
+_Avoid_: handoff (alone; collides with handoff-task and quota handoff), transfer
+
+**Role Card**:
+A short, digest-pinned statement of one role's duties and limits, delivered with that role's first assignment.
+_Avoid_: bootstrap prompt, persona
+
+**Planner Parking**:
+Routing policy that stops sending a planner routine mail once a **Role Handoff** is active; no process is suspended.
+_Avoid_: suspend, sleep
+
+**Attempt Budget**:
+A positive allowance pinned to one task attempt, counted apart from claim lifetime; unknown usage stays unknown rather than reading as zero.
+_Avoid_: quota, claim TTL
+
+**Plan Revision**:
+A human-approved, numbered version of a run's plan that dispatch and **Role Handoff** are checked against.
+_Avoid_: plan version, ledger
+
+**Staged Artifact**:
+A read-only, content-addressed file placed in the bus's private area so it can be referenced or snapshotted into a **Context Pack** later.
+_Avoid_: stage file, artifact (unqualified)
+
+**Pack Fork**:
+Attaching an existing **Context Pack** to a new message or handoff as a reference rather than a copy.
+_Avoid_: fork (alone; clashes with git fork), copy pack
+
+**Board View**:
+One of the named screens of the terminal board: board, artifacts or locks.
+_Avoid_: tab, page, mode
+
+**Frame**:
+The fixed-size text grid a **Board View** renders for a given width and height, identical for identical input.
+_Avoid_: screenshot, snapshot
+
+**Skill Definition**:
+A data-only record naming one skill, its pinned source and the **Harness** targets it installs into; a **Catalog** is the set of them.
+_Avoid_: manifest, recipe
+
+**Install Plan**:
+The per-destination list of skill-manager actions the user reviews and approves as one unit.
+_Avoid_: plan (alone)
+
+**Managed Install**:
+A skill copy the skill manager has recorded as its own, so later updates can be told apart from local edits.
+_Avoid_: managed (alone; collides with managed mode)
+
+**MCP Relay**:
+The unsandboxed MCP server that carries a sandboxed **Session**'s calls to the bus, offering only the operations such a session needs.
+_Avoid_: MCP client, bridge, tool server
+
+**Wakeable**:
+A **Session**'s standing as an eligible wake target (registered, listening, approved), never conferred by a call alone; separate from liveness, which any verified request refreshes.
+_Avoid_: online, alive

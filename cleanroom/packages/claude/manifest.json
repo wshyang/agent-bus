@@ -1,0 +1,31 @@
+{
+  "name": "claude",
+  "version": "1.0.0",
+  "wire": 1,
+  "node": "v24.23.0",
+  "os": "darwin",
+  "argv": [
+    "main.ts"
+  ],
+  "kind": "adapter",
+  "grants": [
+    "inbox",
+    "status",
+    "ack",
+    "send",
+    "heartbeat",
+    "signal",
+    "demand",
+    "publish"
+  ],
+  "files": {
+    "channel.ts": "35d5635b0a961682013b32301e9876739b466ec8cfe1226e856df245b18b7760",
+    "main.ts": "989d6cfc4eddf1f7ae3e1cab45723ccfb529a3aa48affe36259832a5b6fc14b6",
+    "host.ts": "4684d1c149ff5651285191c4bfdd790cd8a43bb09a94095f44094b11563fc01f",
+    "activity.ts": "3f054808a07fc9d4f9a69be76734e057001d3952f8b2ca6b820f4e8986f88ef9",
+    "safe.ts": "8a048b228d77a8778511a007299d074652465637ae094464a4cf03dc6e254b18",
+    "reader.ts": "1fd150b13d39bf7820d4dc991b5b47748d24a6279520214909afcd890247d174",
+    "decoder.ts": "134f0c7b16d14d91abfd96dffbdc733972bc6aa2dea6f7adf5c7d8957f2d91eb"
+  },
+  "maxFrame": 65536
+}

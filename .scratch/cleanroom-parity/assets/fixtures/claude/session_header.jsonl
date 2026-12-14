@@ -1,0 +1,3 @@
+{"type": "mode", "mode": "normal", "sessionId": "<id:7f731dd2>"}
+{"type": "api-request-route", "provider": "customEndpoint", "credential": "<redacted:5>", "sessionId": "<id:7f731dd2>"}
+{"type": "file-history-snapshot", "messageId": "<id:717ede88>", "snapshot": {"messageId": "<id:717ede88>", "trackedFileBackups": {}, "timestamp": "<redacted:24>"}, "isSnapshotUpdate": false}

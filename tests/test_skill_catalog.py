@@ -158,7 +158,7 @@ class SkillCatalogTests(unittest.TestCase):
             "agent-bus", "agent-team-protocol", "ponytail", "openspec-propose", "openspec-apply-change",
             "gitnexus-cli", "gitnexus-debugging", "gitnexus-review", "greenfield-verify", "greenfield-implement",
             "rust-patterns", "rust-testing", "security-review", "modularity-review", "balanced-coupling",
-            "modularity-document", "improve-codebase-architecture", "adversarial-review", "ecc-rust-reviewer-plugin",
+            "modularity-document", "improve-codebase-architecture", "adversarial-review", "ecc-rust-reviewer-plugin", "wayfinder",
         }
         self.assertEqual(issues, [])
         self.assertEqual(set(by_id), expected)

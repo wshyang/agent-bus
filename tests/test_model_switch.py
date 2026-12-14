@@ -345,7 +345,7 @@ class MigrationPreserveTests(_Case):
     def test_fresh_db_columns(self) -> None:
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(sessions)")}
         self.assertTrue({"desired_model", "desired_model_gen", "desired_model_failed_gen"} <= cols)
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 14)
 
     def test_pre_change_db_migrates_rows_intact(self) -> None:
         self._register(WORKER, alias="worker")

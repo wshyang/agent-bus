@@ -1,0 +1,11 @@
+✔ staged Pi decoder to browser JSON and revoke in a private root (16709.291706ms)
+✔ independent staged data pack reads without ACK (8540.920883ms)
+✔ local skill plan pins source, installation and drift separately (2788.687294ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 29346.555491

@@ -1,0 +1,13 @@
+✔ out of tree native pull witness and generation retirement (25889.997839ms)
+✔ all deployable directories stage independently (4092.10246ms)
+✔ twenty panes, stable pins, pause and gap (4.056911ms)
+✔ actual file growth, metadata only, replacement and shrink (1138.675073ms)
+✔ independent browser, read grant, denied writes, revocation (16107.631359ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 31131.814549

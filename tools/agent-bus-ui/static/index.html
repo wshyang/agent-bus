@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-bus mission control</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>agent-bus mission control</h1>
+  <label>Project
+    <select id="project-select"></select>
+  </label>
+  <span id="conn-status" class="muted">connecting…</span>
+</header>
+
+<section id="attention" aria-label="Needs attention"></section>
+
+<div id="global-controls">
+  <button id="daemon-start" type="button">Start daemon</button>
+  <button id="daemon-stop" type="button">Stop daemon</button>
+  <button id="gc-dry" type="button">GC dry-run</button>
+  <button id="gc-run" type="button">Run GC…</button>
+  <span id="trust-controls">
+    <button id="trust-grant" type="button">Trust this project</button>
+    <button id="trust-revoke" type="button">Revoke trust</button>
+  </span>
+</div>
+<pre id="gc-output" class="output" hidden></pre>
+
+<main>
+  <section aria-label="Peers">
+    <h2>Peers</h2>
+    <div id="peers"></div>
+  </section>
+  <section aria-label="Swarm canvas">
+    <h2>Swarm canvas</h2>
+    <div id="canvas"></div>
+  </section>
+  <section aria-label="Swarm Plan Builder">
+    <h2>Swarm Plan Builder</h2>
+    <form id="builder-create">
+      <label>Run
+        <select id="builder-run"></select>
+      </label>
+      <label>Title
+        <input id="builder-title" type="text" required>
+      </label>
+      <label>Target harness
+        <select id="builder-harness">
+          <option value="pi">pi</option>
+          <option value="claude">claude</option>
+          <option value="agy">agy</option>
+          <option value="opencode">opencode</option>
+          <option value="any">any</option>
+        </select>
+      </label>
+      <label>Role
+        <input id="builder-role" type="text" placeholder="worker">
+      </label>
+      <label>Model
+        <input id="builder-model" type="text">
+      </label>
+      <label>Owner (optional)
+        <input id="builder-owner" type="text">
+      </label>
+      <label>Worktree
+        <input id="builder-worktree" type="text">
+      </label>
+      <label>Expected artifact
+        <input id="builder-expected" type="text">
+      </label>
+      <label>T1 verifier
+        <input id="builder-verifier-t1" type="text">
+      </label>
+      <label>T2 verifier
+        <input id="builder-verifier-t2" type="text">
+      </label>
+      <label>Depends on
+        <select id="builder-depends" multiple size="4"></select>
+      </label>
+      <button id="builder-create-submit" type="submit">Create task…</button>
+    </form>
+    <p class="muted">Harness/role/model, expected artifact and T2 are dispatch-time fields: they are not stored by <code>tasks add</code>; they are pinned in the roster post and assign body at dispatch.</p>
+    <button id="builder-dispatch-ready" type="button">Dispatch ready</button>
+    <div id="builder-dispatch" hidden>
+      <h3 id="builder-dispatch-heading">Dispatch</h3>
+      <label>Target harness
+        <select id="builder-dispatch-harness">
+          <option value="pi">pi</option>
+          <option value="claude">claude</option>
+          <option value="agy">agy</option>
+          <option value="opencode">opencode</option>
+          <option value="any">any</option>
+        </select>
+      </label>
+      <label>Role
+        <input id="builder-dispatch-role" type="text">
+      </label>
+      <label>Model
+        <input id="builder-dispatch-model" type="text">
+      </label>
+      <label>T2 verifier
+        <input id="builder-dispatch-t2" type="text">
+      </label>
+      <label>Expected artifact
+        <input id="builder-dispatch-expected" type="text">
+      </label>
+      <pre id="builder-dispatch-preview" class="output"></pre>
+      <button id="builder-dispatch-confirm" type="button">Dispatch…</button>
+      <button id="builder-dispatch-cancel" type="button">Cancel</button>
+    </div>
+    <div id="builder-list"></div>
+  </section>
+  <section aria-label="Meta">
+    <h2>Bus</h2>
+    <pre id="meta" class="output">loading…</pre>
+  </section>
+</main>
+
+<aside id="inspector" hidden>
+  <button id="inspector-close" type="button">Close inspector</button>
+  <div id="inspector-body"></div>
+</aside>
+
+<div id="status" role="status"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

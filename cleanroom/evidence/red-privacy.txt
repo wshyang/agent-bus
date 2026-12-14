@@ -1,0 +1,53 @@
+✖ projection hides subagents, guessed unshared evidence and stale activity (4666.48695ms)
+✖ twenty contending ticket requesters each progress under fixed-order polling (10.93079ms)
+✔ committed hint survives crash and spool is bounded metadata (3381.940391ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 1
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 8525.70984
+
+✖ failing tests:
+
+test at tests/privacy.test.ts:6:1
+✖ projection hides subagents, guessed unshared evidence and stale activity (4666.48695ms)
+  AssertionError [ERR_ASSERTION]: The input was expected to not match the regular expression /agy:hidden/. Input:
+  
+  '{"project":"lab","package":"2bcb43cbc8f6b7ef66331532881143fcbae60a879db3a8fb853f645bb24c2b3c","generation":"35c44d857e84dc3c4e514dda","asOf":1797171027792,"peers":[{"inc":"47f0604a41f93494e7c72788","alias":"a","id":"pi:x","alive":true,"seen":1797171025293,"role":"dev","signal":0,"observation":"unavailable","unread":0,"blockers":[]},{"inc":"52fe4be279122fecc27f724e","alias":"b","id":"claude:y","alive":true,"seen":1797171025838,"role":"dev","signal":0,"observation":"unavailable","unread":0,"blockers":[]}],"inspector":null,"evidence":null,"events":[{"seq":6,"actor":"agy:hidden","action":"stage-artifact","at":1797171027406,"ref":"bbe60ad0c7af7bb4658583be6017c7b94d279912c311db8aefd5b46a42652ea6"},{"seq":5,"actor":"pi:x","action":"stage-artifact","at":1797171027026,"ref":"9b4bac65987c07db5301e12450120bb88f2e9a650601e1058cd2d42d2c610d61"},{"seq":4,"actor":"operator","action":"grant.view","at":1797171026613,"ref":"view"},{"seq":3,"actor":"operator","action":"register","at":1797171026216,"ref":"agy:hidden"},{"seq":2,"actor":"operator","action":"register","at":1797171025838,"ref":"claude:y"},{"seq":1,"actor":"operator","action":"register","at":1797171025293,"ref":"pi:x"}],"tasks":[],"version":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945","trust":"absent","content":"unavailable"}'
+  
+      at TestContext.<anonymous> (file:///workspace/airlock/tests/privacy.test.ts:14:8)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '{"project":"lab","package":"2bcb43cbc8f6b7ef66331532881143fcbae60a879db3a8fb853f645bb24c2b3c","generation":"35c44d857e84dc3c4e514dda","asOf":1797171027792,"peers":[{"inc":"47f0604a41f93494e7c72788","alias":"a","id":"pi:x","alive":true,"seen":1797171025293,"role":"dev","signal":0,"observation":"unavailable","unread":0,"blockers":[]},{"inc":"52fe4be279122fecc27f724e","alias":"b","id":"claude:y","alive":true,"seen":1797171025838,"role":"dev","signal":0,"observation":"unavailable","unread":0,"blockers":[]}],"inspector":null,"evidence":null,"events":[{"seq":6,"actor":"agy:hidden","action":"stage-artifact","at":1797171027406,"ref":"bbe60ad0c7af7bb4658583be6017c7b94d279912c311db8aefd5b46a42652ea6"},{"seq":5,"actor":"pi:x","action":"stage-artifact","at":1797171027026,"ref":"9b4bac65987c07db5301e12450120bb88f2e9a650601e1058cd2d42d2c610d61"},{"seq":4,"actor":"operator","action":"grant.view","at":1797171026613,"ref":"view"},{"seq":3,"actor":"operator","action":"register","at":1797171026216,"ref":"agy:hidden"},{"seq":2,"actor":"operator","action":"register","at":1797171025838,"ref":"claude:y"},{"seq":1,"actor":"operator","action":"register","at":1797171025293,"ref":"pi:x"}],"tasks":[],"version":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945","trust":"absent","content":"unavailable"}',
+    expected: /agy:hidden/,
+    operator: 'doesNotMatch',
+    diff: 'simple'
+  }
+
+test at tests/privacy.test.ts:21:1
+✖ twenty contending ticket requesters each progress under fixed-order polling (10.93079ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  4 !== 20
+  
+      at TestContext.<anonymous> (file:///workspace/airlock/tests/privacy.test.ts:27:8)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 4,
+    expected: 20,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

@@ -1,0 +1,23 @@
+{
+  "name": "airlock-bus",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json --noEmit && node tests/audit.ts",
+    "test": "node --test --test-concurrency=2 tests/*.test.ts",
+    "build": "node bin/build.ts",
+    "pretest": "node bin/build.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "prettier": "3.6.2",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "zod": "4.1.12"
+  }
+}

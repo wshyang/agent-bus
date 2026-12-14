@@ -1,0 +1,433 @@
+import { z } from "zod";
+import {
+  sid,
+  name,
+  digest,
+  owner,
+  check,
+  num,
+  bounded,
+  fail,
+  id,
+  hash,
+  type Command,
+  type Data,
+} from "./common.ts";
+const text = z.string(),
+  time = z.int().nonnegative();
+export const peer = z.strictObject({
+  id: sid,
+  alias: name,
+  source: text,
+  grant: text,
+  observation: text,
+  adapter: text,
+  inc: name,
+  pid: text,
+  start: digest,
+  role: name,
+  vendor: name,
+  seen: time,
+  stopped: time,
+  paused: z.boolean(),
+  busy: z.boolean(),
+  listen: z.boolean(),
+  nested: z.boolean(),
+  block: sid.array(),
+  allow: sid.array().nullable(),
+  trust: text.array(),
+  deny: sid.array(),
+  model: text,
+  desired: text,
+  generation: time,
+});
+export type Peer = z.infer<typeof peer>;
+const kinds = z.enum([
+  "task.assign",
+  "task.result",
+  "task.cancel",
+  "query",
+  "reply",
+  "handoff",
+  "blocker",
+  "decision.needed",
+  "notice",
+  "leader.changed",
+]);
+const priority = z.enum(["urgent", "normal", "low"]);
+const mail = z.strictObject({
+  id: name,
+  from: sid,
+  at: time,
+  to: text,
+  subject: text,
+  body: text,
+  kind: kinds,
+  priority,
+  thread: name,
+  parent: text.nullable(),
+  recipients: sid.array(),
+  ack: sid.array(),
+  muted: sid.array(),
+  granted: sid.array(),
+  attested: z.boolean(),
+  claim: text,
+  until: time,
+  cancelled: z.boolean(),
+  artifact: text,
+  batch: text,
+});
+export type Mail = z.infer<typeof mail>;
+const task = z.strictObject({
+  id: name,
+  title: text,
+  deps: name.array(),
+  state: z.enum([
+    "pending",
+    "working",
+    "in_review",
+    "waiting_on_peer",
+    "blocked",
+    "done",
+    "failed",
+    "cancelled",
+  ]),
+  worker: text,
+  vendor: text,
+  reviewer: text,
+  review: text,
+  revision: text,
+  request: text,
+  run: name,
+});
+const state = z.strictObject({
+  peers: peer.array(),
+  messages: mail.array(),
+  epoch: time,
+  lead: text,
+  expires: time,
+  checkpoint: text,
+  leases: z
+    .strictObject({ resource: text, holder: text, expires: time })
+    .array(),
+  trust: z.boolean(),
+  artifacts: z
+    .strictObject({ id: digest, body: text, author: text, kind: text })
+    .array(),
+  proofs: z
+    .strictObject({
+      key: digest,
+      inc: text,
+      expires: time,
+      op: name,
+      fingerprint: digest,
+    })
+    .array(),
+  run: text,
+  verifier: text,
+  request: text,
+  tasks: task.array(),
+  usage: z
+    .strictObject({
+      spawn: name,
+      fresh: time.nullable(),
+      cacheRead: time.nullable(),
+      cacheWrite: time.nullable(),
+      output: time.nullable(),
+      cost: time.nullable(),
+    })
+    .array(),
+});
+export const empty = () =>
+  state.parse({
+    peers: [],
+    messages: [],
+    epoch: 0,
+    lead: "",
+    expires: 0,
+    checkpoint: "",
+    leases: [],
+    trust: false,
+    artifacts: [],
+    proofs: [],
+    run: "",
+    verifier: "",
+    request: "",
+    tasks: [],
+    usage: [],
+  });
+export type State = z.infer<typeof state>;
+export const decode = (s: string) => state.parse(JSON.parse(s));
+export const identity = z.strictObject({
+  project: name,
+  principal: name,
+  kind: z.enum(["session", "view", "adapter", "owner"]),
+  session: text,
+  inc: text,
+  package: text,
+  generation: text,
+});
+export type Binding = z.infer<typeof identity>;
+export type Context = {
+  s: State;
+  who: Binding;
+  me: Peer | undefined;
+  at: number;
+  cmd: Command;
+  hint: (target: string, ref: string) => void;
+  pledge: (target: string, ref: string) => void;
+  consume: (target: string, ref: string) => void;
+};
+export function verified(p: Peer) {
+  try {
+    return owner(p.pid) === p.start;
+  } catch {
+    return false;
+  }
+}
+export function live(p: Peer, at: number) {
+  return !p.stopped && at - p.seen <= 300000 && verified(p);
+}
+export function resolve(s: State, to: string) {
+  const candidates = s.peers.filter((p) =>
+    to.startsWith("@") ? p.alias === to.slice(1) : p.id === to,
+  );
+  const p = candidates[0];
+  check(p && candidates.length === 1, "unknown or ambiguous peer");
+  return p;
+}
+export function required(c: Context) {
+  check(c.me, "session required");
+  return c.me;
+}
+export function human(c: Context) {
+  check(c.who.kind === "owner", "operator required");
+}
+export function leader(c: Context) {
+  const p = required(c);
+  check(
+    c.s.lead === p.inc &&
+      c.s.expires > c.at &&
+      String(c.s.epoch) === c.cmd.args["epoch"],
+    "stale epoch",
+    6,
+  );
+  return p;
+}
+export const queue = /^queue:(any|pi|claude|agy|opencode)\/([\w.-]{1,96})$/;
+export function permitted(to: Peer, from: Peer) {
+  return (
+    !to.block.includes(from.id) && (!to.allow || to.allow.includes(from.id))
+  );
+}
+function mentions(body: string) {
+  const clean = body.replace(
+    /```[\s\S]*?(?:```|$)|`[^`]*`|^\s*>.*$|"[^"]*"|'[^']*'/gm,
+    " ",
+  );
+  return Array.from(clean.matchAll(/(?:^|\s)@([\w.-]+)/g), (m) => m[1]);
+}
+export function proofFingerprint(args: Command["args"]) {
+  return hash(
+    JSON.stringify(
+      Object.entries(args)
+        .filter(([k]) => k !== "proof")
+        .sort(),
+    ),
+  );
+}
+export function send(c: Context, a: Command["args"], batch = "") {
+  const { s, at, who } = c,
+    from = required(c),
+    project = who.project;
+  let to = a["to"] ?? "",
+    parent: Mail | undefined;
+  if (c.cmd.action === "post") to = "board";
+  if (c.cmd.action === "reply") {
+    parent = s.messages.find((m) => m.id === a["id"]);
+    check(
+      parent &&
+        (parent.from === from.id ||
+          parent.recipients.includes(from.id) ||
+          parent.to.startsWith("board:") ||
+          parent.claim === from.inc),
+      "unknown message",
+    );
+    to = parent.to.startsWith("board:")
+      ? parent.to
+      : parent.from === from.id
+        ? parent.to
+        : parent.from;
+    check(to !== from.id, "self reply");
+  }
+  const kind = kinds.parse(a["kind"] ?? (parent ? "reply" : "notice")),
+    subject = bounded((a["subject"] ?? kind).trim(), 160),
+    body = bounded(
+      (a["body"] ?? "").trim(),
+      kind === "task.result" ? 8192 : 4096,
+    );
+  check(!/[\n\r\u2028\u2029]/.test(subject), "invalid subject");
+  if (to === "board") to = "board:" + project;
+  const board = to === "board:" + project,
+    bulk = to === "project:" + project;
+  const rank = priority.parse(
+    a["priority"] ??
+      (["blocker", "decision.needed", "task.cancel"].includes(kind)
+        ? "urgent"
+        : bulk && kind === "notice"
+          ? "low"
+          : "normal"),
+  );
+  let targets: Peer[] = [];
+  if (board || bulk) {
+    const names = mentions(body);
+    targets = s.peers.filter(
+      (p) =>
+        p.id !== from.id &&
+        live(p, at) &&
+        !p.nested &&
+        permitted(p, from) &&
+        (bulk || names.includes(p.alias)),
+    );
+  } else if (!queue.test(to)) {
+    const p = resolve(s, to);
+    check(p.id !== from.id && !p.block.includes(from.id), "blocked");
+    check(
+      live(p, at) ||
+        (a["allow-offline"] === "true" &&
+          (!p.stopped || at - p.stopped < 86400000)),
+      "offline",
+    );
+    targets = [p];
+    to = p.id;
+  }
+  const artifact = a["artifact"] ?? "";
+  check(
+    !artifact || s.artifacts.some((x) => x.id === artifact),
+    "unknown artifact",
+  );
+  let attested = false;
+  if (a["proof"]) {
+    const i = s.proofs.findIndex(
+      (x) =>
+        x.inc === from.inc &&
+        x.expires > at &&
+        x.op === c.cmd.op &&
+        x.key === hash(a["proof"] ?? "") &&
+        x.fingerprint === proofFingerprint(a),
+    );
+    check(i >= 0, "invalid proof");
+    s.proofs.splice(i, 1);
+    attested = true;
+  }
+  const ref = id();
+  const m: Mail = {
+    id: ref,
+    thread: parent?.thread ?? ref,
+    parent: parent?.id ?? null,
+    kind,
+    subject,
+    body,
+    from: from.id,
+    at,
+    to,
+    priority: rank,
+    artifact,
+    attested,
+    batch,
+    recipients: targets.map((p) => p.id),
+    muted: [],
+    granted: [],
+    ack: [],
+    claim: "",
+    until: 0,
+    cancelled: false,
+  };
+  for (const p of targets) {
+    c.pledge(p.id, ref);
+    if (!permitted(p, from)) {
+      m.muted.push(p.id);
+      m.priority = "low";
+      continue;
+    }
+    if (
+      !p.deny.includes(from.id) &&
+      (p.trust.includes(from.inc) || (s.trust && !from.nested && !p.nested))
+    )
+      m.granted.push(p.id);
+    if (rank !== "low" && p.listen && !p.paused) c.hint(p.id, ref);
+  }
+  s.messages.push(m);
+  return {
+    id: ref,
+    priority: m.priority,
+    thread: m.thread,
+    parent: m.parent,
+    recipients: targets.length,
+  };
+}
+export function ack(c: Context, m: Mail) {
+  const p = required(c);
+  check(
+    m.recipients.includes(p.id) ||
+      (m.claim === p.inc && m.until > c.at && !m.cancelled),
+    "not recipient",
+  );
+  if (!m.ack.includes(p.id)) {
+    m.ack.push(p.id);
+    c.consume(p.id, m.id);
+  }
+  return { acked: m.id };
+}
+export function read(c: Context): Data {
+  const { cmd, s } = c,
+    p = required(c),
+    a = cmd.args,
+    offset = num(a["offset"] ?? "0", 100000, 0),
+    limit = num(a["limit"] ?? "20", 20);
+  const selected = s.messages
+    .filter((m) => {
+      const board = m.to === "board:" + c.who.project,
+        own = m.recipients.includes(p.id);
+      switch (cmd.action) {
+        case "board":
+          return board;
+        case "thread":
+          return (
+            m.thread === a["id"] &&
+            (board || own || m.from === p.id || m.claim === p.inc)
+          );
+        default:
+          return own && !m.ack.includes(p.id);
+      }
+    })
+    .slice(offset, offset + limit);
+  if (a["auto-ack"] === "true") for (const m of selected) ack(c, m);
+  return {
+    messages: selected.map((m) => ({
+      id: m.id,
+      at: m.at,
+      thread: m.thread,
+      parent: m.parent,
+      kind: m.kind,
+      from: m.from,
+      to: m.to,
+      priority: m.priority,
+      subject: m.subject,
+      data: { untrustedText: m.body, artifact: m.artifact || null },
+      provenance: m.muted.includes(p.id)
+        ? "muted"
+        : m.granted.includes(p.id)
+          ? "granted"
+          : m.attested
+            ? "attested"
+            : "unverified",
+      cancelled: m.cancelled,
+    })),
+  };
+}
+export function findMail(c: Context) {
+  return (
+    c.s.messages.find((m) => m.id === c.cmd.args["id"]) ?? fail("unknown mail")
+  );
+}

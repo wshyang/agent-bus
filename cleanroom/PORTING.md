@@ -1,0 +1,60 @@
+# Cross-platform testability tweaks
+
+This copy of the clean-room implementation lives in `agent-bus/cleanroom/`
+alongside the original Python implementation and its TS port. As shipped in
+the zip it only ran on Linux x86-64 with Node exactly `v24.22.3`. The goal of
+these tweaks: **the test suite runs on macOS and Linux** (Windows: standalone
+mode only, see limits below), with production behavior on the pinned Linux
+runtime unchanged.
+
+## How to run the tests anywhere
+
+```sh
+cd cleanroom
+npm ci          # Node >= 24 (node:sqlite + native TS stripping)
+npm test        # builds packages/, then runs node --test tests/*.test.ts
+npm run check   # tsc --noEmit + tests/audit.ts (AST hygiene audit)
+```
+
+No manual env needed for tests: `tests/util.ts` sets
+`AIRLOCK_ALLOW_UNPINNED_RUNTIME=1` in the test process env, which spawned
+`bin/bus.ts` children inherit (the four fault-injection spawns that pass an
+explicit `env:` now spread `...process.env`).
+
+To run the CLI unpinned by hand: `AIRLOCK_ALLOW_UNPINNED_RUNTIME=1 node bin/bus.ts ...`.
+
+## What changed (and what did not)
+
+Linux production paths are byte-for-byte the original logic; every shim is
+gated on platform or on the env opt-in above.
+
+| Site | Before | Now |
+|---|---|---|
+| `bin/bus.ts` runtime pin | hard `linux && v24.22.3` | same check, bypassed only when `AIRLOCK_ALLOW_UNPINNED_RUNTIME=1`; default root via `realpath(tmpdir())` (macOS `/tmp` is a symlink) |
+| `src/common.ts` `owner()` | `/proc/<pid>/stat` + `/proc/sys/.../boot_id` | Linux unchanged; macOS: `/bin/ps -o state=,uid=,lstart=`; Windows: PowerShell `StartTime.Ticks`. Same hash-of-incarnation contract, still fail-closed (`unverified host`) |
+| `src/common.ts` `dirLock()` (new) | `/usr/bin/flock` on dir fd, inline in storage/skill-manager | Linux: identical flock-via-fd. Other platforms: atomic `mkdir` lockdir **sibling** of the root (keeps storage's in-root allowlist clean), pid file inside, stale-steal when holder PID is dead, 5s wait / 0s no-wait like `flock -w` |
+| `src/storage.ts` | flock spawn, linux statfs whitelist, uid/mode checks | lock via `dirLock()` (returns a release fn); statfs whitelist applies on Linux only; uid/mode checks skipped where the OS has no uid/mode bits (Windows) via `uidOk`/`modeOk` in `common.ts` |
+| `bin/skill-manager.ts` | inline `/usr/bin/flock` | `dirLock(dir, false)` |
+| `bin/extensions.ts`, `bin/build.ts` | manifest schema pinned to literal `v24.22.3`/`linux` | manifest records the generating runtime (`process.version`/`process.platform`); `extensions.ts` still requires manifest == current runtime. On the pinned Linux runtime the generated values are identical to the originals |
+| `adapters/sdk/{activity,reader}.ts` | `st.uid !== process.getuid?.()` | uid clause skipped on Windows (no `getuid`) |
+| `tests/util.ts` | `mkdtempSync("/tmp/air-")` | `realpathSync(mkdtempSync(join(tmpdir(), "air-")))` — storage requires `realpath(p) === p` |
+| `package.json` engines | exactly `24.22.3` | `>=24.0.0` (the runtime pin is enforced by `bin/bus.ts`, not npm) |
+
+## Known limits
+
+- **Windows managed mode is not supported**: `src/wire.ts` uses a Unix
+  socket at `<root>/bus.sock`; Windows named pipes are a different API.
+  Standalone mode (open DB per invocation) works through the shims above.
+- The non-Linux `dirLock` fallback is a testability shim, not a production
+  lock: stale-steal remediates SIGKILLed holders the same way the fault
+  tests need, but prefer real `flock` (Linux) for production roots.
+- `packages/` manifests and `SHA256SUMS` are regenerated on the host that
+  runs `npm test`/`bin/build.ts`; expect diffs across platforms.
+- No real-host adapter profiles were added; decoders remain synthetic.
+
+## Verification
+
+On macOS (darwin arm64, Node v24.23.0): `npm run check` clean (77 TS files
+audited), `npm test` **39/39 pass** (~28s). Linux pinned-runtime behavior is
+intended to be unchanged; re-run `npm test` on Linux x86-64 / Node v24.22.3
+before relying on that.

@@ -417,8 +417,8 @@ class SchemaMigrationTests(unittest.TestCase):
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_filters'"
             ).fetchone() is not None
             conn.close()
-        self.assertEqual(SCHEMA_VERSION, 12)
-        self.assertEqual(ver, 12)
+        self.assertEqual(SCHEMA_VERSION, 14)
+        self.assertEqual(ver, 14)
         self.assertIn("filter_mode", cols)
         self.assertTrue(has_table)
 

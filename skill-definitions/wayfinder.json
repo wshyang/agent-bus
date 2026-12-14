@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "wayfinder",
+  "name": "Wayfinder",
+  "description": "Plan a huge chunk of work (more than one agent session can hold) as a shared map of decision tickets, and resolve them one at a time until the way to the destination is clear.",
+  "source": { "type": "git", "repo": "https://github.com/mattpocock/skills", "ref": "8497ce434abe59d36dc159ef47d46b4f84912c4f", "subpath": "skills/engineering/wayfinder" },
+  "targets": ["agy", "claude", "opencode", "pi"],
+  "provenance": { "url": "https://github.com/mattpocock/skills", "owner": "Matt Pocock" }
+}

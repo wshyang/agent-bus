@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from . import ALLOWED_SWARM_TASK_STATES
 from .context_packs import create_context_pack
@@ -293,6 +294,51 @@ def close_swarm(
     return closed or {}
 
 
+def _parse_depends_on(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"malformed depends_on_json: {raw!r}") from exc
+    if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
+        raise ValueError(f"malformed depends_on_json (expected a JSON array of strings): {raw!r}")
+    return list(parsed)
+
+
+def _surface_depends_on(task: dict[str, Any]) -> dict[str, Any]:
+    try:
+        task["depends_on"] = _parse_depends_on(task.get("depends_on_json"))
+    except ValueError:
+        task["depends_on"] = []
+        task["depends_on_error"] = str(task.get("id"))
+    return task
+
+
+def _assert_no_dep_cycle(graph: dict[str, list[str]], seeds: Iterable[str]) -> None:
+    color: dict[str, int] = {}  # absent/0=white, 1=gray (on stack), 2=black (finished)
+    for seed in seeds:
+        if color.get(seed, 0) != 0:
+            continue
+        color[seed] = 1
+        stack: list[tuple[str, Iterator[str]]] = [(seed, iter(graph.get(seed, [])))]
+        while stack:
+            node, edges = stack[-1]
+            descended = False
+            for nxt in edges:
+                state = color.get(nxt, 0)
+                if state == 1:
+                    raise ValueError(f"Swarm task dependency cycle detected at task {nxt}")
+                if state == 0:
+                    color[nxt] = 1
+                    stack.append((nxt, iter(graph.get(nxt, []))))
+                    descended = True
+                    break
+            if not descended:
+                color[node] = 2
+                stack.pop()
+
+
 def get_swarm_status(
     conn: sqlite3.Connection,
     *,
@@ -306,7 +352,7 @@ def get_swarm_status(
         "SELECT * FROM swarm_tasks WHERE run_id = ? ORDER BY created_at ASC",
         (run["id"],),
     ).fetchall()
-    tasks = [row_to_dict(r) or {} for r in rows]
+    tasks = [_surface_depends_on(row_to_dict(r) or {}) for r in rows]
     run_dict = row_to_dict(run) or {}
     run_dict["summary"] = _compute_rollup(tasks)
     run_dict["tasks"] = tasks
@@ -325,6 +371,7 @@ def add_task(
     worktree_name: str | None = None,
     context_pack_id: str | None = None,
     artifact_path: str | None = None,
+    depends_on: Iterable[str] | None = None,
     actor_session: str | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
@@ -340,18 +387,44 @@ def add_task(
             raise ValueError(
                 f"No active swarm run in project {proj!r}. Run `agent-bus swarm init` first."
             )
+        task_id = gen_id("tsk")
+        deps: list[str] = []
+        for dep in depends_on or []:
+            clean_dep = dep.strip() if isinstance(dep, str) else str(dep).strip()
+            if clean_dep and clean_dep not in deps:
+                deps.append(clean_dep)
+        if task_id in deps:
+            raise ValueError(f"Swarm task cannot depend on itself: {task_id}")
+        for dep in deps:
+            dep_row = conn.execute(
+                "SELECT run_id FROM swarm_tasks WHERE id = ?", (dep,)
+            ).fetchone()
+            if dep_row is None or str(dep_row["run_id"]) != str(run["id"]):
+                raise ValueError(f"Unknown dependency {dep!r} in active swarm run {run['id']}")
+        if deps:
+            graph: dict[str, list[str]] = {}
+            for grow in conn.execute(
+                "SELECT id, depends_on_json FROM swarm_tasks WHERE run_id = ?", (run["id"],)
+            ).fetchall():
+                try:
+                    graph[str(grow["id"])] = _parse_depends_on(grow["depends_on_json"])
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Malformed depends_on_json on swarm task {grow['id']}: {exc}"
+                    ) from exc
+            graph[task_id] = deps
+            _assert_no_dep_cycle(graph, deps)
         owner = _resolve_session_ref(conn, proj, owner_ref)
         eff_verifier = (
             verifier_target.strip()
             if verifier_target
             else (str(run["verifier_target"]) if run["verifier_target"] else None)
         )
-        task_id = gen_id("tsk")
         conn.execute(
             "INSERT INTO swarm_tasks(id, run_id, project, workstream, title, state, "
             "owner_session_id, verifier_target, linked_message_id, worktree_name, "
-            "context_pack_id, artifact_path, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
+            "context_pack_id, artifact_path, depends_on_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 task_id,
                 run["id"],
@@ -364,6 +437,7 @@ def add_task(
                 worktree_name,
                 context_pack_id,
                 artifact_path,
+                json.dumps(deps, separators=(",", ":")),
                 ts,
                 ts,
             ),
@@ -374,11 +448,11 @@ def add_task(
             "swarm.task_added",
             actor_session,
             f"Swarm task added: {clean_title}",
-            {"task_id": task_id, "workstream": workstream},
+            {"task_id": task_id, "workstream": workstream, "depends_on": deps},
             ts,
         )
         row = conn.execute("SELECT * FROM swarm_tasks WHERE id = ?", (task_id,)).fetchone()
-        return row_to_dict(row) or {}
+        return _surface_depends_on(row_to_dict(row) or {})
 
 
 def update_task(
@@ -573,7 +647,7 @@ def list_tasks(
         sql += " AND workstream = ?"
         params.append(workstream)
     sql += " ORDER BY created_at ASC"
-    return [row_to_dict(r) or {} for r in conn.execute(sql, params).fetchall()]
+    return [_surface_depends_on(row_to_dict(r) or {}) for r in conn.execute(sql, params).fetchall()]
 
 
 def sync_tasks_on_fanout(
@@ -910,3 +984,84 @@ def create_wave_review_task(
         root=root,
     )
     return {"task_id": task_id, "review_msg_id": msg_id, "implementer_vendor": vendors}
+
+
+def usage_summary(
+    conn: sqlite3.Connection,
+    *,
+    session_id: str | None = None,
+    parent_session_id: str | None = None,
+    project: str | None = None,
+) -> dict[str, Any]:
+    """Roll up usage_events; dual metrics per finding #08.
+
+    events = input+cache_read+cache_write+output (quota/latency proxy);
+    fresh_output = input+output (billable proxy). unknown_spawns lists child
+    sessions with a parent set but no usage row, so unlogged != zero.
+    """
+    where: list[str] = []
+    params: list[Any] = []
+    eff_project = normalize_project(project) if project else None
+    if eff_project:
+        where.append("project = ?")
+        params.append(eff_project)
+    if session_id:
+        where.append("session_id = ?")
+        params.append(str(session_id))
+    if parent_session_id:
+        where.append("parent_session_id = ?")
+        params.append(str(parent_session_id))
+    clause = f" WHERE {' AND '.join(where)}" if where else ""
+    row = conn.execute(
+        "SELECT COUNT(*) AS reports, "
+        "COALESCE(SUM(input),0) AS input, COALESCE(SUM(output),0) AS output, "
+        "COALESCE(SUM(cache_read),0) AS cache_read, COALESCE(SUM(cache_write),0) AS cache_write, "
+        "COALESCE(SUM(cost_usd),0.0) AS cost_usd, COALESCE(SUM(turns),0) AS turns "
+        f"FROM usage_events{clause}",
+        params,
+    ).fetchone()
+    totals = row_to_dict(row) or {}
+    inp = int(totals.get("input") or 0)
+    outp = int(totals.get("output") or 0)
+    cr = int(totals.get("cache_read") or 0)
+    cw = int(totals.get("cache_write") or 0)
+
+    u_where: list[str] = ["s.parent_session_id IS NOT NULL",
+                         "NOT EXISTS (SELECT 1 FROM usage_events u WHERE u.session_id = s.session_id)"]
+    u_params: list[Any] = []
+    if eff_project:
+        u_where.append("s.project = ?")
+        u_params.append(eff_project)
+    if session_id:
+        u_where.append("s.session_id = ?")
+        u_params.append(str(session_id))
+    if parent_session_id:
+        u_where.append("s.parent_session_id = ?")
+        u_params.append(str(parent_session_id))
+    unknown = [
+        {
+            "session_id": str(r["session_id"]),
+            "parent_session_id": str(r["parent_session_id"]),
+            "project": str(r["project"]),
+        }
+        for r in conn.execute(
+            "SELECT s.session_id, s.parent_session_id, s.project FROM sessions s "
+            f"WHERE {' AND '.join(u_where)} ORDER BY s.registered_at, s.session_id",
+            u_params,
+        ).fetchall()
+    ]
+    return {
+        "project": eff_project,
+        "session_id": str(session_id) if session_id else None,
+        "parent_session_id": str(parent_session_id) if parent_session_id else None,
+        "reports": int(totals.get("reports") or 0),
+        "input": inp,
+        "output": outp,
+        "cache_read": cr,
+        "cache_write": cw,
+        "events": inp + cr + cw + outp,
+        "fresh_output": inp + outp,
+        "cost_usd": float(totals.get("cost_usd") or 0.0),
+        "turns": int(totals.get("turns") or 0),
+        "unknown_spawns": unknown,
+    }

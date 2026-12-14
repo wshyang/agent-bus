@@ -64,6 +64,7 @@ from .ledger import (
     list_tasks,
     update_swarm_title,
     update_task,
+    usage_summary,
     verify_task,
 )
 from .liveness import reap_stale
@@ -81,6 +82,7 @@ from .messaging import (
     handoff_task,
     heartbeat_session,
     list_board_posts,
+    record_usage,
     list_peers,
     pause_quota,
     post_board_message,
@@ -236,6 +238,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--resume-ttl", type=int, default=DEFAULT_RESUME_TTL, help="Stopped-slot retention seconds")
     sp.add_argument("--pid", type=int, help="Owning harness process PID")
     sp.add_argument("--worktree", help="Explicit worktree path to bind for stall probing (default: auto-detect linked worktree at register)")
+    sp.add_argument("--parent", help="Parent session id (<harness>:<native_id>) for spawned child sessions")
     sp.add_argument("--auto-compact", action=argparse.BooleanOptionalAction, default=None, help="Compact after each task.result (pi/opencode/claude-headless only)")
 
     # deregister
@@ -523,6 +526,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--owner")
     sp.add_argument("--verifier", dest="verifier_target")
     sp.add_argument("--worktree")
+    sp.add_argument("--depends-on", dest="depends_on", action="append", default=[], metavar="ID[,ID...]")
     sp.add_argument("--project")
     sp = tsub.add_parser("update")
     sp.add_argument("task_id")
@@ -746,6 +750,26 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--body-file")
     sp.add_argument("--decision", choices=("trust", "deny", "revoke"), help="Trust decision (trust op, required)")
 
+    up = sub.add_parser("usage", help="Pi child usage reports: report spend per spawn, summarise rollups")
+    usub = up.add_subparsers(dest="usage_cmd", required=True)
+    sp = usub.add_parser("report", help="Record one usage row for a spawn (idempotent on --spawn-id)")
+    sp.add_argument("--spawn-id", required=True, help="Idempotency key for this spawn")
+    sp.add_argument("--parent", required=True, help="Parent session id the spend belongs under")
+    sp.add_argument("--child", dest="child_session_id", help="Child session id (default: reporter for source=self)")
+    sp.add_argument("--agent")
+    sp.add_argument("--model")
+    sp.add_argument("--input", dest="input_tokens", type=int, default=0)
+    sp.add_argument("--output", dest="output_tokens", type=int, default=0)
+    sp.add_argument("--cache-read", dest="cache_read", type=int, default=0)
+    sp.add_argument("--cache-write", dest="cache_write", type=int, default=0)
+    sp.add_argument("--cost", dest="cost_usd", type=float, default=0.0)
+    sp.add_argument("--turns", type=int, default=0)
+    sp.add_argument("--context-tokens", dest="context_tokens", type=int, default=0)
+    sp.add_argument("--source", choices=("self", "parent"), help="Report source (default: inferred from reporter vs --parent)")
+    sp = usub.add_parser("summary", help="Roll up usage events (dual metrics) plus unknown/unlogged spawns")
+    sp.add_argument("--parent", help="Filter to spawns under this parent session")
+    sp.add_argument("--project", help="Filter to this project slug")
+
     sp = sub.add_parser("archive", help="Snapshot bus DB and audit log to ~/.local/state/agent-bus/archive")
     sp.add_argument("--dest", help="Override archive base directory")
 
@@ -865,6 +889,7 @@ def main(argv: list[str] | None = None) -> int:
                     resume_ttl=args.resume_ttl,
                     pid=args.pid,
                     worktree_path=args.worktree,
+                    parent_session_id=args.parent,
                     auto_compact=args.auto_compact,
                     root=root,
                 )
@@ -1470,6 +1495,7 @@ def main(argv: list[str] | None = None) -> int:
                         owner_ref=args.owner,
                         verifier_target=args.verifier_target,
                         worktree_name=args.worktree,
+                        depends_on=[d for chunk in args.depends_on for d in chunk.split(",")],
                         actor_session=sid,
                     )
                     _emit(rec, args.as_json, f"task {rec['id']} [{rec['workstream']}] {rec['title']}")
@@ -1505,7 +1531,8 @@ def main(argv: list[str] | None = None) -> int:
                     conn, project=args.project, state=args.state, workstream=args.workstream
                 )
                 lines = [
-                    f"{r['id']} [{r['workstream']}] {r['state']} owner={r.get('owner_session_id') or '-'} {r['title']}"
+                    f"{r['id']} [{r['workstream']}] {r['state']} owner={r.get('owner_session_id') or '-'} {r['title']} "
+                    f"depends={','.join(r.get('depends_on') or []) or '-'}"
                     for r in rows
                 ]
                 _emit(rows, args.as_json, "\n".join(lines) if lines else "(no swarm tasks)")
@@ -1893,6 +1920,46 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     res = confirm_model_cleared(conn, session_id=actor, generation=args.generation, caller_verified=verified)
                 _emit(res, args.as_json, f"model {args.model_cmd} {res.get('session_id')} gen={res.get('generation')} status={res.get('status')}")
+                return 0
+
+            if args.cmd == "usage":
+                if args.usage_cmd == "report":
+                    reporter = _session_arg(args)
+                    rec = record_usage(
+                        conn,
+                        reporter_session=reporter,
+                        parent_session_id=args.parent,
+                        spawn_id=args.spawn_id,
+                        session_id=args.child_session_id,
+                        agent=args.agent,
+                        model=args.model,
+                        input_tokens=args.input_tokens,
+                        output_tokens=args.output_tokens,
+                        cache_read=args.cache_read,
+                        cache_write=args.cache_write,
+                        cost_usd=args.cost_usd,
+                        turns=args.turns,
+                        context_tokens=args.context_tokens,
+                        source=args.source,
+                    )
+                    _emit(rec, args.as_json,
+                          f"usage recorded spawn={rec.get('spawn_id')} source={rec.get('source')} "
+                          f"id={rec.get('id')} replay={bool(rec.get('idempotent_replay'))}")
+                    return 0
+                # summary: global --session (when set) is the child-session filter
+                res = usage_summary(
+                    conn,
+                    session_id=args.session,
+                    parent_session_id=args.parent,
+                    project=args.project,
+                )
+                text = (
+                    f"usage reports={res['reports']} events={res['events']} fresh_output={res['fresh_output']} "
+                    f"cost_usd={res['cost_usd']} turns={res['turns']} unknown_spawns={len(res['unknown_spawns'])}"
+                )
+                for u in res["unknown_spawns"]:
+                    text += f"\nunknown_spawn session={u['session_id']} parent={u['parent_session_id']} project={u['project']}"
+                _emit(res, args.as_json, text)
                 return 0
 
             if args.cmd == "gc":

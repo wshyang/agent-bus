@@ -1,0 +1,178 @@
+adapter-extensions	Harness integration is an optional package	No native harness installed
+adapter-extensions	Harness integration is an optional package	Install a separately built host package
+adapter-extensions	Approved immutable executable package	Unknown or changed package
+adapter-extensions	Supervised executable plugins use a public bounded protocol	Trusted code limitation
+adapter-extensions	Supervised executable plugins use a public bounded protocol	Broken child
+adapter-extensions	Supervised executable plugins use a public bounded protocol	Standalone runtime stays complete
+adapter-extensions	Private handshakes do not mint authority	Live child with dead or unverified host
+adapter-extensions	Executable adapter v1 scope and first release witness	Package set is complete
+adapter-extensions	Executable adapter v1 scope and first release witness	Real out-of-tree adapter
+adapter-extensions	Atomic activation and grant retirement	Lost reply during replacement
+adapter-extensions	Data-only packs remain separately installable	Handoff-kit tracer
+leadership-and-workspaces	Epoch-fenced leadership	Leader takeover races a stale command
+leadership-and-workspaces	Atomic project leases	One lease overlaps
+leadership-and-workspaces	Isolated worktrees	Git fails after preparation
+leadership-and-workspaces	Wave integration and landing	Integration changes after approval
+leadership-and-workspaces	Latest-epoch leadership notification	Two takeovers happen before delivery
+leadership-and-workspaces	Resumable wave checkpoints	Lead hands off at quota exhaustion
+leadership-and-workspaces	Planner and operational lead are separate roles	Operational ownership stays with the lead
+leadership-and-workspaces	Planner and operational lead are separate roles	Planner hands off and sleeps
+leadership-and-workspaces	Planner and operational lead are separate roles	Handoff is incomplete
+leadership-and-workspaces	Planner and operational lead are separate roles	Pi lead becomes unavailable
+leadership-and-workspaces	Durable activation and decision application	Authority and decision application are fenced
+leadership-and-workspaces	Durable activation and decision application	Lead lost after request commit
+leadership-and-workspaces	External effect boundaries and reconciliation	External recovery stays fenced
+leadership-and-workspaces	External effect boundaries and reconciliation	External helper survives owner loss
+messaging-and-board	Validated envelope and priority	Byte limits apply after normalization
+messaging-and-board	Validated envelope and priority	Notice default is target-aware
+messaging-and-board	Validated envelope and priority	Leadership notices do not steer a model
+messaging-and-board	Direct routing and thread integrity	Follow-up to one's own assignment
+messaging-and-board	Direct routing and thread integrity	Tombstone outranks offline override
+messaging-and-board	Board and mentions	Selective mention
+messaging-and-board	Idempotency and read semantics	Retried request
+messaging-and-board	Idempotency and read semantics	Read and ACK are separate
+messaging-and-board	Wake priorities and recovery	Priority policy follows certification
+messaging-and-board	Wake priorities and recovery	Mixed-priority arrivals
+messaging-and-board	Wake priorities and recovery	Ineligible urgent mail stays unread
+messaging-and-board	Wake priorities and recovery	Polling survives a lost watch
+messaging-and-board	Wake priorities and recovery	Retried notification after commit
+messaging-and-board	Actionable standalone turns	Status does not buy a standalone turn
+messaging-and-board	Actionable standalone turns	Queue hints do not fan out model turns
+messaging-and-board	Escalation-only planner delivery	Routine traffic does not wake the planner
+messaging-and-board	Escalation-only planner delivery	One bounded escalation packet
+messaging-and-board	Escalation-only planner delivery	Human approval cannot be redirected
+messaging-and-board	Escalation-only planner delivery	Planner answers after handoff or revision change
+messaging-and-board	Model admission, ACK and delivery ordering	Push policy must be proven
+messaging-and-board	Model admission, ACK and delivery ordering	Hint replay differs from host start
+messaging-and-board	Model admission, ACK and delivery ordering	Cancellation before authorization
+operations-and-model-control	Inspectable local operations	Archive and view are non-mutating
+operations-and-model-control	Stall detection and bounded observations	Same stall is observed repeatedly
+operations-and-model-control	Optional exclusive maintenance	Two sidecars start concurrently
+operations-and-model-control	Optional exclusive maintenance	Target changes after authorization
+operations-and-model-control	Pi model change generations and usage	Older model update completes second
+operations-and-model-control	Pi model change generations and usage	Usage retry
+operations-and-model-control	Human-started headless profile	Inbound payload asks to start a worker
+operations-and-model-control	Correlated wake and usage measurement	One wake delivery is retried
+operations-and-model-control	Correlated wake and usage measurement	Missing child usage
+operations-and-model-control	Evidence-based rollout	Lower cost hides a delivery regression
+operations-and-model-control	Explicit model tier selection	Lower tier cannot pass the evidence gate
+operations-and-model-control	Measure planner sleep separately	Quiet wave completes
+operations-and-model-control	Measure planner sleep separately	Low stand-alone wake count conceals missing evidence
+operations-and-model-control	Bounded daemon execution and rollout scope	Execution and rollout are bounded
+operations-and-model-control	Bounded daemon execution and rollout scope	Slow DB and missed hint
+operator-console	Operator console is an optional read-only extension	Console stops or is never installed
+operator-console	Operator console is an optional read-only extension	Telemetry grant is revoked independently
+operator-console	Operator console is an optional read-only extension	Authority does not cross extensions
+operator-console	Authoritative state and observed activity are distinct	Quiet blocker and stale event
+operator-console	Live session panes rearrange without reading log bodies	Log growth without parsing
+operator-console	Live session panes rearrange without reading log bodies	Overload and scope revocation
+operator-console	Console acceptance is independent of adapter and core release	Live UI has no verified source
+operator-console	Peer inspector and authorized evidence preview	Evidence access outlives a stale view
+operator-console	Peer inspector and authorized evidence preview	Unavailable artifact
+operator-console	Read-only readiness and maintenance previews	Preview changes after the plan advances
+operator-console	Read-only readiness and maintenance previews	Dry-run contains protected or uncertain work
+operator-console	Structured trust and ledger drift observations	Similar title and exact structured discrepancy
+operator-console	Later write-enabled console capability boundaries	Read-only console is asked to execute an action
+operator-console	Later write-enabled console capability boundaries	Review and run cleanup are separate grants
+operator-console	Later write-enabled console capability boundaries	Trust toggle is not implied by read access
+runtime-and-cli	Independent runtime state	Legacy database remains untouched
+runtime-and-cli	Independent runtime state	Namespace coexistence
+runtime-and-cli	Local and transactional core	Crash after commit
+runtime-and-cli	Local and transactional core	Nested operation rolls back
+runtime-and-cli	CLI compatibility contract	Existing automation runs unchanged
+runtime-and-cli	CLI compatibility contract	Unsupported behavior is explicit
+runtime-and-cli	TypeScript is strict at every boundary	Invalid fixture cannot typecheck
+runtime-and-cli	Explicit root modes and SQLite ownership	Direct access is fenced
+runtime-and-cli	Explicit root modes and SQLite ownership	Crash during provisioning
+runtime-and-cli	Explicit root modes and SQLite ownership	Live but unresponsive owner
+runtime-and-cli	Explicit root modes and SQLite ownership	Ownership survives races without leaking
+runtime-and-cli	Shared service and local ingress contracts	Local transport contract is enforced
+runtime-and-cli	Shared service and local ingress contracts	Crossed sockets or wrong profile
+runtime-and-cli	Shared service and local ingress contracts	Healthy mixed harnesses
+runtime-and-cli	Durable operation outcomes and replay	Recovery is scoped and non-mutating
+runtime-and-cli	Durable operation outcomes and replay	Commit before lost response and credential rotation
+runtime-and-cli	Durable operation outcomes and replay	Concurrent replay and result pruning
+runtime-and-cli	Receipt capacity cannot erase replay identity	Limited capacity after restart
+runtime-and-cli	Installed launcher and cutover conformance	Unsupported runtime or mismatched live root
+runtime-and-cli	Installed launcher and cutover conformance	Public terminal fixtures
+session-transcript-observation	Optional scoped observation	Metadata-only console with transcript support installed
+session-transcript-observation	Optional scoped observation	Ambiguous source or revoked access
+session-transcript-observation	Typed and bounded incremental ingestion	Newline and multibyte boundary
+session-transcript-observation	Typed and bounded incremental ingestion	Malformed data and oversized record
+session-transcript-observation	Typed and bounded incremental ingestion	Truncation, replacement and short read
+session-transcript-observation	Typed and bounded incremental ingestion	Slow subscriber and reconnect
+session-transcript-observation	Proven per-harness normalization	Pi retry, error and result
+session-transcript-observation	Proven per-harness normalization	Claude structured diagnostic and ordinary prose
+session-transcript-observation	Proven per-harness normalization	OpenCode or Agy without a proven content source
+session-transcript-observation	Proven per-harness normalization	Native source emits fragments, commits and duplicates
+session-transcript-observation	Proven per-harness normalization	Agy interactive is not equivalent to headless
+session-transcript-observation	Sanitized, read-only operator presentation	Mixed visibility and malicious markup
+session-transcript-observation	Sanitized, read-only operator presentation	Transcript attempts to issue instructions
+sessions-and-adapters	Session identity and lifecycle	Conflicting live ownership
+sessions-and-adapters	Session identity and lifecycle	Quota remains paused during heartbeat
+sessions-and-adapters	Resume and tombstone lifecycle	Resumption preserves queued context
+sessions-and-adapters	Resume and tombstone lifecycle	Missing session versus unknown observation
+sessions-and-adapters	Thin harness adapters	Monitor rebind
+sessions-and-adapters	Thin harness adapters	Agy and OpenCode identity
+sessions-and-adapters	Thin harness adapters	Unsupported idle waiter
+sessions-and-adapters	Listen and subagent isolation	Subagent remains quiet
+sessions-and-adapters	Listen and subagent isolation	Pull remains available
+sessions-and-adapters	Aggregate parent-visible fanout cap	Several children return large data
+sessions-and-adapters	Aggregate parent-visible fanout cap	Host cannot enforce the cap
+sessions-and-adapters	Safe context maintenance	Context threshold during active integration
+sessions-and-adapters	Skill scope and one-turn role intake	Only the planner invokes the skill
+sessions-and-adapters	Skill scope and one-turn role intake	Adapter cannot supply an authorized first turn
+sessions-and-adapters	Skill scope and one-turn role intake	A host delegates to a native child
+sessions-and-adapters	Confirmed role intake delivery	Prompt admission fails after the local hint
+sessions-and-adapters	Managed principal, liveness and recovery	Session evidence is checked independently
+sessions-and-adapters	Managed principal, liveness and recovery	Restart, PID reuse and late report
+sessions-and-adapters	Managed principal, liveness and recovery	Wrong principal or absence of adapter
+sessions-and-adapters	Bounded native owner discovery and canonical workspace identity	Deep ancestry and recycled process
+sessions-and-adapters	Bounded native owner discovery and canonical workspace identity	Equivalent project aliases versus protected roots
+skill-distribution	Independent declarative catalog	Invalid catalog stays inert
+skill-distribution	Bounded approved acquisition	Cached exact plugin is absent
+skill-distribution	Conflict-safe install and rollback	Concurrent change invalidates the plan
+skill-distribution	Conflict-safe install and rollback	Swap fails
+trust-and-artifacts	Provenance is not permission	Reuse or stale owner
+trust-and-artifacts	Provenance is not permission	Denial outranks a broad grant
+trust-and-artifacts	Sender filters and prompt framing	A muted urgent message
+trust-and-artifacts	Sender filters and prompt framing	Payload imitates control framing
+trust-and-artifacts	Local artifact and context-pack boundaries	Snapshot has independent ownership
+trust-and-artifacts	Local artifact and context-pack boundaries	Unauthorized traversal or stale path
+trust-and-artifacts	Trust decisions are scoped and auditable	Agent attempts to grant itself project authority
+trust-and-artifacts	Approved role cards and task data remain separate	Peer attempts to replace a role card
+trust-and-artifacts	Approved role cards and task data remain separate	Card policy changes after dispatch
+trust-and-artifacts	Bounded role context	Approved card exceeds its byte budget
+trust-and-artifacts	Attestation consumption and immutable evidence	Proof and snapshot integrity stay independent
+trust-and-artifacts	Attestation consumption and immutable evidence	Lost reply after proof expires
+trust-and-artifacts	Attestation consumption and immutable evidence	Partial pack publication
+work-queues-and-review	Exclusive eligible queue claims	Two workers race
+work-queues-and-review	Exclusive eligible queue claims	Compaction capability and required model
+work-queues-and-review	Batch dispatch and cancellation	One invalid slice aborts the batch
+work-queues-and-review	Batch dispatch and cancellation	Cancel does not overreach
+work-queues-and-review	Grounded handoff	Handoff fails halfway through validation
+work-queues-and-review	Swarm ledger and dependencies	Invalid dependency is atomic
+work-queues-and-review	Verifier gate and original request	Matching or unknown reviewer vendor
+work-queues-and-review	Verifier gate and original request	Verification after ACK
+work-queues-and-review	Verifier gate and original request	Rework reopens the slice
+work-queues-and-review	Safe completion actions	Failed reply leaves no post-action
+work-queues-and-review	Explicit scoped dispatch playbook	Overlapping write lanes
+work-queues-and-review	Explicit scoped dispatch playbook	Equivalent dispatch races
+work-queues-and-review	Explicit scoped dispatch playbook	Dependency completes without dispatch
+work-queues-and-review	Bounded assignment context	Two siblings share a request
+work-queues-and-review	Per-attempt execution budgets	Heartbeat does not buy more work
+work-queues-and-review	Per-attempt execution budgets	Host supports advisory only
+work-queues-and-review	Finite review and milestone traffic	Review expansion after freeze
+work-queues-and-review	Deputies operate within explicit delegation	Routine decisions remain with Pi
+work-queues-and-review	Deputies operate within explicit delegation	No deputy can authorize the next decision
+work-queues-and-review	Deputies operate within explicit delegation	Closure did not reserve planner sign-off
+work-queues-and-review	Versioned role briefing and acceptance	Scoped intake for each role
+work-queues-and-review	Versioned role briefing and acceptance	Claim, acceptance, and reassignment race
+work-queues-and-review	Versioned role briefing and acceptance	Resume, update, or supersede
+work-queues-and-review	Explicit role receipt	Pi lead opens but does not accept handoff
+work-queues-and-review	Aggregate budget reservations and exact verification	Evidence is bound and reconciled
+work-queues-and-review	Aggregate budget reservations and exact verification	Last budget slot and lost host reply
+work-queues-and-review	Aggregate budget reservations and exact verification	Same commit and new policy
+work-queues-and-review	Plan Builder dispatch binds the preview and workflow state	Batch becomes stale after review
+work-queues-and-review	Plan Builder dispatch binds the preview and workflow state	Interrupted later-profile dispatch
+work-queues-and-review	Plan Builder dispatch binds the preview and workflow state	Retry or reassign does not silently reroute

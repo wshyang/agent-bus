@@ -1,0 +1,19 @@
+✔ no-state paths and immutable foreign tree (2734.543616ms)
+✔ synthetic CLI goldens, immutable replay, scoped ACK and board (16745.932938ms)
+✔ two independent processes race for one role claim (7037.758871ms)
+✔ managed lock survives pause and kill never downgrades (9523.945875ms)
+✔ crash after commit before hint and response, recover original selection (2983.475632ms)
+✔ Unix ingress and scoped credential rotation (4015.483109ms)
+✔ deny precedence and low mail, owner rotation, immutable evidence (12098.838087ms)
+✔ fenced lead, atomic leases, rollback of invalid fanout and dependencies (22184.494565ms)
+✔ nested SQL rollback includes hints (1174.786321ms)
+✔ explicit repair after marked (4706.966146ms)
+✔ explicit repair after initialized (4349.703879ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 43672.858355
