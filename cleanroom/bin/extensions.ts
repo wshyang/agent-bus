@@ -47,13 +47,23 @@ const schema = z.strictObject({
   files: z.record(z.string().regex(/^[a-z]+\.(ts|md|html|js)$/), digest),
   maxFrame: z.literal(65536),
 });
-function inspect(dir: string) {
-  check(realpathSync(dir) === dir && lstatSync(dir).isDirectory());
+// Staged dirs (digest-pinned, 0500/0400) additionally satisfy
+// the loader's staged rules (task 5.9): owner-only dir and files.
+// Source dirs are inspected without mode requirements.
+function inspect(dir: string, staged = false) {
+  const dst = lstatSync(dir);
+  check(
+    realpathSync(dir) === dir &&
+      dst.isDirectory() &&
+      uidOk(dst.uid) &&
+      (!staged || modeOk(dst.mode)),
+  );
   const read = (n: string) => {
     const f = dir + "/" + n;
     file(f, 128000);
     return readFileSync(f);
   };
+  if (staged) check(modeOk(lstatSync(dir + "/manifest.json").mode));
   const raw = read("manifest.json"),
     m = schema.parse(JSON.parse(raw.toString()));
   check(m.node === process.version && m.os === process.platform);
@@ -73,6 +83,7 @@ function inspect(dir: string) {
   );
   const files = new Map([["manifest.json", raw]]);
   for (const [n, d] of Object.entries(m.files)) {
+    if (staged) check(modeOk(lstatSync(dir + "/" + n).mode));
     const b = read(n);
     check(hash(b) === d && (!pack || (n.endsWith(".md") && b.length <= 2048)));
     files.set(n, b);
@@ -88,7 +99,10 @@ const write = (x: unknown) => process.stdout.write(JSON.stringify(x) + "\n");
 async function main() {
   const [action, path = "", third = "", fourth = "", f = "", preset, role] =
     process.argv.slice(2);
-  const { m, sha, files } = inspect(path);
+  const { m, sha, files } = inspect(
+    path,
+    action !== "inspect" && action !== "stage",
+  );
   if (action === "inspect")
     return write({
       digest: sha,
@@ -108,7 +122,7 @@ async function main() {
     mkdirSync(tmp, { mode: 0o700 });
     for (const [n, b] of files)
       writeFileSync(tmp + "/" + n, b, { mode: 0o400, flag: "wx" });
-    check(inspect(tmp).sha === sha);
+    check(inspect(tmp, true).sha === sha);
     chmodSync(tmp, 0o500);
     renameSync(tmp, d);
     return write({ path: d });

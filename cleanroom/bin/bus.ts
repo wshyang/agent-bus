@@ -313,7 +313,10 @@ async function run() {
       "context.create",
       "fanout",
       "leader.checkpoint",
-    ].includes(k)
+    ].includes(k) &&
+    // File-backed pack creates (task 5.9) carry no body: do not
+    // inject an empty stdin body that would fail validation.
+    !(k === "context.create" && a["files"] !== undefined)
   )
     a["body"] = (a["body"] ?? (await body())).trim();
   let issued: Profile | string | undefined;

@@ -1,0 +1,345 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { z } from "zod";
+import { lab, ready } from "./util.ts";
+
+type Lab = ReturnType<typeof lab>;
+
+// Task 5.9: file-backed context packs in builtin:context per
+// ticket 21 (content-hash ids, 0400 copies, caps, temp-then-
+// rename publish, fork resolution, stage-artifact store) plus a
+// crafted supervisor pack loading under the staged rules. One
+// sequential test: standalone phase, then managed phase.
+
+const sha = (s: string | Buffer) =>
+  createHash("sha256").update(s).digest("hex");
+const NOTE = "# note\n";
+const DATA = "data";
+const tool = resolve("bin/extensions.ts");
+
+const packOut = z.looseObject({
+  id: z.string(),
+  files: z.array(z.string()),
+  creators: z.array(z.string()),
+});
+const showOut = z.looseObject({
+  id: z.string(),
+  summary: z.string(),
+  name: z.string().optional(),
+  creators: z.array(z.string()),
+  files: z.array(
+    z.looseObject({ name: z.string(), size: z.number(), hash: z.string() }),
+  ),
+});
+const forkOut = z.looseObject({
+  pack: z.string().nullable(),
+  via: z.string(),
+  checkpoint: z.string().optional(),
+});
+
+// Canonical pack id (ticket 21 Q1) for the standard two files.
+function packId(summary: string): string {
+  const files = [
+    { name: "data.txt", size: DATA.length, hash: sha(DATA) },
+    { name: "note.md", size: NOTE.length, hash: sha(NOTE) },
+  ].sort((x, y) => (x.name < y.name ? -1 : 1));
+  return sha(
+    JSON.stringify({
+      kind: "context.pack",
+      summary,
+      files: files.map((f) => ({ hash: f.hash, name: f.name, size: f.size })),
+    }),
+  );
+}
+
+// A crafted supervisor pack: file collection + manifest with
+// per-file digests. Returns {src, sha} for inspect/stage/run.
+function craftPack(): { dir: string; sha: string } {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "extpack-src-")));
+  const body = "# fixture policy\n";
+  const manifest = {
+    name: "fixture-pack",
+    version: "1.0.0",
+    wire: 1,
+    node: process.version,
+    os: process.platform,
+    argv: [] as const,
+    kind: "pack",
+    grants: ["inbox", "card"],
+    files: { "fixture.md": sha(body) },
+    maxFrame: 65536,
+  };
+  writeFileSync(join(dir, "fixture.md"), body);
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  return { dir, sha: sha(JSON.stringify(manifest)) };
+}
+
+function supervisor(args: string[], code = 0) {
+  const r = spawnSync(process.execPath, [tool, ...args], {
+    encoding: "utf8",
+    timeout: 8000,
+  });
+  assert.equal(r.status, code, r.stderr);
+  return r;
+}
+
+// Supervisor pack-load: inspect -> stage (digest-pinned) -> run
+// the card preset; a mode-tampered staged file is refused.
+function packLoad(l: Lab) {
+  const { dir, sha: want } = craftPack();
+  const ins = z
+    .object({ digest: z.string() })
+    .parse(JSON.parse(supervisor(["inspect", dir]).stdout));
+  assert.equal(ins.digest, want);
+  const dest = realpathSync(mkdtempSync(join(tmpdir(), "extpack-stage-")));
+  const staged = z
+    .object({ path: z.string() })
+    .parse(JSON.parse(supervisor(["stage", dir, dest, ins.digest]).stdout));
+  assert.equal(staged.path, join(dest, ins.digest));
+  const card = z
+    .object({ sha: z.string(), policy: z.string() })
+    .parse(
+      JSON.parse(
+        supervisor([
+          "run",
+          staged.path,
+          ins.digest,
+          l.root,
+          join(l.dir, "a"),
+          "card",
+          "fixture",
+        ]).stdout,
+      ),
+    );
+  assert.match(card.policy, /fixture policy/);
+  assert.equal(card.sha, sha("# fixture policy\n"));
+  // Mode tamper only (content unchanged): the staged-mode rule
+  // refuses before the digest check would even matter.
+  chmodSync(join(staged.path, "fixture.md"), 0o644);
+  supervisor(
+    ["run", staged.path, ins.digest, l.root, join(l.dir, "a"), "card", "fixture"],
+    2,
+  );
+}
+
+test("context packs + supervisor pack-load, standalone then managed", async (t) => {
+  // Operator-home allowlist root for pack sources (ticket 21 Q5);
+  // spawned bus processes inherit the env.
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "extpack-home-")));
+  chmodSync(home, 0o700);
+  process.env["AGENT_BUS_TS_HOME"] = home;
+  // ---- standalone ----
+  const l = lab("standalone");
+  l.issue("a", "pi:x");
+  l.issue("b", "claude:y");
+
+  // stage-artifact: content-addressed 0400 store copy, idempotent.
+  const artSha = sha("hello pack");
+  const st = l.call("a", "stage-artifact", "hello pack");
+  assert.equal(st["artifact"], artSha);
+  const artPath = join(l.root, "artifacts", artSha);
+  assert.equal(readFileSync(artPath, "utf8"), "hello pack");
+  assert.equal(lstatSync(artPath).mode & 0o077, 0);
+  assert.equal(
+    l.call("a", "stage-artifact", "hello pack")["id"],
+    st["id"],
+  );
+
+  // Pack sources under the operator-home approved root.
+  writeFileSync(join(home, "note.md"), NOTE);
+  writeFileSync(join(home, "data.txt"), DATA);
+  const want = packId("Sum");
+  const created = packOut.parse(
+    l.call(
+      "a",
+      "context",
+      "create",
+      "--files",
+      [
+        join(home, "note.md"),
+        join(home, "data.txt"),
+      ].join(","),
+      "--summary",
+      "Sum",
+      "--name",
+      "mypack",
+    ),
+  );
+  assert.equal(created.id, want);
+  assert.deepEqual(created.files, ["data.txt", "note.md"]);
+  assert.equal(created.creators.length, 1);
+
+  // Published copy: 0700 dir, 0400 files, contents intact.
+  const pdir = join(l.root, "context-packs", want);
+  assert.equal(lstatSync(pdir).mode & 0o077, 0);
+  assert.equal(lstatSync(join(pdir, "note.md")).mode & 0o077, 0);
+  assert.equal(readFileSync(join(pdir, "data.txt"), "utf8"), DATA);
+
+  // Dedupe: same content + summary from a second session ->
+  // same id, creator appended (the optional name label is
+  // outside the hash, so a's named create and b's unnamed one
+  // still collide to the same id).
+  const again = packOut.parse(
+    l.call(
+      "b",
+      "context",
+      "create",
+      "--files",
+      [
+        join(home, "note.md"),
+        join(home, "data.txt"),
+      ].join(","),
+      "--summary",
+      "Sum",
+    ),
+  );
+  assert.equal(again.id, want);
+  assert.equal(again.creators.length, 2);
+
+  // Show re-verifies and returns the manifest view.
+  const shown = showOut.parse(
+    l.call("b", "context", "show", want),
+  );
+  assert.equal(shown.summary, "Sum");
+  assert.equal(shown.name, "mypack");
+  assert.equal(shown.creators.length, 2);
+  assert.deepEqual(
+    shown.files.map((f) => f.name),
+    ["data.txt", "note.md"],
+  );
+
+  // List honours --limit/--project (creator project label).
+  const listed = z
+    .object({ items: z.array(z.string()) })
+    .parse(l.call("a", "context", "list", "--project", "lab", "--limit", "50"));
+  assert.ok(listed.items.includes(want));
+  const one = z
+    .object({ items: z.array(z.string()) })
+    .parse(l.call("a", "context", "list", "--limit", "1"));
+  assert.equal(one.items.length, 1);
+
+  // Fork resolution: pack id, @alias pointer, session pointer,
+  // caller's last pack.
+  assert.deepEqual(
+    forkOut.parse(l.call("b", "context", "fork", want)),
+    { pack: want, via: "pack" },
+  );
+  assert.deepEqual(
+    forkOut.parse(l.call("b", "context", "fork", "@a")),
+    { pack: want, via: "alias" },
+  );
+  assert.deepEqual(
+    forkOut.parse(l.call("b", "context", "fork", "pi:x")),
+    { pack: want, via: "session" },
+  );
+  assert.deepEqual(forkOut.parse(l.call("a", "context", "fork")), {
+    pack: want,
+    via: "last",
+  });
+
+  // Caps and source rules fail the whole create.
+  const many = Array.from({ length: 17 }, () =>
+    join(home, "note.md"),
+  ).join(",");
+  assert.match(
+    JSON.stringify(l.run("a", ["context", "create", "--files", many], 2)),
+    /cap/,
+  );
+  writeFileSync(join(home, "big.bin"), Buffer.alloc(1024 * 1024 + 1));
+  assert.match(
+    JSON.stringify(
+      l.run(
+        "a",
+        ["context", "create", "--files", join(home, "big.bin")],
+        2,
+      ),
+    ),
+    /cap/,
+  );
+  symlinkSync(
+    join(home, "note.md"),
+    join(home, "link.md"),
+  );
+  assert.match(
+    JSON.stringify(
+      l.run(
+        "a",
+        ["context", "create", "--files", join(home, "link.md")],
+        2,
+      ),
+    ),
+    /symlink/,
+  );
+  const outside = join(l.dir, "outside.txt");
+  writeFileSync(outside, "x");
+  assert.match(
+    JSON.stringify(l.run("a", ["context", "create", "--files", outside], 2)),
+    /approved roots/,
+  );
+
+  packLoad(l);
+
+  // Tampered pack copy fails show re-verification.
+  chmodSync(join(pdir, "data.txt"), 0o600);
+  writeFileSync(join(pdir, "data.txt"), "evil");
+  const bad = l.run("b", ["context", "show", want], 2);
+  assert.match(JSON.stringify(bad), /digest mismatch/);
+
+  // ---- managed ----
+  const m = lab("managed");
+  const d = m.child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+  m.issue("a", "pi:x");
+  // Leader checkpoint seeds the fork fallback.
+  const claim = m.call("a", "leader", "claim");
+  const epoch = String(claim["epoch"] ?? "");
+  assert.ok(epoch.length > 0);
+  m.call("a", "leader", "checkpoint", "cp-one", "--epoch", epoch);
+  m.issue("c", "agy:z");
+  assert.deepEqual(forkOut.parse(m.call("c", "context", "fork")), {
+    pack: null,
+    via: "checkpoint",
+    checkpoint: "cp-one",
+  });
+
+  writeFileSync(join(home, "note.md"), NOTE);
+  writeFileSync(join(home, "data.txt"), DATA);
+  const mcreated = packOut.parse(
+    m.call(
+      "a",
+      "context",
+      "create",
+      "--files",
+      [
+        join(home, "note.md"),
+        join(home, "data.txt"),
+      ].join(","),
+      "--summary",
+      "Sum",
+    ),
+  );
+  assert.equal(mcreated.id, want);
+  assert.equal(
+    readFileSync(join(m.root, "context-packs", want, "note.md"), "utf8"),
+    NOTE,
+  );
+  assert.equal(
+    forkOut.parse(m.call("c", "context", "fork", "@a")).pack,
+    want,
+  );
+  packLoad(m);
+});

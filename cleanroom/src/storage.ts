@@ -110,12 +110,39 @@ function lock(p: string, wait: boolean) {
 function files(p: string) {
   for (const f of readdirSync(p)) {
     check(
-      /^(marker(\.new)?|store(\-wal|\-shm|\-journal)?|bus\.sock|hints)$/.test(
+      /^(marker(\.new)?|store(\-wal|\-shm|\-journal)?|bus\.sock|hints|artifacts|context-packs)$/.test(
         f,
       ),
       "foreign state",
     );
     const path = p + "/" + f;
+    if (f === "artifacts" || f === "context-packs") {
+      // Pack stores (ticket 21 Q12): digest-named dirs/files
+      // (or .tmp- publish transients), owner-only throughout.
+      validate(path);
+      const walk = (d: string, depth: number) => {
+        for (const n of readdirSync(d)) {
+          check(
+            depth > 0 ||
+              /^[0-9a-f]{64}$/.test(n) ||
+              n.startsWith(".tmp-"),
+            "foreign state",
+          );
+          const q = d + "/" + n,
+            st = lstatSync(q);
+          check(
+            uidOk(st.uid) && modeOk(st.mode) && !st.isSymbolicLink(),
+            "pack store mode",
+          );
+          if (st.isDirectory()) {
+            check(depth < 1, "foreign state");
+            walk(q, depth + 1);
+          } else check(st.isFile(), "foreign state");
+        }
+      };
+      walk(path, 0);
+      continue;
+    }
     if (f === "bus.sock") {
       check(lstatSync(path).isSocket() && uidOk(lstatSync(path).uid));
       continue;
@@ -271,6 +298,9 @@ export function open(p: string, root: string, managed: boolean) {
     return {
       m,
       db,
+      // Filesystem bus root (task 5.9): p is the root dir
+      // itself; m.root is only the root id label.
+      rootDir: p,
       close() {
         db.close();
         release();

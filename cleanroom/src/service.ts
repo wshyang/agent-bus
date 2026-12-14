@@ -240,6 +240,7 @@ function execute(store: Store, c: Context): Data {
     const built = buildContext(c, {
       owner: def.owner,
       mode: store.m.mode,
+      root: store.rootDir,
       capabilities: BUILTIN_CAPABILITIES[def.owner] ?? [],
     });
     c.emitted = built.emitted;
