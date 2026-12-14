@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Clock } from "./clock.ts";
 import {
   sid,
   name,
@@ -173,6 +174,7 @@ export type Context = {
   who: Binding;
   me: Peer | undefined;
   at: number;
+  clock: Clock;
   cmd: Command;
   hint: (target: string, ref: string) => void;
   pledge: (target: string, ref: string) => void;
@@ -207,7 +209,7 @@ export function leader(c: Context) {
   const p = required(c);
   check(
     c.s.lead === p.inc &&
-      c.s.expires > c.at &&
+      c.s.expires > c.clock.mono &&
       String(c.s.epoch) === c.cmd.args["epoch"],
     "stale epoch",
     6,
