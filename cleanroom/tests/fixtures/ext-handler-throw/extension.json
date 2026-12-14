@@ -1,0 +1,12 @@
+{
+  "name": "ext-handler-throw",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": ["peers.read"],
+  "files": {
+    "main.ts": "b3b5839303c2531a65818b29bb27cf52080b8a1448c663d6d458fb3864f94aff"
+  }
+}

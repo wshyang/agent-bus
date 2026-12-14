@@ -1,0 +1,12 @@
+{
+  "name": "ext-worker-host",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "worker",
+  "entry": "main.ts",
+  "capabilities": ["peers.read"],
+  "files": {
+    "main.ts": "e564f4c73addc77169967fe5a6614c2d3a52e6b1da90ccb7faed1472cf143eab"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "ext-hello",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": ["state.own", "mail.send", "mail.read"],
+  "files": {
+    "main.ts": "53dfc80f46ca3c958aa63abd9cdaa945dfe80df016657a642c6f88998acbc61a"
+  }
+}

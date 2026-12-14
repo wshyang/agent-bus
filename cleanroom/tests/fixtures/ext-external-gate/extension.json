@@ -1,0 +1,12 @@
+{
+  "name": "ext-external-gate",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": ["peers.read"],
+  "files": {
+    "main.ts": "bb11e41abdc50eb8b821bb91c133858743535e3fd1e1bbf9b7d1540cd6966dff"
+  }
+}
