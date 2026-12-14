@@ -6,17 +6,55 @@
     "requirements": 90,
     "scenarios": 178
   },
-  "tests": {
-    "tests": 39,
-    "pass": 39,
-    "fail": 0,
-    "cancelled": 0,
-    "skipped": 0,
-    "todo": 0
-  },
-  "strict_ts_files": 77,
   "strict_openspec": true,
-  "installed_harness_versions_verified": [],
   "legacy_observed": false,
-  "rollout": "hold"
+  "synthetic_evidence": {
+    "tests": {
+      "tests": 39,
+      "pass": 39,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0
+    },
+    "strict_ts_files": 77
+  },
+  "hosts": [
+    {
+      "host": "darwin-arm64",
+      "base_ref": "6281e31dfcbc8a6295463d3ddab53e6a4960413f",
+      "verified_versions": [],
+      "fixture_pass": true,
+      "sweep_counts": null,
+      "privacy_pass": true,
+      "rollout": "hold",
+      "both_mode_runs": {
+        "standalone": "pass",
+        "managed": "pass"
+      },
+      "linux_smoke": "not-applicable",
+      "tests": {
+        "tests": 146,
+        "pass": 146,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "strict_ts_files": 130
+    },
+    {
+      "host": "linux-x86_64",
+      "base_ref": null,
+      "verified_versions": [],
+      "fixture_pass": null,
+      "sweep_counts": null,
+      "privacy_pass": null,
+      "rollout": "hold",
+      "both_mode_runs": null,
+      "linux_smoke": "deferred",
+      "tests": null,
+      "strict_ts_files": null
+    }
+  ]
 }

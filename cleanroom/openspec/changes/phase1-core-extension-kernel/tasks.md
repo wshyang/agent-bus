@@ -72,7 +72,7 @@ Exit check: pi passes its real-host canary per ticket 16 in both modes on macOS.
 - [ ] 6.4 **[pending 40; needs T1 (26)]** claude harness extension, with live hook payload capture before canary. Verify: fixture 100% pass, corpus sweep within thresholds, privacy canary-phrase test.
 - [ ] 6.5 **[pending 40; needs T2 (27)]** opencode harness extension, with decoder fields corrected against the captured event stream. Verify: as in 6.4.
 - [ ] 6.6 **[pending 40]** agy harness extension at hold on synthetic fixtures, with canary promotion refused until 17 and 28 run. Verify: promotion refusal test, and release notes stating that agy is unverified.
-- [ ] 6.7 Move `evidence/result.json` to per-host entries (host, verified versions, fixture pass, sweep counts, privacy pass, rollout state, both-mode runs), with Linux smoke marked deferred. Verify: evidence schema test.
+- [x] 6.7 Move `evidence/result.json` to per-host entries (host, verified versions, fixture pass, sweep counts, privacy pass, rollout state, both-mode runs), with Linux smoke marked deferred. Verify: evidence schema test.
 
 ## 7. TUI dump-frame + views
 
