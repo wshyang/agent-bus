@@ -101,6 +101,11 @@ export function credentials(
       c.runtime === process.execPath,
     "profile mismatch",
   );
+  // F1/HIGH1: an owner-kind profile must also prove the operator
+  // token (hash vs marker), like service scope() — kind alone is
+  // just a client-writable profile field and gated the local
+  // extensions mutators in bin/bus.ts.
+  if (c.kind === "owner") check(hash(c.token) === m.operator, "unauthorized");
   return c;
 }
 function lock(p: string, wait: boolean) {

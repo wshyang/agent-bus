@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Socket } from "node:net";
-import { check, hash, owner } from "./common.ts";
+import { check, fail, hash, owner } from "./common.ts";
 import { verified, type Binding, type Caller, type Peer } from "./domain.ts";
 
 // Kernel identity at connect time (phase-1 task 3.2, design D3/D9).
@@ -13,7 +13,10 @@ import { verified, type Binding, type Caller, type Peer } from "./domain.ts";
 // in-process writer is the connector and attestation is the start-time
 // recompute alone. Caller.verified is the conjunction, never client input:
 //   verified = start-time exact match for the registered incarnation
-//              AND (standalone OR a live kernel attestation at connect).
+//              AND (standalone OR a live kernel attestation at connect
+//              bound to the registered pid or one of its descendants —
+//              F1/HIGH2: a copied token presented by an unrelated
+//              process is not the registered principal).
 // A matching helper checksum proves byte-integrity against SHA256SUMS
 // only. It is NOT provenance: it does not prove who built the binary or
 // that its behaviour is honest (see helper/README.md).
@@ -84,6 +87,60 @@ export function attestSocket(socket: Socket) {
 // Start-time capture at register: refuse unreadable (owner() fail-closed).
 export const captureStart = (pid: string) => owner(pid);
 export const startMatches = (p: Peer) => verified(p);
+// OS parent-pid fact, same trust basis as owner(): any unreadable
+// or invalid pid raises (callers fail closed).
+export function parentOf(pid: number): number {
+  check(Number.isInteger(pid) && pid > 0, "invalid PID");
+  try {
+    if (process.platform === "darwin") {
+      const ppid = execFileSync("/bin/ps", ["-o", "ppid=", "-p", String(pid)], {
+        encoding: "utf8",
+        timeout: 2000,
+      }).trim();
+      check(/^\d+$/.test(ppid));
+      return Number(ppid);
+    }
+    if (process.platform === "win32") {
+      const ppid = execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").ParentProcessId`,
+        ],
+        { encoding: "utf8", timeout: 5000 },
+      ).trim();
+      check(/^\d+$/.test(ppid));
+      return Number(ppid);
+    }
+    const raw = readFileSync(`/proc/${pid}/stat`, "utf8"),
+      f = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
+    check(f[0] !== "Z" && /^\d+$/.test(f[1] ?? ""));
+    return Number(f[1]);
+  } catch {
+    return fail("unverified host");
+  }
+}
+// True iff attestedPid is the registered pid itself or a descendant
+// of it (the harness spawns its CLI connectors). Bounded, cycle-safe,
+// fail-closed: any OS-fact failure is false.
+export function selfOrDescendant(attestedPid: number, registeredPid: string): boolean {
+  if (!/^[1-9]\d{0,7}$/.test(registeredPid)) return false;
+  const target = Number(registeredPid),
+    seen = new Set<number>();
+  let cur = attestedPid;
+  for (let hop = 0; hop <= 128; hop++) {
+    if (cur === target) return true;
+    if (cur <= 1 || seen.has(cur)) return false;
+    seen.add(cur);
+    try {
+      cur = parentOf(cur);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 const ZERO = /^0{64}$/;
 // Legacy rows registered before start-time capture carry an all-zero
 // start. Backfill only from a heartbeat/send of that session (01 Q3d),
@@ -110,9 +167,11 @@ export function callerOf(
 ): Caller {
   const attested =
     mode === "standalone" ||
-    (attestedPid !== undefined &&
+    (me !== undefined &&
+      attestedPid !== undefined &&
       Number.isInteger(attestedPid) &&
-      attestedPid > 0);
+      attestedPid > 0 &&
+      selfOrDescendant(attestedPid, me.pid));
   return Object.freeze({
     principal: who.principal,
     kind: who.kind,

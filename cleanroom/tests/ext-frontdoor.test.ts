@@ -98,7 +98,7 @@ test("extensions front door + status, standalone then managed", async (t) => {
   // ---- standalone ----
   const home = freshHome();
   const src = sourceDir();
-  const { call, run, issue, args } = lab("standalone");
+  const { call, run, issue, args, dir } = lab("standalone");
   issue("a", "pi:x");
 
   // Session profile is refused everywhere in the group and on status.
@@ -109,6 +109,26 @@ test("extensions front door + status, standalone then managed", async (t) => {
   ]) {
     const r = run("a", a, 2);
     assert.match(JSON.stringify(r), /operator required/, a.join(" "));
+  }
+
+  // F1/HIGH1: owner-kind profile + forged token is refused at
+  // credentials() even with every marker-bound field intact.
+  const opProfile: unknown = JSON.parse(
+    readFileSync(String(args("op")[4]), "utf8"),
+  );
+  assert.ok(typeof opProfile === "object" && opProfile !== null);
+  const forgedPath = join(dir, "opforged");
+  writeFileSync(
+    forgedPath,
+    JSON.stringify({ ...opProfile, token: "f".repeat(64) }),
+    { mode: 0o600 },
+  );
+  for (const a of [
+    ["extensions", "list"],
+    ["extensions", "enable", "good.ext"],
+  ]) {
+    const r = run("opforged", a, 2);
+    assert.match(JSON.stringify(r), /unauthorized/, a.join(" "));
   }
 
   // Inspect shows digest + capabilities + the unisolated warning.

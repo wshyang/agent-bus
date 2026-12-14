@@ -13,6 +13,7 @@ import {
   callerOf,
   captureStart,
   helperPath,
+  selfOrDescendant,
   startMatches,
   verifyHelper,
 } from "../src/identity.ts";
@@ -162,10 +163,53 @@ test("Caller.verified conjunction, owner case and frozen caller", (t) => {
   assert.equal(callerOf(binding, me, 0, "managed").verified, false);
   assert.equal(callerOf(binding, me, pid, "managed").verified, true);
   assert.equal(callerOf(binding, undefined, pid, "managed").verified, false);
+  // F1/HIGH2: sibling connector (not me, not my descendant) fails.
+  const sib = liveChild(t);
+  assert.equal(callerOf(binding, me, sib.pid, "managed").verified, false);
   const caller = callerOf(binding, me, undefined, "managed");
   assert.equal(Object.isFrozen(caller), true);
   assert.equal(Reflect.set(caller, "verified", true), false);
   assert.equal(caller.verified, false);
+});
+
+test("connector pid binding: self or descendant only (F1/HIGH2)", async (t) => {
+  const a = liveChild(t),
+    b = liveChild(t);
+  assert.equal(selfOrDescendant(a.pid, String(a.pid)), true);
+  assert.equal(selfOrDescendant(a.pid, String(process.pid)), true);
+  assert.equal(selfOrDescendant(b.pid, String(a.pid)), false);
+  assert.equal(selfOrDescendant(process.pid, String(a.pid)), false);
+  assert.equal(selfOrDescendant(a.pid, ""), false);
+  const dead = await deadPid();
+  assert.equal(selfOrDescendant(dead, String(process.pid)), false);
+  assert.equal(selfOrDescendant(a.pid, String(dead)), false);
+});
+
+test("managed: token from unrelated process is a stale binding (F1/HIGH2)", async (t) => {
+  const { child, call, run, issue, dir } = lab("managed");
+  const d = child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+  const holder = liveChild(t);
+  call(
+    "op",
+    "register",
+    "pi:w",
+    "--pid",
+    String(holder.pid),
+    "--project",
+    "lab",
+    "--role",
+    "dev",
+    "--alias",
+    "w",
+    "--out",
+    join(dir, "w"),
+  );
+  assert.equal(run("w", ["whoami"], 2)["error"], "stale binding");
+  // Control: registered to this runner, CLI descendants pass.
+  issue("a", "pi:x");
+  assert.equal(call("a", "whoami")["verified"], true);
 });
 
 test("zero-start backfills only from heartbeat/send (01 Q3d)", async (t) => {

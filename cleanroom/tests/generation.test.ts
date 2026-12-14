@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { lab, ready, ended } from "./util.ts";
+import { lab, ready, ended, cli, parse } from "./util.ts";
 
 // Task 2.1 (ticket 11): daemon generation on start. Restarting the
 // managed daemon revokes leases, marks interrupted claims
@@ -109,7 +110,37 @@ test("restart drops a leader whose holder is dead", async (t) => {
   t.after(() => d.kill());
   await ready(d);
   issue("b", "pi:b");
-  const host = spawn(process.execPath, ["-e", "setTimeout(()=>{},8000)"]);
+  // F1/HIGH2: the claim must arrive from the registered host pid
+  // or its descendant, so the host claims via its own CLI child
+  // once registration lands (trigger file), then stays killable.
+  const script = join(dir, "host.mjs"),
+    trigger = join(dir, "host.go"),
+    result = join(dir, "host.result");
+  writeFileSync(
+    script,
+    [
+      "import { spawnSync } from 'node:child_process';",
+      "import { existsSync, writeFileSync } from 'node:fs';",
+      "const [cli, root, profile, go, out] = process.argv.slice(2);",
+      "const iv = setInterval(() => {",
+      "  if (!existsSync(go)) return;",
+      "  clearInterval(iv);",
+      "  const r = spawnSync(process.execPath, [cli, '--root', root, '--profile', profile, 'leader', 'claim'], { encoding: 'utf8', timeout: 8000 });",
+      "  writeFileSync(out, JSON.stringify({ status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }));",
+      "  setTimeout(() => process.exit(0), 8000);",
+      "}, 25);",
+      "",
+    ].join("\n"),
+  );
+  const root = join(dir, "r");
+  const host = spawn(process.execPath, [
+    script,
+    cli,
+    root,
+    join(dir, "host"),
+    trigger,
+    result,
+  ]);
   t.after(() => host.kill());
   if (host.pid === undefined) throw new Error("host has no pid");
   run("op", [
@@ -126,7 +157,16 @@ test("restart drops a leader whose holder is dead", async (t) => {
     "--out",
     join(dir, "host"),
   ]);
-  assert.equal(call("host", "leader", "claim")["epoch"], 1);
+  writeFileSync(trigger, "");
+  let claimRaw = "";
+  for (let i = 0; i < 100 && !claimRaw; i++) {
+    if (existsSync(result)) claimRaw = readFileSync(result, "utf8");
+    else await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.ok(claimRaw, "host claim result file");
+  const claim = parse(claimRaw);
+  assert.equal(claim["status"], 0, String(claim["stderr"]));
+  assert.equal(parse(String(claim["stdout"]))["epoch"], 1);
 
   host.kill();
   await ended(host);
