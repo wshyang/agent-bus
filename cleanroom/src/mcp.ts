@@ -10,6 +10,7 @@ import {
 import { lines } from "./wire.ts";
 import { registry, type CommandDef, type Kind } from "./registry.ts";
 import { describedCatalogue } from "./describe.ts";
+import { recoveryActions } from "./identity.ts";
 import { once } from "node:events";
 // Transport contracts (task 1.6/H1): the registry derives which actions
 // are MCP tools and their tool -> action mapping; the specs below derive
@@ -203,7 +204,17 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
                 arguments: z.unknown(),
               })
               .parse(q.params),
-            tool = (await loadTools()).find((t) => t.tool === params.name);
+            // Fix-A recovery: recovery tools route on fixed transport contracts without describe (zero-start liveness would refuse before send backfills); writer still enforces enabled/scope at service, tools/list stays describe-authoritative.
+            tool =
+              ((kind === "session" || kind === "adapter")
+                ? toolList().find(
+                    (t) =>
+                      t.tool === params.name &&
+                      recoveryActions.includes(t.action) &&
+                      registry.get(t.action)?.scopes[kind] !== undefined,
+                  )
+                : undefined) ??
+              (await loadTools()).find((t) => t.tool === params.name);
           // No hidden fallback (task F2): a name the queried writer
           // catalogue does not list under a transport contract is
           // not callable through this front door.

@@ -146,12 +146,15 @@ const ZERO = /^0{64}$/;
 // start. Backfill only from a heartbeat/send of that session (01 Q3d),
 // only when the OS capture now succeeds; a nonzero mismatched start is
 // never rewritten (pid-reuse refusal preserved).
+// Fix-A recovery: front doors route these directly (no describe-liveness preflight) because describe would refuse the very caller send/heartbeat can backfill.
+export const recoveryActions: readonly string[] = [
+  "heartbeat",
+  "send",
+  "post",
+  "reply",
+];
 export function backfillStart(p: Peer, action: string) {
-  if (
-    !ZERO.test(p.start) ||
-    !["heartbeat", "send", "post", "reply"].includes(action)
-  )
-    return false;
+  if (!ZERO.test(p.start) || !recoveryActions.includes(action)) return false;
   p.start = captureStart(p.pid);
   return true;
 }

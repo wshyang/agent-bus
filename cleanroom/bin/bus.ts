@@ -25,6 +25,7 @@ import { credentials, init, open, repair, inspect } from "../src/storage.ts";
 import { service, serviceWait } from "../src/service.ts";
 import { daemon, rpc } from "../src/wire.ts";
 import { mcp } from "../src/mcp.ts";
+import { recoveryActions } from "../src/identity.ts";
 import { describedCatalogue, mapArgv } from "../src/describe.ts";
 import {
   extensionHome,
@@ -257,9 +258,12 @@ async function run() {
     const [k = "", ...rest] = x.slice(2).split("=");
     if (!rest.length && !boolFlags.includes(k)) i++;
   }
+  // Fix-A recovery: heartbeat/send/post/reply parse on the fixed static contract without describe (describe-liveness would refuse a zero-start/expired caller before backfill); daemon still enforces enabled catalogue + scope.
   if (
     preloaded?.mode === "managed" &&
-    !(pre.first === "extensions" && words[1] !== "status")
+    !(pre.first === "extensions" && words[1] !== "status") &&
+    !((preloaded.kind === "session" || preloaded.kind === "adapter") &&
+      recoveryActions.includes(words[0] ?? ""))
   ) {
     const r = await rpc(
       preloaded,
