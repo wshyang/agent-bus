@@ -4,6 +4,8 @@ The CLI compatibility table supplies command groups, selected option names, defa
 
 Run `node bin/bus.ts --help` for the parser field inventory. Dots in command keys mean subcommands separated by a space. The inventory includes internal fields and gated operations. Prefer named flags for non-leading values. --root, --profile, --json, --op and --out can appear before or after the command. --json is redundant. Output is JSON to stdout on success except for a terminal dump. Machine errors go to stderr. Protocol bridges own their stdout. No implicit flag pass-through. IDs are scoped to the principal and root. Operator credentials, session credentials and adapter credentials are distinct.
 
+The table below is generated from the command registry (`src/registry.ts`): standalone/managed availability derives from each def's `modes` (including predicates such as `send` to a `queue:` recipient), the credential columns from `scopes`, and the MCP column from the def's `mcp` flag. Do not hand-edit rows to freeze today's fence: regenerate or review the table against the derived fence (`registry.fenced(...)`) whenever defs change, so the rows always reflect the registry rather than a remembered snapshot.
+
 | Operation | Standalone | Managed CLI / Unix | MCP |
 | --- | --- | --- | --- |
 | init, repair | Local owner | Local owner before daemon | No |
@@ -15,9 +17,9 @@ Run `node bin/bus.ts --help` for the parser field inventory. Dots in command key
 | block, allowlist, individual trust | Recipient | Recipient | No |
 | trust project | Operator | Operator | No |
 | context create/show/list, stage-artifact | Project text snapshot | Same | No |
-| claim, release-claim, fanout, cancel | Partial role queues | Disabled | No |
-| leader claim/status/checkpoint/release/transfer, lease acquire/renew/release/list/check | Fenced pilot | Disabled | No |
-| swarm init/status/close, tasks add/list/update/verify | Pilot | Disabled | No |
+| claim, release-claim, fanout, cancel | Partial role queues | Session | No |
+| leader claim/status/checkpoint/release/transfer, lease acquire/renew/release/list/check | Fenced pilot | Session | No |
+| swarm init/status/close, tasks add/list/update/verify | Pilot | Session | No |
 | monitor, escalations, archive, watch, usage report/summary | Partial snapshots | Partial snapshots | No |
 | recover, prune | Caller scope | Caller scope | No |
 | grant adapter, grant view, observe, content, view revoke | Disabled | Operator | No |
