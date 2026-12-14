@@ -71,6 +71,15 @@ Launch `node bin/bus.ts --root "$d/root" --profile "$d/a" mcp` in the managed re
 
 No remote listener or automatic replay. Tool results carry JSON encoded text. Unsupported protocol options and cancellation behavior need host-level qualification.
 
+## Recovery from a legacy-zero start
+
+A peer row registered before start-time capture may carry an all-zero `start`. Its incarnation then fails verification, and a `describe`-authoritative path refuses the caller first — by design. In particular, MCP `tools/list` resolves tools through the writer's `describe` read and fails closed (the bridge reports an invalid request) until recovery succeeds. There is no static-catalogue fallback in the bridge, and no static or disabled tool is advertised to work around this. A discovery-first MCP client — one that must call `tools/list` before any `tools/call` — therefore cannot bootstrap itself out of this state and needs out-of-band CLI recovery with the same profile first:
+
+- Adapter: `bus <adapter-profile> heartbeat idle` (heartbeat is also the recovery path for an expired adapter).
+- Session: `bus <session-profile> send <to> '<body>' --op <id>` (`post` and `reply` are routed the same recovery way).
+
+These recovery actions are routed without the managed `describe` preflight, on their fixed transport contracts; the writer still enforces the enabled catalogue and caller scope. On a recovery action the service backfills the all-zero start from a fresh OS capture for that session only. A non-zero mismatched start is never rewritten (pid-reuse refusal is preserved). After a successful recovery command, `describe` verifies the caller: MCP `tools/list` succeeds and the normal list-then-call flow works. A client that already knows the fixed `send` transport contract can also recover with a direct MCP `tools/call` to `send`, but discovery-first clients must not be expected to.
+
 ## Separate local skill manager
 
 Use `node bin/skill-manager.ts /absolute/private/catalog.json plan`. The directory must be private and contain a regular SKILL.md. Catalog shape is `{"version":1,"source":"SKILL.md","digest":"SHA256_HEX","target":"review.md"}`. Authorize with `install PLAN_ID approve-write` and append `replace` for an edited existing file. Replanning is required after drift. No network, arbitrary source commands, archives, package discovery, plugin installation or implicit user writes. This deliberately supports a single local text source.

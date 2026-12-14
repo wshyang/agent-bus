@@ -35,17 +35,18 @@ the database or a same-user secret. The owner accepted this risk explicitly
    operation is not reachable through the bus, MCP or a session.
 
 3. **Guardrail, not sandbox.** The API withholds the database handle, raw
-   project state, other extensions' slices and credentials; handlers return
-   typed operations that are validated, recorded and applied atomically.
-   That shape stops accidents and makes bypasses reviewable; it does not stop
-   malice. The operator is told in-process code is not isolated from the
+   project state, other extensions' slices and credentials; handlers issue
+   typed operations that are validated and applied directly to the kernel
+   transaction draft atomically — no separate per-operation effect log is
+   built or retained. That shape stops accidents and makes bypasses
+   reviewable; it does not stop malice. The operator is told in-process code is not isolated from the
    writer's data, and a hung handler stalls the single writer — both accepted
    consequences of the override.
 
 4. **The `worker` host is reserved.** A manifest declaring `host: "worker"`
-   is refused in phase 1 and reserved as the future isolated route, returning
-   the same operations as data. The effects seam keeps that route open without
-   changing builtins.
+   is refused in phase 1 and reserved as the future isolated route. No
+   effect-list seam is retained for it: a future worker host would need its
+   own operation capture if it is ever built.
 
 ## Consequences
 

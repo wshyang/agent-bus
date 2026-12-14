@@ -24,7 +24,7 @@ Facts from today's clean-room code that shape the seam:
 
 **Goals:**
 - One registry, from which every front door, the fence and the allowlists derive. Checkpoint 1 changes no behaviour.
-- A Pi-shaped `ExtensionApi` whose handler context has no mutable `State` and no DB handle, and whose write operations are typed, validated and recorded.
+- A Pi-shaped `ExtensionApi` whose handler context has no mutable `State` and no DB handle, and whose write operations are typed, validated and applied directly to the kernel transaction draft (no separate effect log is built or retained).
 - Builtins and one external fixture loaded in tests in both modes, with failure isolation proven by fixtures.
 - Phase-1 features (managed unfence, identity, delivery, MCP, packs, harness, TUI dump-frame) land on the seam.
 
@@ -131,7 +131,7 @@ export interface Manifest {                 // extension.json
   capabilities: readonly Capability[];      // shown to the operator at enable; ctx omits undeclared ops
   files: Readonly<Record<string, string>>;  // relative path -> sha256 (externals; builtins pinned by release SHA256SUMS)
 }
-export type Factory = (api: ExtensionApi) => void | Promise<void>;  // async only at load, bounded
+export type Factory = (api: ExtensionApi) => void | Promise<void>;  // async only at load; the load deadline bounds factory execution only, not module import (see D6)
 export interface ExtensionApi {
   readonly manifest: Manifest;
   readonly mode: "standalone" | "managed";
@@ -169,9 +169,9 @@ export interface MailOps {                // kernel mail service; sender is alwa
 }
 export interface OwnState<T> {
   get(): T | undefined;
-  set(next: T): void;                     // whole-value replace, JSON only, size-capped, recorded as an effect
+  set(next: T): void;                     // whole-value replace, JSON only, size-capped, applied to the transaction draft (no effect log)
 }
-export interface CoreOps {                // builtin-only; each call is validated and recorded
+export interface CoreOps {                // builtin-only; each call is validated and applied to the transaction draft
   section<K extends OwnedSection>(k: K): { get(): Readonly<State[K]>; set(next: State[K]): void }; // only sections the builtin owns
   peers: { setFlags(session: string, f: Partial<Pick<Peer, "paused" | "busy" | "listen">>): void;
            setLists(session: string, l: Partial<Pick<Peer, "block" | "allow" | "trust" | "deny">>): void };
@@ -194,7 +194,7 @@ What the kernel withholds from every extension: the DB handle, the raw `State`, 
 
 Snapshot redaction: externals see the caller's own peer row, a peer summary (`id alias role vendor listen live`) and only mail that the caller may read, which is the same rule as `read()`/`findMail()`. Peers carry no `pid`, `start`, `grant`, `inc`, `adapter` or `observation`. Builtins see the full read-only project snapshot because they implement board, status and work.
 
-Recording, the "C-ready" part: every write op (`mail.*`, `own.set`, `core.*`) is validated against the caller and the manifest capabilities and then applied to the kernel's private working copy. Each op is appended to an effect list. Any rejected op or handler throw rolls the whole transaction back, so nothing is partial. Receipts and the fingerprint are unchanged. The audit row keeps today's columns, and the owning extension is identified by the action (externals are prefixed). The effect list is the seam where a later `host: "worker"` can return the same ops as data.
+Write application (no effect recording): every write op (`mail.*`, `own.set`, `core.*`) is validated against the caller and the manifest capabilities and then applied directly to the kernel's private working copy inside the service transaction. No per-op effect list or log is built or retained — the transaction draft itself is the record until commit or rollback, and a rejected op marks the context failed so the loader wrapper rolls the whole transaction back. Any rejected op or handler throw rolls the whole transaction back, so nothing is partial. Receipts and the fingerprint are unchanged. The audit row keeps today's columns, and the owning extension is identified by the action (externals are prefixed). There is therefore no effect list for a later `host: "worker"` to return as data; that reserved host would need its own op capture if it is ever built.
 
 Section ownership for `core.section` (builtin-only):
 
@@ -229,7 +229,7 @@ Alternatives: full design A (a mutable `Draft` of shared state) was rejected bec
 1. Kernel defs register first.
 2. Enabled builtins register in a fixed release order, topologically sorted on `requires`.
 3. Externals register in settings order, topologically sorted on `requires`. An extension whose `requires` is missing or failed is skipped.
-4. Each factory runs under a staged registrar. Its registrations are committed only if the factory settles without throwing within the load deadline (named constant). Otherwise the whole extension is dropped and reported, and its dependents are skipped.
+4. Each factory runs under a staged registrar. Its registrations are committed only if the factory settles without throwing within the load deadline (named constant). The deadline bounds factory execution / the registration window only: the staged entry module import that precedes the factory call is NOT deadline-bounded (it is bounded instead by the staged file-size cap and the local filesystem), and an async factory that outlives the deadline cannot be cancelled in-process — its staged registrations are discarded, `settled` refuses late registration, and the orphaned promise's eventual rejection is observed by the race (no unhandled rejection). Otherwise the whole extension is dropped and reported, and its dependents are skipped.
 5. `apiVersion !== API_VERSION`, `host: "worker"`, an undeclared capability use (for example `gate` without `events.gate`), or a builtin-only capability on an external all mean the extension is skipped and reported.
 6. The registry is frozen.
 

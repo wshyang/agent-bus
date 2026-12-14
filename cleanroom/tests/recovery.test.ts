@@ -132,6 +132,61 @@ test("managed MCP: legacy-zero start send succeeds (list stays describe-gated)",
   assert.match(result.content[0]?.text ?? "", /priority/);
   assert.equal(call("a", "whoami")["verified"], true);
   assert.match(JSON.stringify(call("b", "inbox")), /mcp-recovered/);
+  // Post-recovery: a fresh discovery-first session can now list, then
+  // call. tools/list stays describe-authoritative (no static list).
+  const reqs2 = [
+    {
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "fake", version: "1" },
+      },
+    },
+    { method: "notifications/initialized" },
+    { id: 2, method: "tools/list" },
+    {
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "send",
+        arguments: { to: "claude:y", body: "post-recovery-listed", op: "mcp-rec2" },
+      },
+    },
+  ];
+  const r2 = spawnSync(process.execPath, args("a", "mcp"), {
+    encoding: "utf8",
+    input:
+      reqs2.map((v) => JSON.stringify({ ...v, jsonrpc: "2.0" })).join("\n") +
+      "\n",
+    timeout: 15000,
+  });
+  assert.equal(r2.status, 0, r2.stderr);
+  const byId2 = new Map(
+    r2.stdout
+      .trim()
+      .split("\n")
+      .map((s) => line.parse(JSON.parse(s)))
+      .filter((x) => x.id !== undefined)
+      .map((x) => [x.id, x]),
+  );
+  assert.equal(byId2.get(2)?.error, undefined, "tools/list succeeds after recovery");
+  const listed = z
+    .object({ tools: z.array(z.object({ name: z.string() })) })
+    .parse(byId2.get(2)?.result);
+  assert.deepEqual(
+    listed.tools.slice(0, 4).map((x) => x.name),
+    ["inbox", "status", "send", "ack"],
+  );
+  const result2 = z
+    .object({
+      content: z.array(z.object({ text: z.string() })),
+      isError: z.boolean(),
+    })
+    .parse(byId2.get(3)?.result);
+  assert.equal(result2.isError, false);
+  assert.match(JSON.stringify(call("b", "inbox")), /post-recovery-listed/);
 });
 
 test("managed CLI: expired adapter heartbeat succeeds", async (t) => {
