@@ -331,6 +331,41 @@ test("core ops enforce section ownership and record effects", () => {
   );
 });
 
+test("caller is frozen: verified/session cannot be forged (task 3.3)", () => {
+  const { c } = fakeCtx();
+  const built = buildContext(c, {
+    owner: "acme.ext",
+    mode: "standalone",
+    capabilities: EXTERNAL_CAPS,
+  });
+  const caller = built.context.caller;
+  assert.equal(Object.isFrozen(caller), true);
+  assert.equal(Object.isFrozen(built.context), true);
+  assert.equal(caller.verified, true);
+  assert.throws(() => Object.assign(caller, { verified: false }));
+  assert.throws(() => Object.assign(caller, { session: "inc-b" }));
+  assert.equal(caller.verified, true);
+  assert.equal(caller.session, "sentinel-inc");
+  assert.equal(c.caller.verified, true);
+});
+
+test("an extension cannot mint proofs (task 3.3)", () => {
+  const { c } = fakeCtx();
+  const before = c.s.messages.length;
+  const built = buildContext(c, {
+    owner: "acme.ext",
+    mode: "standalone",
+    capabilities: EXTERNAL_CAPS,
+  });
+  assert.throws(
+    () =>
+      built.context.mail?.send({ to: "@b", body: "forged", proof: "mint-me" }),
+    /invalid proof/,
+  );
+  assert.equal(c.s.messages.length, before);
+  assert.ok(built.failed);
+});
+
 // --- Dual-mode fixture over a staged external ---------------------
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -371,6 +406,16 @@ const FIXTURE = [
   "    let threw = false;",
   "    try { ctx.view.peers.push({}); } catch { threw = true; }",
   "    return { threw, frozen: Object.isFrozen(ctx.view) && Object.isFrozen(ctx.view.peers) };",
+  "  });",
+  '  reg("ctx.forgecaller", "read", (ctx) => {',
+  "    const before = { verified: ctx.caller.verified, session: ctx.caller.session };",
+  "    let threw = false;",
+  '    try { ctx.caller.verified = !before.verified; ctx.caller.session = "forged"; } catch { threw = true; }',
+  "    return { threw, frozen: Object.isFrozen(ctx.caller) && Object.isFrozen(ctx), unchanged: ctx.caller.verified === before.verified && ctx.caller.session === before.session };",
+  "  });",
+  '  reg("ctx.forgeproof", "write", (ctx) => {',
+  "    try { ctx.mail.send({ to: '@b', body: 'forged', proof: 'mint-me' }); } catch { return { refused: true }; }",
+  "    return { refused: false };",
   "  });",
   "};",
   "",
@@ -435,6 +480,15 @@ async function exercise(t: TestContext, mode: string) {
   const probe = call("a", "ctx", "probe");
   assert.equal(probe["threw"], true);
   assert.equal(probe["frozen"], true);
+
+  // Task 3.3: caller frozen at runtime; forged proofs refused.
+  const forge = call("a", "ctx", "forgecaller");
+  assert.equal(forge["threw"], true);
+  assert.equal(forge["frozen"], true);
+  assert.equal(forge["unchanged"], true);
+  const proofRun = run("a", ["ctx", "forgeproof"], 2);
+  assert.match(JSON.stringify(proofRun), /rolled back/);
+  assert.ok(!JSON.stringify(call("b", "inbox")).includes("forged"));
 
   const inbox = call("b", "inbox");
   assert.match(JSON.stringify(inbox), /stored:hello/);
