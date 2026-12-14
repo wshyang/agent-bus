@@ -1,0 +1,14 @@
+board · lab · 12:34:56                            
+ [granted] [cancelled] alice (task.assign) cancel…
+ [muted] carol (risk) muted note (1d)             
+>[unverified] [urgent] bob (query) 紧急警报 this …
+  first line                                      
+  second line                                     
+  third                                           
+ [attested] alice (post) hello board (2h)         
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+view=board focus 3/4                              
