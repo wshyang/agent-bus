@@ -2,11 +2,69 @@ import { check, fail, num, type Data } from "../common.ts";
 import type { Peer } from "../domain.ts";
 import type { CommandContext } from "../ext/api.ts";
 import {
+  artifactRows,
   mailRows,
   requiredPeer,
+  stateScalars,
   type MailRow,
   type NarrowHandler,
 } from "../ext/context.ts";
+import { forkOf, parseManifest } from "./context.ts";
+
+type Ctx = CommandContext;
+
+// Fork attach (ticket 21 Q13/Q14): resolve --fork through
+// builtin:context's forkOf, attach the pack id as the mail
+// artifact reference. A checkpoint resolution or a pack outside
+// the caller's project state fails the whole send. Explicit
+// --artifact conflicting with --fork is refused; a handoff
+// without either carries the run's bound pack (swarm request),
+// which --fork (or an explicit artifact) replaces.
+function forkAttach(
+  ctx: Ctx,
+  a: Readonly<Record<string, string>>,
+  kind: string,
+): string | undefined {
+  const rows = artifactRows(ctx),
+    explicit = a["artifact"];
+  let forkPack: string | undefined;
+  if (a["fork"] !== undefined) {
+    const target = a["fork"];
+    if (
+      /^[0-9a-f]{64}$/.test(target) &&
+      !rows.some((r) => r.id === target)
+    )
+      fail("fork pack invisible to receiver");
+    const r = forkOf(ctx, rows, target);
+    if (r["via"] === "checkpoint")
+      fail("fork resolved to checkpoint, not a pack");
+    const pack = r["pack"];
+    check(typeof pack === "string" && pack, "fork pack unavailable");
+    const row = rows.find((x) => x.id === pack);
+    check(row, "fork pack invisible to receiver");
+    if (row.kind === "context.pack") {
+      const proj = parseManifest(row).project;
+      check(
+        !proj || proj === ctx.caller.project,
+        "fork pack invisible to receiver",
+      );
+    }
+    forkPack = pack;
+  }
+  if (
+    explicit !== undefined &&
+    forkPack !== undefined &&
+    explicit !== forkPack
+  )
+    fail("conflicting artifact and fork");
+  if (forkPack !== undefined) return forkPack;
+  if (explicit !== undefined) return explicit;
+  if (kind === "handoff") {
+    const req = stateScalars(ctx).request;
+    return req || undefined;
+  }
+  return undefined;
+}
 // Narrowed onto ext/context (task 5.8): the handler sees only the
 // CommandContext (frozen snapshot + MailOps). Session gate, read
 // selection, envelope and auto-ack mirror the legacy domain bodies.
@@ -59,7 +117,7 @@ export function messaging(
       const subject = a["subject"],
         kind = a["kind"],
         priority = a["priority"],
-        artifact = a["artifact"],
+        artifact = forkAttach(ctx, a, kind ?? "notice"),
         proof = a["proof"];
       if (subject !== undefined) input.subject = subject;
       if (kind !== undefined) input.kind = kind;
@@ -80,7 +138,7 @@ export function messaging(
       const subject = a["subject"],
         kind = a["kind"],
         priority = a["priority"],
-        artifact = a["artifact"];
+        artifact = forkAttach(ctx, a, kind ?? "reply");
       if (subject !== undefined) input.subject = subject;
       if (kind !== undefined) input.kind = kind;
       if (priority !== undefined) input.priority = priority;

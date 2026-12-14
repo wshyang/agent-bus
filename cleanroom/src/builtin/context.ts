@@ -228,14 +228,14 @@ function verifyPack(ctx: Ctx, idRef: string, m: PackManifest): void {
   }
 }
 
-function parseManifest(row: ArtifactRow): PackManifest {
+export function parseManifest(row: ArtifactRow): PackManifest {
   return packManifest.parse(JSON.parse(row.body));
 }
 
 // Fork resolution (ticket 21 Q7): pack id -> @alias/session last
 // pack -> caller's last pack -> newest by creator -> leader
 // checkpoint (labelled, not a stored pack).
-function forkOf(
+export function forkOf(
   ctx: Ctx,
   rows: ArtifactRow[],
   target: string,
