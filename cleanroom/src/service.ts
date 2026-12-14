@@ -368,9 +368,7 @@ export function service(
     const invoke = (): Data => {
       if (store.m.mode === "managed")
         check(
-          !/^(claim|release-claim|fanout|cancel|swarm[.]|tasks[.]|lease[.]|leader[.]|model[.])/.test(
-            k,
-          ) && !a["to"]?.startsWith("queue:"),
+          !registry.fenced("managed", a).has(k),
           "managed workflow disabled",
         );
       const who = scope(store, token, a["project"] ?? "");
