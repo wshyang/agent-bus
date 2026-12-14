@@ -167,12 +167,11 @@ async function exercise(t: TestContext, mode: string) {
     first.tools.map((x) => x.name),
     TICKET20,
   );
-  for (const name of ["inbox", "status", "send", "ack"] as const)
-    assert.deepEqual(
-      first.tools.find((x) => x.name === name)?.inputSchema,
-      LEGACY[name],
-      name,
-    );
+  for (const name of ["inbox", "status", "send", "ack"] as const) {
+    const schema = first.tools.find((x) => x.name === name)?.inputSchema;
+    assert.deepEqual(schema, LEGACY[name], name);
+    assert.equal(JSON.stringify(schema), JSON.stringify(LEGACY[name]), name);
+  }
   assert.match(first.calls[0]?.text ?? "", /hello/);
   assert.equal(first.calls[1]?.code, -32602);
   assert.equal(first.calls[2]?.code, -32602);

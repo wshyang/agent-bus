@@ -1,5 +1,6 @@
-// Command catalogue (design D2, checkpoint 1). The MCP relay keeps its
-// own input shapes until step 1.6.
+// Command catalogue (design D2, checkpoint 1). The MCP relay derives
+// its tool list and input shapes from these defs plus its transport
+// contracts (step 1.6).
 // Builtin handlers are attached per-def below (task 1.4); kernel
 // handlers stay in src/service.ts:execute.
 import { z } from "zod";
