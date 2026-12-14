@@ -235,16 +235,20 @@ export function parseManifest(row: ArtifactRow): PackManifest {
 // Fork resolution (ticket 21 Q7): pack id -> @alias/session last
 // pack -> caller's last pack -> newest by creator -> leader
 // checkpoint (labelled, not a stored pack).
-export function forkOf(
-  ctx: Ctx,
+// Pure fork resolution core (extracted for service-side
+// canonicalization, task F5): forkOf delegates here so the
+// pre-fingerprint resolver and the handler can never drift.
+export function resolveFork(
   rows: ArtifactRow[],
+  peers: readonly { id: string; inc: string; alias: string }[],
+  creator: string,
+  checkpoint: string,
   target: string,
-): Data {
+): Data | null {
   const bags = rows.filter((r) => !isPointer(r));
   if (/^[0-9a-f]{64}$/.test(target) && bags.some((r) => r.id === target))
     return { pack: target, via: "pack" };
-  const peers = peerRows(ctx),
-    tp = target.startsWith("@")
+  const tp = target.startsWith("@")
       ? peers.find((p) => p.alias === target.slice(1))
       : peers.find((p) => p.id === target || p.inc === target);
   const pointerFor = (keys: string[]) => {
@@ -257,14 +261,28 @@ export function forkOf(
     const hit = pointerFor([tp.id, tp.inc]);
     if (hit) return { pack: hit, via: target.startsWith("@") ? "alias" : "session" };
   }
-  const mine = pointerFor([creatorOf(ctx)]);
+  const mine = pointerFor([creator]);
   if (mine) return { pack: mine, via: "last" };
-  const keys = tp ? [tp.id, tp.inc, tp.alias] : [creatorOf(ctx)];
+  const keys = tp ? [tp.id, tp.inc, tp.alias] : [creator];
   const byCreator = [...bags].reverse().find((r) => keys.includes(r.author));
   if (byCreator) return { pack: byCreator.id, via: "creator" };
-  const { checkpoint } = stateScalars(ctx);
   if (checkpoint) return { pack: null, via: "checkpoint", checkpoint };
-  return fail("no pack available");
+  return null;
+}
+
+export function forkOf(
+  ctx: Ctx,
+  rows: ArtifactRow[],
+  target: string,
+): Data {
+  const resolved = resolveFork(
+    rows,
+    peerRows(ctx),
+    creatorOf(ctx),
+    stateScalars(ctx).checkpoint,
+    target,
+  );
+  return resolved ?? fail("no pack available");
 }
 
 export function context(

@@ -55,7 +55,8 @@ import {
 import { registry } from "./registry.ts";
 import { observe } from "./observation.ts";
 import { loadReport } from "./ext/load.ts";
-import { buildContext, BUILTIN_CAPABILITIES } from "./ext/context.ts";
+import { artifactRow, buildContext, BUILTIN_CAPABILITIES } from "./ext/context.ts";
+import { resolveFork } from "./builtin/context.ts";
 import {
   LEASE_TTL,
   LEADER_TTL,
@@ -525,6 +526,31 @@ export function service(
           JSON.stringify(s),
           who.project,
         );
+      }
+      // F5 (MEDIUM4): canonicalize a send/post/reply fork
+      // target to its resolved pack id before the fingerprint /
+      // receipt lookup, so idempotency keys the pack itself,
+      // not the raw alias/session spelling. Checkpoint or
+      // unresolved forks stay raw: the handler refuses them
+      // and no receipt is stored for a refused send. Seam: F3
+      // (service classify) must keep this ahead of fingerprint.
+      if (
+        a["fork"] !== undefined &&
+        (k === "send" || k === "post" || k === "reply")
+      ) {
+        const resolved = resolveFork(
+          artifactRow.array().parse(s.artifacts),
+          s.peers,
+          caller.session || "operator",
+          s.checkpoint,
+          a["fork"],
+        );
+        if (
+          resolved !== null &&
+          typeof resolved["pack"] === "string" &&
+          (!/^[0-9a-f]{64}$/.test(a["fork"]) || resolved["via"] === "pack")
+        )
+          a["fork"] = resolved["pack"];
       }
       const fingerprint = hash(
         JSON.stringify([
