@@ -1,0 +1,225 @@
+// Published extension authoring surface (design D3, task 5.2). Types
+// only plus API_VERSION, so an external fixture can import this module
+// under native type stripping. The kernel's zod instance is handed to
+// factories through ExtensionApi.z; externals add no dependencies.
+import type { z } from "zod";
+import type { Data } from "../common.ts";
+import type { CommandDef, Kind } from "../registry.ts";
+
+export const API_VERSION = 1 as const;
+
+export type Capability =
+  | "state.own"
+  | "mail.send"
+  | "mail.read"
+  | "peers.read" // external-grantable
+  | "core.write"
+  | "events.gate"
+  | "view"
+  | "privileged"; // builtin-only
+
+export interface Manifest {
+  // extension.json
+  name: string; // "builtin:work" | "acme.audit" (no "builtin:" for externals)
+  version: string;
+  apiVersion: typeof API_VERSION;
+  kind: "builtin" | "external";
+  host: "inproc" | "worker"; // "worker" reserved: refused in phase 1
+  entry: string; // relative module path, default-export Factory
+  requires?: readonly string[]; // load-order edges
+  capabilities: readonly Capability[]; // shown to the operator at enable
+  files: Readonly<Record<string, string>>; // relative path -> sha256
+}
+
+export type Factory = (api: ExtensionApi) => void | Promise<void>;
+
+export interface Log {
+  info(message: string): void;
+  warn(message: string): void;
+  error(message: string): void;
+}
+
+// A command definition as an extension registers it: the registry def
+// minus kernel-owned fields, with the handler receiving the published
+// CommandContext instead of the privileged draft.
+export type ExtensionCommandDef<
+  A extends z.ZodType<Readonly<Record<string, string | undefined>>> =
+    z.ZodType<Readonly<Record<string, string | undefined>>>,
+> = Omit<CommandDef<A>, "owner" | "handler"> & {
+  handler(ctx: CommandContext, args: z.infer<A>): Data;
+};
+
+export interface ExtensionApi {
+  readonly manifest: Manifest;
+  readonly mode: "standalone" | "managed";
+  readonly z: typeof import("zod").z; // kernel's zod instance
+  registerCommand<A extends z.ZodType<Readonly<Record<string, string | undefined>>>>(
+    def: ExtensionCommandDef<A>,
+  ): void;
+  on<E extends NotifyEvent>(
+    event: E,
+    h: (p: Readonly<NotifyPayload[E]>, log: Log) => void,
+  ): void;
+  gate<E extends GateEvent>(
+    event: E,
+    h: (p: Readonly<GatePayload[E]>) => GateVerdict,
+  ): void; // builtin-only
+  registerView(def: ViewDef): void; // builtin-only in phase 1
+  readonly log: Log;
+} // every register*/on/gate call after the factory settles throws
+
+export interface Caller {
+  readonly principal: string;
+  readonly kind: Kind;
+  readonly project: string;
+  readonly session: string; // "" for owner/view
+  readonly verified: boolean; // kernel identity result; never settable
+}
+
+export type Snapshot = Readonly<Record<string, unknown>>;
+
+export interface CommandContext<Own = unknown> {
+  readonly caller: Caller;
+  readonly mode: "standalone" | "managed";
+  readonly clock: { readonly now: number; readonly mono: number };
+  newId(): string;
+  readonly view: Snapshot; // deep-frozen, redacted
+  readonly mail?: MailOps; // "mail.send" / "mail.read"
+  readonly own?: OwnState<Own>; // "state.own"
+  readonly core?: CoreOps; // "core.write": builtin-only
+  readonly privileged?: PrivilegedDraft; // OJ5 escape hatch, removed in 5.12
+  emit<E extends NotifyEvent>(event: E, payload: NotifyPayload[E]): void;
+  fail(message: string, code?: number): never;
+}
+
+export interface MailOps {
+  send(m: {
+    to: string;
+    body: string;
+    subject?: string;
+    kind?: string;
+    priority?: string;
+    artifact?: string;
+  }): { id: string };
+  reply(
+    id: string,
+    m: { body: string; subject?: string; kind?: string },
+  ): { id: string };
+  ack(id: string): void;
+  find(q: {
+    id?: string;
+    thread?: string;
+    offset?: number;
+    limit?: number;
+  }): readonly MailView[];
+}
+
+export interface MailView {
+  readonly id: string;
+  readonly from: string;
+  readonly to: string;
+  readonly body: string;
+  readonly subject: string;
+  readonly kind: string;
+  readonly at: number;
+}
+
+export interface OwnState<T> {
+  get(): T | undefined;
+  set(next: T): void;
+}
+
+export type OwnedSection =
+  | "leases"
+  | "lead"
+  | "epoch"
+  | "expires"
+  | "checkpoint"
+  | "tasks"
+  | "run"
+  | "verifier"
+  | "request"
+  | "usage"
+  | "artifacts"
+  | "proofs";
+
+export interface PeerFlagView {
+  paused: boolean;
+  busy: boolean;
+  listen: boolean;
+}
+
+export interface PeerListView {
+  block: readonly string[];
+  allow: readonly string[];
+  trust: readonly string[];
+  deny: readonly string[];
+}
+
+export interface ClaimView {
+  id: string;
+  until: number;
+}
+
+export interface CoreOps {
+  section<K extends OwnedSection>(k: K): {
+    get(): Readonly<Record<string, unknown>>;
+    set(next: Readonly<Record<string, unknown>>): void;
+  };
+  peers: {
+    setFlags(session: string, f: Partial<PeerFlagView>): void;
+    setLists(session: string, l: Partial<PeerListView>): void;
+  };
+  claims: {
+    claim(id: string, until: number): void;
+    release(id: string): void;
+    cancel(id: string): void;
+  };
+  hint(target: string, ref: string): void;
+}
+
+// Temporary OJ5 escape hatch (tasks 1.4/5.12): today's raw handler
+// context, builtin-only, deleted before phase-1 exit.
+export type PrivilegedDraft = Readonly<Record<string, unknown>>;
+
+export type GateEvent = "command.before" | "mail.before_send";
+export type NotifyEvent =
+  | "command.committed"
+  | "mail.committed"
+  | "peer.registered"
+  | "peer.stopped"
+  | "leader.changed"
+  | "daemon.start"
+  | "daemon.stop";
+
+export type GateVerdict = { allow: true } | { allow: false; reason: string };
+
+export interface NotifyPayload {
+  "command.committed": Readonly<{ action: string }>;
+  "mail.committed": Readonly<{ id: string; to: string }>;
+  "peer.registered": Readonly<{ session: string }>;
+  "peer.stopped": Readonly<{ session: string }>;
+  "leader.changed": Readonly<{ session: string }>;
+  "daemon.start": Readonly<{ generation: string }>;
+  "daemon.stop": Readonly<{ generation: string }>;
+}
+
+export interface GatePayload {
+  "command.before": Readonly<{ action: string }>;
+  "mail.before_send": Readonly<{ to: string; kind: string }>;
+}
+
+export type ViewSnapshot = Readonly<Record<string, unknown>>;
+export type ViewState = Readonly<Record<string, string>>;
+
+export interface ViewDef {
+  // pure; front-door side; ticket 22 determinism
+  name: string; // "board" | "artifacts" | "locks"
+  reads: readonly string[];
+  render(
+    s: ViewSnapshot,
+    ui: ViewState,
+    w: number,
+    h: number,
+  ): readonly string[]; // exactly h lines of w cells
+}

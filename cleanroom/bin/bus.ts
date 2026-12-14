@@ -22,6 +22,7 @@ import { credentials, init, open, repair, inspect } from "../src/storage.ts";
 import { service, serviceWait } from "../src/service.ts";
 import { daemon, rpc } from "../src/wire.ts";
 import { mcp } from "../src/mcp.ts";
+import { loadExtensions, loadKernelOnly } from "../src/ext/load.ts";
 process.umask(0o077);
 const entry = realpathSync(fileURLToPath(import.meta.url));
 function output(r: Reply) {
@@ -84,7 +85,18 @@ async function run() {
       code: 0,
       data: { mode: inspect(p).mode, root: c.root, informational: true },
     });
+  // Extensions load in the writing process (task 5.3): standalone
+  // writes load here before service(); managed front doors never
+  // load extension code (design D9) — the daemon worker does.
+  let loaded: Promise<unknown> | undefined;
+  async function ensureLoaded() {
+    loaded ??= parsed.noExtensions
+      ? loadKernelOnly()
+      : loadExtensions("standalone");
+    await loaded;
+  }
   async function call(command: Command) {
+    if (c.mode !== "managed") await ensureLoaded();
     validate(command);
     if (c.mode === "managed") return rpc(c, command);
     if (command.action === "wait")
@@ -111,6 +123,7 @@ async function run() {
   }
   if (k === "mcp") {
     check(c.kind === "session" || c.kind === "owner");
+    if (c.mode !== "managed") await ensureLoaded();
     return mcp(call, c.kind);
   }
   if (
