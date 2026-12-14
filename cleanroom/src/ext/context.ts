@@ -207,13 +207,21 @@ export function buildContext(
     mode: "standalone" | "managed";
     capabilities: readonly string[];
     root?: string;
-    // HIGH3: enclosing command's actual-args classification.
-    // Read contexts reject mutating mail/own ops (outside the
-    // write txn they could not persist); find/get stay available.
-    write: boolean;
+    // HIGH3 / HIGH B: enclosing command's actual-args classification,
+    // computed ONCE by service() and threaded on c.access (which
+    // wins when present). This field is only a fallback for direct
+    // unit-test callers that build a context without c.access.
+    // Read contexts reject every mutating op (outside the write
+    // txn they could not persist, and SQL hint/pledge writes would
+    // leak); find/get stay available.
+    write?: boolean;
   },
 ): BuiltContext {
-  const { owner, mode, write } = opts,
+  const { owner, mode } = opts,
+    // Single-access: the threaded classification is authoritative;
+    // never recompute registry access here (access callbacks are
+    // executable JS and may disagree on a second call).
+    write = c.access?.canWrite ?? opts.write ?? false,
     caps = new Set(opts.capabilities),
     isBuiltin = owner.startsWith("builtin:"),
     emitted: Emitted[] = [];
@@ -231,6 +239,8 @@ export function buildContext(
   const has = (cap: string) => {
     check(caps.has(cap), `capability not declared: ${cap}`);
   };
+  const mut = (name: string) =>
+    check(write, `read context rejects mutating op: ${name}`);
   const derived = (action: string, args: Record<string, string>): Context => ({
     ...c,
     cmd: { action, op: c.cmd.op, args },
@@ -338,6 +348,7 @@ export function buildContext(
           }),
         set: (next) =>
           op(() => {
+            mut("core.section.set");
             const kind = SECTION_KIND[k],
               value = cloneJson(next);
             if (kind === "array") check(Array.isArray(value), `section ${k} must be an array`);
@@ -355,6 +366,7 @@ export function buildContext(
     peers: {
       setFlags: (session, f) =>
         op(() => {
+          mut("core.peers.setFlags");
           const p = peerBySession(session);
           for (const key of ["paused", "busy", "listen"] as const) {
             const v = f[key];
@@ -365,6 +377,7 @@ export function buildContext(
         }),
       setLists: (session, l) =>
         op(() => {
+          mut("core.peers.setLists");
           const p = peerBySession(session);
           for (const key of ["block", "allow", "trust", "deny"] as const) {
             const v = l[key];
@@ -382,6 +395,7 @@ export function buildContext(
         }),
       setModel: (session, model) =>
         op(() => {
+          mut("core.peers.setModel");
           const p = peerBySession(session);
           p.desired = model;
           const generation = ++p.generation;
@@ -391,6 +405,7 @@ export function buildContext(
     claims: {
       claim: (mid, until) =>
         op(() => {
+          mut("core.claims.claim");
           check(
             typeof until === "number" && Number.isFinite(until) && until >= 0,
             "claim until must be a nonnegative number",
@@ -404,6 +419,7 @@ export function buildContext(
         }),
       release: (mid) =>
         op(() => {
+          mut("core.claims.release");
           const row = findRow(mid),
             me = required(c);
           check(
@@ -420,6 +436,7 @@ export function buildContext(
         }),
       cancel: (mid) =>
         op(() => {
+          mut("core.claims.cancel");
           const row = findRow(mid),
             me = required(c);
           check(
@@ -430,17 +447,20 @@ export function buildContext(
         }),
       setCancelled: (mid) =>
         op(() => {
+          mut("core.claims.setCancelled");
           const row = findRow(mid);
           row.cancelled = true;
         }),
       consume: (session, mid) =>
         op(() => {
+          mut("core.claims.consume");
           findRow(mid);
           c.consume(session, mid);
         }),
     },
     hint: (target, ref) =>
       op(() => {
+        mut("core.hint");
         c.hint(target, ref);
       }),
   };
@@ -457,6 +477,7 @@ export function buildContext(
   });
   const context: CommandContext = {
     caller,
+    access: Object.freeze({ canWrite: write }),
     mode,
     root: opts.root ?? "",
     clock: c.clock,

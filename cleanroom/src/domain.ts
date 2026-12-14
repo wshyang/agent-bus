@@ -207,6 +207,12 @@ export type Context = {
   at: number;
   clock: Clock;
   cmd: Command;
+  // Single-access threading (HIGH B): classification computed once
+  // by service() from the actual args, frozen and threaded here;
+  // mutators consume it and never recompute registry access.
+  // Optional only so direct unit-test contexts can omit it (the
+  // service path always sets it).
+  access?: Readonly<{ canWrite: boolean }>;
   hint: (target: string, ref: string) => void;
   pledge: (target: string, ref: string) => void;
   consume: (target: string, ref: string) => void;

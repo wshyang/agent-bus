@@ -243,7 +243,9 @@ function execute(store: Store, c: Context): Data {
       mode: store.m.mode,
       root: store.rootDir,
       capabilities: BUILTIN_CAPABILITIES[def.owner] ?? [],
-      write: registry.access(c.cmd.action, c.cmd.args) === "write",
+      // Single-access (HIGH B): consume the classification threaded
+      // on ctx.access by service(); never recompute access here.
+      write: c.access?.canWrite ?? false,
     });
     c.emitted = built.emitted;
     const out = def.narrow(built.context, c.cmd.args, c.cmd.action);
@@ -451,8 +453,11 @@ export function service(
     const { db } = store,
       k = cmd.action,
       a = cmd.args,
-      // HIGH3: classify once with the actual args (arg-dependent
-      // access, e.g. inbox --auto-ack, resolves here, not via reads({})).
+      // HIGH3 / HIGH B: classify ONCE with the actual args
+      // (arg-dependent access, e.g. inbox --auto-ack, resolves here,
+      // not via reads({})); the frozen result threads via ctx.access
+      // to narrowed builtins, external wrappers and CoreOps so a
+      // stateful access callback cannot disagree on recompute.
       write = registry.access(k, a) === "write";
     let changed = false;
     let pending: CommittedEvent[] = [];
@@ -463,8 +468,11 @@ export function service(
           "managed workflow disabled",
         );
       const who = scope(store, token, a["project"] ?? "");
+      // Single-access: read-form scope consumes the one threaded
+      // classification instead of recomputing access(args).
+      const grant = registry.get(k)?.scopes[who.kind];
       check(
-        registry.permitsScope(k, who.kind, a),
+        grant === "full" || (grant === "read-form" && !write),
         who.kind === "view"
           ? "projection only"
           : who.kind === "adapter"
@@ -625,13 +633,16 @@ export function service(
         at,
         clock,
         mail: [],
+        access: Object.freeze({ canWrite: write }),
         hint(target, ref) {
+          check(write, "read context rejects mutating op: hint");
           db.prepare("INSERT INTO hint(target,ref) VALUES(?,?)").run(
             target,
             ref,
           );
         },
         pledge(target, ref) {
+          check(write, "read context rejects mutating op: pledge");
           db.prepare("INSERT OR IGNORE INTO pledge VALUES(?,?,?)").run(
             who.project,
             ref,
@@ -639,6 +650,7 @@ export function service(
           );
         },
         consume(target, ref) {
+          check(write, "read context rejects mutating op: consume");
           db.prepare(
             "DELETE FROM pledge WHERE project=? AND item=? AND recipient=?",
           ).run(who.project, ref, target);

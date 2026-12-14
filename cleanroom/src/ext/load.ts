@@ -289,14 +289,15 @@ async function loadExternal(
           // redacted snapshot, MailOps/OwnState/CoreOps over the
           // transaction draft (writes land in the draft directly;
           // no per-op effect log is built).
-          const accessArgs: Record<string, string> = {};
-          for (const [key, value] of Object.entries(args))
-            if (value !== undefined) accessArgs[key] = value;
           const built = buildContext(c, {
             owner: s.name,
             mode,
             capabilities: s.manifest.capabilities,
-            write: registry.access(def.action, accessArgs) === "write",
+            // Single-access (HIGH B): consume the classification
+            // threaded on c.access by service(); never recompute
+            // access here (stateful callbacks could escalate a
+            // read context into write/SQL hint-pledge writes).
+            write: c.access?.canWrite ?? false,
           });
           c.emitted = built.emitted;
           const r: unknown = extHandler(built.context, def.args.parse(args));

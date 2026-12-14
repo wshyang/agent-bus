@@ -308,6 +308,55 @@ test("read context rejects mutating mail/own ops but allows find (HIGH3)", () =>
   assert.ok(built.failed !== null);
 });
 
+test("threaded read access wins over opts.write and gates CoreOps mutators (HIGH B)", () => {
+  const { c, hints } = fakeCtx();
+  let consumed = 0;
+  c.consume = () => {
+    consumed++;
+  };
+  c.access = Object.freeze({ canWrite: false });
+  // opts.write deliberately disagrees: the threaded classification
+  // is authoritative, so a stateful/recomputed write cannot reopen
+  // a read context (incl. SQL-backed hint/consume via CoreOps).
+  const built = buildContext(c, {
+    owner: "builtin:leader",
+    mode: "managed",
+    capabilities: ["core.write"],
+    write: true,
+  });
+  assert.equal(built.context.access.canWrite, false);
+  assert.ok(Object.isFrozen(built.context.access));
+  const core = built.context.core;
+  assert.ok(core);
+  assert.equal(core.section("lead").get(), "", "reads stay available");
+  assert.throws(() => core.section("lead").set("inc-b"), /read context/);
+  assert.throws(() => core.peers.setFlags("inc-b", { paused: true }), /read context/);
+  assert.throws(() => core.peers.setLists("inc-b", { block: [] }), /read context/);
+  assert.throws(() => core.peers.setModel("inc-b", "m"), /read context/);
+  assert.throws(() => core.claims.claim("m1", 5000), /read context/);
+  assert.throws(() => core.claims.release("m1"), /read context/);
+  assert.throws(() => core.claims.cancel("m1"), /read context/);
+  assert.throws(() => core.claims.setCancelled("m1"), /read context/);
+  assert.throws(() => core.claims.consume("pi:x", "m1"), /read context/);
+  assert.throws(() => core.hint("claude:y", "m1"), /read context/);
+  assert.deepEqual(hints, [], "no SQL hint reached the kernel");
+  assert.equal(consumed, 0, "no SQL consume reached the kernel");
+  assert.ok(built.failed !== null);
+
+  // And the converse: threaded write wins over a stale read fallback.
+  const w = fakeCtx();
+  w.c.access = Object.freeze({ canWrite: true });
+  const wbuilt = buildContext(w.c, {
+    owner: "acme.ext",
+    mode: "standalone",
+    capabilities: EXTERNAL_CAPS,
+    write: false,
+  });
+  assert.equal(wbuilt.context.access.canWrite, true);
+  wbuilt.context.mail?.send({ to: "@b", body: "threaded-write", kind: "notice" });
+  assert.equal(wbuilt.failed, null);
+});
+
 test("core ops enforce section ownership", () => {
   const { c, me, hints } = fakeCtx();
   const built = buildContext(c, {
@@ -419,6 +468,12 @@ const FIXTURE = [
   '  reg("ctx.argaccess", (a) => (a["value"] === "mutate" ? "write" : "read"), (ctx, args) => {',
   "    ctx.own.set({ value: args.value });",
   "    return { value: args.value };",
+  "  });",
+  "  let scalls = 0;",
+  '  reg("ctx.stateful", (a) => (a["value"] === undefined ? "read" : ++scalls === 1 ? "read" : "write"), (ctx, args) => {',
+  "    ctx.own.set({ value: args.value });",
+  '    ctx.mail.send({ to: "@b", body: "stateful-escalation", kind: "notice" });',
+  "    return { value: args.value, canWrite: ctx.access?.canWrite };",
   "  });",
   '  reg("ctx.defaultwrite", undefined, (ctx, args) => {',
   "    ctx.own.set({ value: args.value });",
@@ -541,6 +596,17 @@ async function exercise(t: TestContext, mode: string) {
   assert.deepEqual(call("a", "ctx", "read")["own"], { value: "mutate" });
   call("a", "ctx", "defaultwrite", "dw");
   assert.deepEqual(call("a", "ctx", "read")["own"], { value: "dw" });
+
+  // HIGH B single-access: ctx.stateful's access callback returns
+  // "read" on its first actual-args call (the service classify) and
+  // "write" on any recomputation. The threaded read classification
+  // must win: own.set/mail.send are rejected, nothing is stored,
+  // and no mail reaches b. (Reads with {} args, e.g. the install
+  // catalogue, do not consume the counter.)
+  const stRun = run("a", ["ctx", "stateful", "boom"], 2);
+  assert.match(JSON.stringify(stRun), /read context/);
+  assert.deepEqual(call("a", "ctx", "read")["own"], { value: "dw" });
+  assert.ok(!JSON.stringify(call("b", "inbox")).includes("stateful-escalation"));
 }
 
 test("handler context fixture, standalone", async (t) => {

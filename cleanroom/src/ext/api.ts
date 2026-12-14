@@ -79,6 +79,9 @@ export type Snapshot = Readonly<Record<string, unknown>>;
 
 export interface CommandContext<Own = unknown> {
   readonly caller: Caller;
+  // Single-access classification (HIGH B): computed once by the kernel
+  // from the actual args and threaded frozen; read contexts reject mutators.
+  readonly access: Readonly<{ canWrite: boolean }>;
   readonly mode: "standalone" | "managed";
   // Bus root path (task 5.9): "" for external handlers; builtin
   // handlers use it for root-owned stores (context-packs/).
