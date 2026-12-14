@@ -8,6 +8,8 @@ import { lab, ready, ended } from "./util.ts";
 // managed daemon revokes leases, marks interrupted claims
 // recovery-required (no double claim, no implicit adoption), and keeps
 // the leader only when its holder re-verifies alive.
+// Task 3.4: generation mismatch also kills trust grants (peer and
+// project-wide); both are re-grantable in the new generation.
 
 test("restart revokes leases and marks claims recovery-required", async (t) => {
   const { call, issue, run, child } = lab("managed");
@@ -44,6 +46,39 @@ test("restart revokes leases and marks claims recovery-required", async (t) => {
   // Holder-initiated release clears recovery; the mail is claimable again.
   assert.equal(call("b", "release-claim", id)["released"], id);
   assert.equal(call("a", "claim")["id"], id);
+});
+
+test("restart kills trust grants until re-granted", async (t) => {
+  const { call, issue, child } = lab("managed");
+  let d = child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+  issue("a", "pi:a");
+  issue("b", "pi:b");
+  call("a", "trust.add", "pi:b");
+  assert.equal(call("op", "trust.project", "on", "lab")["trust"], true);
+  const before = call("a", "trust.list");
+  assert.equal(before["project"], true);
+  assert.ok(
+    Array.isArray(before["trust"]) && before["trust"].length === 1,
+    JSON.stringify(before),
+  );
+
+  d.kill();
+  await ended(d);
+  d = child("op", "daemon", "start");
+  await ready(d);
+
+  const after = call("a", "trust.list");
+  assert.equal(after["project"], false);
+  assert.deepEqual(after["trust"], []);
+  // Re-grant in the new generation: b re-verifies live() and is trusted again.
+  call("b", "whoami");
+  const regained = call("a", "trust.add", "pi:b");
+  assert.ok(
+    Array.isArray(regained["trust"]) && regained["trust"].length === 1,
+    JSON.stringify(regained),
+  );
 });
 
 test("restart keeps a leader whose holder re-verifies alive", async (t) => {

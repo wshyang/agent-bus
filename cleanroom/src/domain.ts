@@ -235,8 +235,13 @@ export function live(p: Peer, at: number) {
 // marks still-active claims recovery-required (no implicit adoption),
 // and keeps the leader only when its holder re-verifies alive at the
 // first post-restart request (live(): verified start + recent seen).
+// Task 3.4: generation mismatch also kills trust — peer trust grants
+// were verified live() in the dead generation, and project-wide
+// trust must be re-enabled by the operator; both re-grantable now.
 export function daemonRestart(s: State, gen: string, at: number) {
   s.leases = [];
+  for (const p of s.peers) p.trust = [];
+  s.trust = false;
   for (const m of s.messages)
     if (m.claim && !m.cancelled && !m.ack.length && m.until > at)
       m.recovery = true;
