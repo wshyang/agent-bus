@@ -66,11 +66,11 @@ Each catalogue entry SHALL declare, per principal kind (owner, session, adapter,
 - **THEN** the supervisor refuses frames for that operation and the daemon would refuse it too
 
 ### Requirement: MCP tools derive from the catalogue
-The MCP front door SHALL list as tools only the catalogue entries marked for MCP that the caller's principal kind may call. Each tool's input schema SHALL be generated from the entry's argument schema, and its read or write annotation from its access. Write tools SHALL require an explicit operation id. Extension commands registered by external extensions SHALL NOT be listed as MCP tools in phase 1.
+The MCP front door SHALL list as tools only the catalogue entries marked for MCP that the caller's principal kind may call. Each tool's input shape SHALL be its preserved transport contract, validated against the entry's argument schema at load (fail closed on mismatch); tool naming, read/write annotation and visibility SHALL derive from the catalogue entry. Write tools SHALL require an explicit operation id. Extension commands registered by external extensions SHALL NOT be listed as MCP tools in phase 1.
 
 #### Scenario: Tool list at the registry checkpoint
 - **WHEN** an MCP client lists tools after the registry checkpoint
-- **THEN** exactly inbox, status, send and ack are listed, with schemas generated from the catalogue
+- **THEN** the ticket-20 tool set (17 tools) is listed for a caller kind permitted to call them, each shape validated against its catalogue entry at load; the 4 legacy shapes (inbox, status, send, ack) are byte-identical to their pre-registry transport contracts
 
 #### Scenario: Disabled owner removes the tool
 - **WHEN** the builtin that owns an MCP-marked command is disabled and the bus restarts
