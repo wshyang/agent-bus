@@ -41,7 +41,7 @@ Exit check: managed long-poll and standalone hint-watch wait tests pass (ticket 
 - [ ] 4.2 **[pending 36]** Decide the binding-check outcome for a verified request on a stale binding, and implement it in the kernel pipeline step. Verify: a stale-binding scenario test per the ticket 36 answer.
 - [ ] 4.3 Set `mcp` metadata for the ticket 20 tool set (`send inbox ack status reply post board thread peers whoami listen quota_pause quota_resume wait block_list allowlist_list trust_list`), require `op` on writes, and allow standalone MCP (`bin/bus.ts:97-99`). Verify: the tool-list test equals the ticket 20 list, and MCP tests pass in both modes.
 - [ ] 4.4 **[pending 37]** Add `mcp` flags for the phase-1 workflow ops (claims, fanout, swarm/tasks, leader, leases) and pack/artifact tools that ticket 37 admits. Verify: the tool-list test equals the ticket 37 list.
-- [ ] 4.5 Pin the default root to realpath `/tmp/agent-bus-ts-<uid>`, report EPERM as "blocked by sandbox" with a hint naming the MCP relay and `excludedCommands` (ticket 12), and write the `daemon_requests` rejection decision record. Verify: root and EPERM tests, and the decision record exists in `docs/adr/`.
+- [x] 4.5 Pin the default root to realpath `/tmp/agent-bus-ts-<uid>`, report EPERM as "blocked by sandbox" with a hint naming the MCP relay and `excludedCommands` (ticket 12), and write the `daemon_requests` rejection decision record. Verify: root and EPERM tests, and the decision record exists in `docs/adr/`.
 - [ ] 4.6 Amend SPEC so "only four MCP tools" becomes the derived rule. Verify: spec diff review.
 
 ## 5. Extension loader + events + built-ins
