@@ -59,7 +59,7 @@ Exit check: one external fixture is loaded and exercised in both modes, every fa
 - [ ] 5.9 Context packs in `builtin:context` per ticket 21 (content-hash ids, 0400 copies, caps, temp-then-rename publish, `--fork`, `stage-artifact`). Verify: pack scenario tests in both modes.
 - [ ] 5.10 **[pending 35, 34]** Approved-root allowlist location, editors and defaults (35), and macOS path-view resolution across the sandbox boundary (34) for pack sources. Verify: approved-root tests per the answers.
 - [ ] 5.11 Add the external fixture `tests/fixtures/ext-hello/` (own-state write and read, mail send) and the failing fixtures (factory throw, handler throw, async handler, bad apiVersion, worker host, digest mismatch, gate throw, external gate, action shadowing, project-local dir). Verify: dual-mode fixture tests pass.
-- [ ] 5.12 Delete the `privileged` capability and type. Verify: the escape-hatch count test asserts 0 and that the API has no `privileged` export.
+- [x] 5.12 Delete the `privileged` capability and type. Verify: the escape-hatch count test asserts 0 and that the API has no `privileged` export.
 - [ ] 5.13 Update DESIGN.md and CLI.md for the extension seam and the `extensions` group. Verify: doc review.
 
 ## 6. Harness extensions
