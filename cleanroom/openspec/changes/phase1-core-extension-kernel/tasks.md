@@ -28,7 +28,7 @@ Exit check: kill/restart fault injection on claim, lease and leader epoch shows 
 
 Exit check: on darwin-arm64 the helper attests peer pids, the start-time rule refuses mismatches, and the six safety behaviours from ticket 01 Q11 have passing tests, in both modes.
 
-- [ ] 3.1 Kernel: static C attestation helper source plus checksummed darwin-arm64 prebuilt, with the accepted socket passed as fd 3 and `LOCAL_PEERPID` (ticket 13). The linux-x64 prebuilt is deferred. Verify: checksum test and an attestation test on macOS.
+- [x] 3.1 Kernel: static C attestation helper source plus checksummed darwin-arm64 prebuilt, with the accepted socket passed as fd 3 and `LOCAL_PEERPID` (ticket 13). The linux-x64 prebuilt is deferred. Verify: checksum test and an attestation test on macOS.
 - [ ] 3.2 Kernel: start-time capture at register (refuse if unreadable), exact compare, and backfill from the next heartbeat or send (01 Q3d). Daemon-side checks in managed mode (01 Q12). Verify: identity scenario tests in both modes.
 - [ ] 3.3 Expose the kernel identity result as `Caller.verified`, and confirm that no extension op can set it. Verify: a fixture test asserts that `caller` is frozen and that a fixture cannot mint proofs.
 - [ ] 3.4 The six safety behaviours (01 Q11). Verify: one test each.
