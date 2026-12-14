@@ -520,8 +520,11 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     owner: "builtin:context",
     args: z.strictObject({
       "body": z.string().min(1).optional(),
+      "files": z.string().min(1).optional(),
+      "name": z.string().min(1).max(128).optional(),
+      "summary": z.string().max(2048).optional(),
     }),
-    positional: ["body"],
+    positional: ["body", "files", "name", "summary"],
     access: "write",
   },
   {
@@ -536,8 +539,20 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
   {
     action: "context.list",
     owner: "builtin:context",
-    args: z.strictObject({}),
-    positional: [],
+    args: z.strictObject({
+      "limit": z.string().min(1).optional(),
+      "project": z.string().min(1).optional(),
+    }),
+    positional: ["limit", "project"],
+    access: "read",
+  },
+  {
+    action: "context.fork",
+    owner: "builtin:context",
+    args: z.strictObject({
+      "target": z.string().min(1).optional(),
+    }),
+    positional: ["target"],
     access: "read",
   },
   {

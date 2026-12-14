@@ -230,6 +230,7 @@ export function buildContext(
     owner: string;
     mode: "standalone" | "managed";
     capabilities: readonly string[];
+    root?: string;
   },
 ): BuiltContext {
   const { owner, mode } = opts,
@@ -485,6 +486,7 @@ export function buildContext(
   const context: CommandContext = {
     caller,
     mode,
+    root: opts.root ?? "",
     clock: c.clock,
     newId: () => id(),
     view: buildSnapshot(c, owner, isBuiltin),

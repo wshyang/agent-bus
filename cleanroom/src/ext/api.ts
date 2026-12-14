@@ -80,6 +80,9 @@ export type Snapshot = Readonly<Record<string, unknown>>;
 export interface CommandContext<Own = unknown> {
   readonly caller: Caller;
   readonly mode: "standalone" | "managed";
+  // Bus root path (task 5.9): "" for external handlers; builtin
+  // handlers use it for root-owned stores (context-packs/).
+  readonly root: string;
   readonly clock: { readonly now: number; readonly mono: number };
   newId(): string;
   readonly view: Snapshot; // deep-frozen, redacted

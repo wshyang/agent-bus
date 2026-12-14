@@ -15,7 +15,7 @@ const EXPECTED: Record<string, number> = {
   "builtin:trust": 12,
   "builtin:work": 11,
   "builtin:leader": 10,
-  "builtin:context": 4,
+  "builtin:context": 5,
   "builtin:usage": 2,
   "builtin:model": 4,
 };
@@ -45,7 +45,7 @@ test("per-builtin narrowed handler counts cover every builtin def", () => {
   for (const [owner, seen] of distinct) assert.equal(seen.size, 1, owner);
   assert.equal(
     Object.values(counts).reduce((a, b) => a + b, 0),
-    50,
+    51,
   );
 });
 
