@@ -77,21 +77,44 @@ test("send/handoff --fork attach, standalone then managed", async (t) => {
   );
   assert.equal(inboxOf(l, "b").length, before);
 
-  // Idempotency: same op + same fork replays one mail; same op
-  // with a different fork target conflicts on fingerprint.
+  // Idempotency (F5): the receipt keys the RESOLVED pack id,
+  // so the alias spelling replays the same mail as the id.
   const idem = val(
     l.call("a", "send", "@b", "idem", "--fork", pack, "--op", "idemfork1"),
   );
   assert.equal(
-    val(l.call("a", "send", "@b", "idem", "--fork", pack, "--op", "idemfork1")),
+    val(l.call("a", "send", "@b", "idem", "--fork", "@a", "--op", "idemfork1")),
     idem,
   );
   assert.equal(inboxOf(l, "b").filter((m) => m.id === idem).length, 1);
+  // Changed last-pack pointer: @a now resolves to a different
+  // pack, so the same op conflicts instead of replaying, and
+  // no new mail is delivered. The explicit original pack id
+  // still replays the original mail.
+  const staged2 = l.call("a", "stage-artifact", "packbody-a2");
+  const pack2 = val(
+    l.call(
+      "a",
+      "context",
+      "create",
+      "--files",
+      String(staged2["artifact"]),
+      "--summary",
+      "ForkPack2",
+    ),
+  );
+  assert.notEqual(pack2, pack);
+  const beforeIdem = inboxOf(l, "b").length;
   assert.match(
     JSON.stringify(
       l.run("a", ["send", "@b", "idem", "--fork", "@a", "--op", "idemfork1"], 2),
     ),
     /operation conflict/,
+  );
+  assert.equal(inboxOf(l, "b").length, beforeIdem);
+  assert.equal(
+    val(l.call("a", "send", "@b", "idem", "--fork", pack, "--op", "idemfork1")),
+    idem,
   );
 
   // A pack from another project is invisible: whole send fails.
@@ -150,6 +173,13 @@ test("send/handoff --fork attach, standalone then managed", async (t) => {
       .object({ files: z.array(z.looseObject({ name: z.string() })) })
       .parse(m.call("b", "context", "show", mpack)).files.length,
     1,
+  );
+  const midem = val(
+    m.call("a", "send", "@b", "idem", "--fork", "@a", "--op", "idemfork9"),
+  );
+  assert.equal(
+    val(m.call("a", "send", "@b", "idem", "--fork", mpack, "--op", "idemfork9")),
+    midem,
   );
   const mclaim = m.call("a", "leader", "claim");
   const mepoch = String(mclaim["epoch"] ?? "");
