@@ -8,71 +8,86 @@ import {
   type Reply,
 } from "./common.ts";
 import { lines } from "./wire.ts";
-import { registry, type Kind } from "./registry.ts";
+import { registry, type CommandDef, type Kind } from "./registry.ts";
 import { once } from "node:events";
-// Transport contracts: these shapes, not the registry arg schemas, define
-// what MCP accepts. The first four are the frozen legacy shapes (op
-// handling, trim, empty-input and auto-ack semantics included); the
-// registry contributes only the tool -> action mapping and, through its
-// scopes, which tools the caller's kind may see (task 4.3 / ticket 20).
-const shapes = {
-  inbox: z.strictObject({}),
-  status: z.strictObject({}),
-  send: z.strictObject({
-    to: z.string(),
-    body: z.string().trim(),
-    op: name,
-    kind: z.string().optional(),
-    subject: z.string().optional(),
-    priority: z.string().optional(),
-  }),
-  ack: z.strictObject({ id: name, op: name }),
-  reply: z.strictObject({
-    id: name,
-    body: z.string().trim(),
-    op: name,
-    kind: z.string().optional(),
-    subject: z.string().optional(),
-    priority: z.string().optional(),
-    artifact: z.string().optional(),
-  }),
-  post: z.strictObject({
-    body: z.string().trim(),
-    op: name,
-    kind: z.string().optional(),
-    subject: z.string().optional(),
-    priority: z.string().optional(),
-    artifact: z.string().optional(),
-  }),
-  board: z.strictObject({
-    offset: z.string().optional(),
-    limit: z.string().optional(),
-  }),
-  thread: z.strictObject({
-    id: name,
-    offset: z.string().optional(),
-    limit: z.string().optional(),
-  }),
-  peers: z.strictObject({}),
-  whoami: z.strictObject({}),
-  listen: z.strictObject({ state: z.enum(["on", "off"]), op: name }),
-  quota_pause: z.strictObject({ op: name }),
-  quota_resume: z.strictObject({ op: name }),
-  wait: z.strictObject({
-    timeout: z.string().optional(),
-    parent: z.string().optional(),
-  }),
-  block_list: z.strictObject({}),
-  allowlist_list: z.strictObject({}),
-  trust_list: z.strictObject({}),
+// Transport contracts (task 1.6/H1): the registry derives which actions
+// are MCP tools and their tool -> action mapping; the specs below derive
+// each tool's input shape from its registry def. The legacy four
+// (inbox, status, send, ack) stay byte-identical, writes require an
+// explicit op, and no other registry def is exposed without a contract
+// here. Field order is part of the advertised schema.
+type Transport = {
+  action: string;
+  fields: readonly string[];
+  required: readonly string[];
+  trim?: readonly string[];
 };
-const shapeMap = new Map(Object.entries(shapes));
-const actions = new Map(
-  registry
-    .all()
-    .filter((d) => d.mcp)
-    .map((d) => [d.mcp?.tool ?? d.action, d.action]),
-);
+const transport: readonly Transport[] = [
+  { action: "inbox", fields: [], required: [] },
+  { action: "status", fields: [], required: [] },
+  {
+    action: "send",
+    fields: ["to", "body", "op", "kind", "subject", "priority"],
+    required: ["to", "body", "op"],
+    trim: ["body"],
+  },
+  { action: "ack", fields: ["id", "op"], required: ["id", "op"] },
+  {
+    action: "reply",
+    fields: ["id", "body", "op", "kind", "subject", "priority", "artifact"],
+    required: ["id", "body", "op"],
+    trim: ["body"],
+  },
+  {
+    action: "post",
+    fields: ["body", "op", "kind", "subject", "priority", "artifact"],
+    required: ["body", "op"],
+    trim: ["body"],
+  },
+  { action: "board", fields: ["offset", "limit"], required: [] },
+  { action: "thread", fields: ["id", "offset", "limit"], required: ["id"] },
+  { action: "peers", fields: [], required: [] },
+  { action: "whoami", fields: [], required: [] },
+  {
+    action: "listen",
+    fields: ["state", "op"],
+    required: ["state", "op"],
+  },
+  { action: "quota.pause", fields: ["op"], required: ["op"] },
+  { action: "quota.resume", fields: ["op"], required: ["op"] },
+  { action: "wait", fields: ["timeout", "parent"], required: [] },
+  { action: "block.list", fields: [], required: [] },
+  { action: "allowlist.list", fields: [], required: [] },
+  { action: "trust.list", fields: [], required: [] },
+];
+function transportShape(def: CommandDef, spec: Transport) {
+  const fields: Record<string, z.ZodType<string | undefined>> = {};
+  for (const f of spec.fields) {
+    check(f === "op" || def.positional.includes(f), "transport field drift");
+    const required = spec.required.includes(f);
+    let s: z.ZodType<string> =
+      f === "state"
+        ? z.enum(["on", "off"])
+        : spec.trim?.includes(f)
+          ? z.string().trim()
+          : f === "id" || f === "op"
+            ? name
+            : z.string();
+    fields[f] = required ? s : s.optional();
+  }
+  return z.strictObject(fields);
+}
+const tools = transport.flatMap((spec) => {
+  const def = registry.get(spec.action);
+  if (!def?.mcp) return [];
+  return [
+    {
+      tool: def.mcp.tool ?? spec.action.replaceAll(".", "_"),
+      action: spec.action,
+      shape: transportShape(def, spec),
+    },
+  ];
+});
 const message = z.strictObject({
   jsonrpc: z.literal("2.0"),
   method: z.string(),
@@ -83,12 +98,10 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
   // Enabled tools resolve from the writer-process registry (the catalogue
   // the serving writer loaded) intersected with the caller's scopes; no
   // positional discovery and no describe round trip on this front door.
-  const enabled = (tool: string) => {
-      const action = actions.get(tool),
-        def = action ? registry.get(action) : undefined;
-      return !!def && def.scopes[kind] !== undefined && shapeMap.has(tool);
-    },
-    tools = Object.keys(shapes).filter(enabled);
+  const enabledTools = tools.filter(
+      (t) => registry.get(t.action)?.scopes[kind] !== undefined,
+    ),
+    byTool = new Map(enabledTools.map((t) => [t.tool, t]));
   let initialized = false,
     ready = false;
   async function emit(value: unknown) {
@@ -139,11 +152,10 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
         case "tools/list":
           check(ready);
           await respond({
-            tools: tools.map((n) => {
-              const s = shapeMap.get(n);
-              check(s);
-              return { name: n, inputSchema: z.toJSONSchema(s) };
-            }),
+            tools: enabledTools.map((t) => ({
+              name: t.tool,
+              inputSchema: z.toJSONSchema(t.shape),
+            })),
           });
           break;
         case "tools/call": {
@@ -154,11 +166,11 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
                 arguments: z.unknown(),
               })
               .parse(q.params),
-            shape = shapeMap.get(params.name);
-          check(shape && enabled(params.name));
+            tool = byTool.get(params.name);
+          check(tool);
           const args = z
               .record(z.string(), z.string())
-              .parse(shape.parse(params.arguments ?? {})),
+              .parse(tool.shape.parse(params.arguments ?? {})),
             op = args["op"] ?? "read";
           delete args["op"];
           // Kernel wait (4.1) handles timeout/parent/coalescing; keep
@@ -167,7 +179,7 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
             num(args["timeout"], 300, 0);
           const r = await call(
             command.parse({
-              action: actions.get(params.name) ?? params.name,
+              action: tool.action,
               op,
               args,
             }),
