@@ -38,6 +38,7 @@ import {
   type Peer,
 } from "./domain.ts";
 import { reads, validate } from "./commands.ts";
+import { registry } from "./registry.ts";
 import { observe } from "./observation.ts";
 import { work } from "./work.ts";
 const scope = (store: Store, token: string, project: string): Binding => {
@@ -446,29 +447,18 @@ export function service(
     const invoke = (): Data => {
       if (store.m.mode === "managed")
         check(
-          !/^(claim|release-claim|fanout|cancel|swarm[.]|tasks[.]|lease[.]|leader[.]|model[.])/.test(
-            k,
-          ) && !a["to"]?.startsWith("queue:"),
+          registry.permitsMode(k, "managed", a),
           "managed workflow disabled",
         );
       const who = scope(store, token, a["project"] ?? "");
-      if (who.kind === "view") check(k === "projection", "projection only");
-      if (who.kind === "adapter")
-        check(
-          [
-            "status",
-            "inbox",
-            "send",
-            "ack",
-            "heartbeat",
-            "whoami",
-            "attest.mint",
-            "demand",
-            "signal",
-            "publish",
-          ].includes(k) && !a["auto-ack"],
-          "adapter scope",
-        );
+      check(
+        registry.permitsScope(k, who.kind, a),
+        who.kind === "view"
+          ? "projection only"
+          : who.kind === "adapter"
+            ? "adapter scope"
+            : "denied",
+      );
       const row = db
         .prepare("SELECT body FROM project WHERE name=?")
         .get(who.project);

@@ -1,9 +1,5 @@
-// Command catalogue (design D2, checkpoint 1 steps 1.2-1.3).
-// Defs were generated from the pre-registry forms/reads literals,
-// the service.ts managed fence and scope allowlists, and the mcp.ts
-// shape set. Equality with those frozen literals is asserted in
-// tests/registry-snapshot.test.ts; src/service.ts and src/mcp.ts
-// still carry their own copies until steps 1.5-1.6 replace them.
+// Command catalogue (design D2, checkpoint 1). The MCP relay keeps its
+// own input shapes until step 1.6.
 import { z } from "zod";
 import type { Data } from "./common.ts";
 import type { Context } from "./domain.ts";
@@ -13,7 +9,7 @@ export type Access = "read" | "write";
 export type ScopeGrant = "full" | "read-form"; // read-form: allowed only when access(args) === "read"
 export interface Modes {
   standalone: boolean;
-  managed: boolean | ((args: Args) => boolean); // predicate true = managed-allowed; covers today's to=queue: refusal
+  managed: boolean | ((args: Args) => boolean);
 }
 export type Args = Readonly<Record<string, string>>;
 // Constraint admits undefined-valued optional keys (exactOptionalPropertyTypes):
@@ -41,11 +37,21 @@ export interface Registry {
   all(): readonly CommandDef[]; // frozen after load
   forms(): Record<string, string>; // derived, for legacy callers
   reads(): ReadonlySet<string>;
+  permitsMode(
+    action: string,
+    mode: "standalone" | "managed",
+    args: Args,
+  ): boolean;
+  permitsScope(action: string, kind: Kind, args: Args): boolean;
   fenced(mode: "standalone" | "managed", args?: Args): ReadonlySet<string>;
   allowed(kind: Kind): ReadonlySet<string>;
 }
 
-export const defs: readonly CommandDef[] = [
+const defaultModes: Modes = { standalone: true, managed: true };
+const standaloneOnly: Modes = { ...defaultModes, managed: false };
+const defaultScopes = { owner: "full", session: "full" } as const;
+const entries: (Omit<CommandDef, "modes" | "scopes"> &
+  Partial<Pick<CommandDef, "modes" | "scopes">>)[] = [
   {
     action: "register",
     owner: "kernel",
@@ -63,8 +69,6 @@ export const defs: readonly CommandDef[] = [
     flags: ["nested"],
     internal: ["tokenHash"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "rotate",
@@ -77,8 +81,6 @@ export const defs: readonly CommandDef[] = [
     positional: ["session", "project", "tokenHash"],
     internal: ["tokenHash"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "revoke",
@@ -89,8 +91,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["session", "project"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "grant.view",
@@ -103,8 +103,6 @@ export const defs: readonly CommandDef[] = [
     positional: ["project", "tokenHash", "package"],
     internal: ["tokenHash"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "grant.adapter",
@@ -118,8 +116,6 @@ export const defs: readonly CommandDef[] = [
     positional: ["session", "project", "tokenHash", "package"],
     internal: ["tokenHash"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "whoami",
@@ -127,8 +123,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full", adapter: "full" },
+    scopes: { adapter: "full" },
   },
   {
     action: "heartbeat",
@@ -138,8 +133,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["state"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full", adapter: "full" },
+    scopes: { adapter: "full" },
   },
   {
     action: "deregister",
@@ -147,8 +141,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "quota.pause",
@@ -156,8 +148,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "quota.resume",
@@ -165,8 +155,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "listen",
@@ -176,8 +164,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["state"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "peers",
@@ -185,8 +171,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "status",
@@ -194,8 +178,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full", adapter: "full" },
+    scopes: { adapter: "full" },
     mcp: { description: "Show project status" },
   },
   {
@@ -204,8 +187,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "watch",
@@ -213,8 +194,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "archive",
@@ -222,8 +201,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "escalations",
@@ -231,8 +208,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "send",
@@ -250,8 +225,7 @@ export const defs: readonly CommandDef[] = [
     positional: ["to", "body", "subject", "priority", "kind", "allow-offline", "artifact", "proof"],
     flags: ["allow-offline"],
     access: "write",
-    modes: { standalone: true, managed: (a) => !a["to"]?.startsWith("queue:") },
-    scopes: { owner: "full", session: "full", adapter: "full" },
+    scopes: { adapter: "full" },
     mcp: { description: "Send a message to a peer, alias or queue" },
   },
   {
@@ -267,8 +241,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id", "body", "kind", "subject", "priority", "artifact"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "post",
@@ -282,8 +254,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["body", "subject", "kind", "priority", "artifact"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "inbox",
@@ -296,8 +266,7 @@ export const defs: readonly CommandDef[] = [
     positional: ["auto-ack", "offset", "limit"],
     flags: ["auto-ack"],
     access: (a) => (a["auto-ack"] === "true" ? "write" : "read"),
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full", adapter: "read-form" },
+    scopes: { adapter: "read-form" },
     mcp: { description: "List caller-visible mail, optionally acknowledging it" },
   },
   {
@@ -312,8 +281,6 @@ export const defs: readonly CommandDef[] = [
     positional: ["offset", "limit", "dump-frame", "tui"],
     flags: ["tui"],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "thread",
@@ -325,8 +292,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id", "offset", "limit"],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "ack",
@@ -336,8 +301,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full", adapter: "full" },
+    scopes: { adapter: "full" },
     mcp: { description: "Acknowledge a message by id" },
   },
   {
@@ -346,8 +310,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "release-claim",
@@ -357,8 +320,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "fanout",
@@ -368,8 +330,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["body"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "cancel",
@@ -379,8 +340,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "block.add",
@@ -390,8 +350,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["sender"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "block.remove",
@@ -401,8 +359,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["sender"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "block.list",
@@ -410,8 +366,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "allowlist.set",
@@ -421,8 +375,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["sender"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "allowlist.add",
@@ -432,8 +384,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["sender"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "allowlist.remove",
@@ -443,8 +393,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["sender"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "allowlist.off",
@@ -452,8 +400,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "allowlist.list",
@@ -461,8 +407,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "trust.add",
@@ -472,8 +416,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["sender"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "trust.deny",
@@ -483,8 +425,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["sender"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "trust.revoke",
@@ -494,8 +434,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["sender"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "trust.project",
@@ -506,8 +444,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["state", "project"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "trust.list",
@@ -515,8 +451,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "attest.mint",
@@ -529,8 +463,7 @@ export const defs: readonly CommandDef[] = [
     positional: ["target", "fingerprint", "proofHash"],
     internal: ["proofHash"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full", adapter: "full" },
+    scopes: { adapter: "full" },
   },
   {
     action: "stage-artifact",
@@ -540,8 +473,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["body"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "context.create",
@@ -551,8 +482,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["body"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "context.show",
@@ -562,8 +491,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id"],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "context.list",
@@ -571,8 +498,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "leader.status",
@@ -580,8 +505,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "leader.claim",
@@ -591,8 +515,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "leader.transfer",
@@ -603,8 +526,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["to", "epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "leader.release",
@@ -614,8 +536,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "leader.checkpoint",
@@ -626,8 +547,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["body", "epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "lease.acquire",
@@ -637,8 +557,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["resource"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "lease.renew",
@@ -648,8 +567,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["resource"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "lease.release",
@@ -659,8 +577,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["resource"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "lease.check",
@@ -670,8 +587,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["resource"],
     access: "read",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "lease.list",
@@ -679,8 +595,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "swarm.init",
@@ -693,8 +608,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id", "epoch", "request", "verifier"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "swarm.status",
@@ -702,8 +616,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "swarm.close",
@@ -713,8 +626,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "tasks.add",
@@ -727,8 +639,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id", "title", "depends-on", "epoch"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "tasks.list",
@@ -736,8 +647,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "tasks.update",
@@ -751,8 +661,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id", "epoch", "depends-on", "state", "revision"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "tasks.verify",
@@ -765,8 +674,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id", "verdict", "revision", "project"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "usage.report",
@@ -781,8 +689,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["spawn", "fresh", "cacheRead", "cacheWrite", "output", "cost"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "usage.summary",
@@ -790,8 +696,6 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "model.set",
@@ -803,8 +707,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["session", "model", "project"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "model.applied",
@@ -814,8 +717,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["generation"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "model.failed",
@@ -825,8 +727,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["generation"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "model.cleared",
@@ -836,8 +737,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["generation"],
     access: "write",
-    modes: { standalone: true, managed: false },
-    scopes: { owner: "full", session: "full" },
+    modes: standaloneOnly,
   },
   {
     action: "recover",
@@ -847,8 +747,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id"],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "prune",
@@ -858,8 +756,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["id"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "projection",
@@ -871,8 +767,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["peer", "evidence", "follow"],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full", view: "full" },
+    scopes: { view: "full" },
   },
   {
     action: "signal",
@@ -882,8 +777,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["seq"],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full", adapter: "full" },
+    scopes: { adapter: "full" },
   },
   {
     action: "observe",
@@ -895,8 +789,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["session", "project", "state"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "content",
@@ -909,8 +801,6 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["session", "project", "state", "source"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
   {
     action: "publish",
@@ -920,8 +810,7 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["body"],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full", adapter: "full" },
+    scopes: { adapter: "full" },
   },
   {
     action: "demand",
@@ -929,8 +818,7 @@ export const defs: readonly CommandDef[] = [
     args: z.strictObject({}),
     positional: [],
     access: "read",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full", adapter: "full" },
+    scopes: { adapter: "full" },
   },
   {
     action: "view.revoke",
@@ -940,10 +828,25 @@ export const defs: readonly CommandDef[] = [
     }),
     positional: ["project"],
     access: "write",
-    modes: { standalone: true, managed: true },
-    scopes: { owner: "full", session: "full" },
   },
 ];
+
+export const defs: readonly CommandDef[] = entries.map((d) => ({
+  ...d,
+  modes: d.modes ?? defaultModes,
+  scopes: d.scopes ? { ...defaultScopes, ...d.scopes } : defaultScopes,
+}));
+
+function permitsMode(
+  def: CommandDef,
+  mode: "standalone" | "managed",
+  args: Args,
+): boolean {
+  if (mode === "standalone") return def.modes.standalone;
+  if (args["to"]?.startsWith("queue:")) return false;
+  const managed = def.modes.managed;
+  return typeof managed === "function" ? managed(args) : managed;
+}
 
 function resolveAccess(def: CommandDef, args: Args): Access {
   return typeof def.access === "function" ? def.access(args) : def.access;
@@ -966,15 +869,20 @@ export function createRegistry(allDefs: readonly CommandDef[]): Registry {
           .filter((d) => resolveAccess(d, {}) === "read")
           .map((d) => d.action),
       ),
+    permitsMode: (action, mode, args) => {
+      const def = byAction.get(action);
+      return def !== undefined && permitsMode(def, mode, args);
+    },
+    permitsScope: (action, kind, args) => {
+      const def = byAction.get(action);
+      if (!def) return false;
+      const grant = def.scopes[kind];
+      return grant === "full" ||
+        (grant === "read-form" && resolveAccess(def, args) === "read");
+    },
     fenced: (mode, args = {}) =>
       new Set(
-        frozen
-          .filter((d) => {
-            if (mode === "standalone") return !d.modes.standalone;
-            const m = d.modes.managed;
-            return m === false || (typeof m === "function" && !m(args));
-          })
-          .map((d) => d.action),
+        frozen.filter((d) => !permitsMode(d, mode, args)).map((d) => d.action),
       ),
     allowed: (kind) =>
       new Set(
