@@ -1,0 +1,12 @@
+{
+  "name": "ext-factory-throw",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": ["peers.read"],
+  "files": {
+    "main.ts": "f072c429d08e2dfd92312eb95b9f564f83096432139288ae894769b94112d5bf"
+  }
+}

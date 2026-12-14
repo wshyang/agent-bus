@@ -1,0 +1,12 @@
+{
+  "name": "ext-async-handler",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": ["peers.read"],
+  "files": {
+    "main.ts": "425d4b1f3c90dbbf7da635a9221f042b55d513f53b91604c2a19ecbac38c83af"
+  }
+}
