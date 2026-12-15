@@ -259,15 +259,6 @@ export function daemonRestart(s: State, gen: string, at: number) {
   }
   s.daemonGen = gen;
 }
-// Task 3.4 (standalone analogue): standalone has no daemon generation
-// to mismatch, so trust grants naming a stopped (dead) incarnation
-// are pruned fail-closed at dispatch entry instead. A later heartbeat
-// revive does not resurrect them; the holder must re-grant (trust.add
-// already requires live()).
-export function pruneDeadTrust(s: State) {
-  const alive = new Set(s.peers.filter((p) => !p.stopped).map((p) => p.inc));
-  for (const p of s.peers) p.trust = p.trust.filter((inc) => alive.has(inc));
-}
 export function resolve(s: State, to: string) {
   const candidates = s.peers.filter((p) =>
     to.startsWith("@") ? p.alias === to.slice(1) : p.id === to,
