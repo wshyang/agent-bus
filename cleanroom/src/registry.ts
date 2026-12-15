@@ -955,9 +955,30 @@ function resolveAccess(def: CommandDef, args: Args): Access {
   return typeof def.access === "function" ? def.access(args) : def.access;
 }
 
+// Snapshot hardening (sol MEDIUM): every def entering a registry is
+// copied with frozen modes + a frozen null-prototype scopes object,
+// so Object.prototype pollution / inherited props cannot manufacture
+// scopes (scopes[kind] hits) and post-hoc mutation cannot widen grants.
+// The def object itself is sealed by freezeRegistry() after load
+// (loader installs, then freezes) so pre-load --import tooling that
+// rewrites a def schema (drift probes) still works during startup.
+function freezeDef(d: CommandDef): CommandDef {
+  const scopes: Partial<Record<Kind, ScopeGrant>> = Object.create(null);
+  for (const k of ["owner", "session", "adapter", "view"] as const) {
+    const v = d.scopes[k];
+    if (v !== undefined) scopes[k] = v;
+  }
+  return {
+    ...d,
+    modes: Object.freeze({ ...d.modes }),
+    scopes: Object.freeze(scopes),
+  };
+}
+
 export function createRegistry(allDefs: readonly CommandDef[]): Registry {
-  const byAction = new Map(allDefs.map((d) => [d.action, d]));
-  const frozen = Object.freeze([...allDefs]);
+  const hardened = allDefs.map(freezeDef);
+  const byAction = new Map(hardened.map((d) => [d.action, d]));
+  const frozen = Object.freeze([...hardened]);
   return {
     get: (action) => byAction.get(action),
     all: () => frozen,
@@ -1005,7 +1026,7 @@ export function createRegistry(allDefs: readonly CommandDef[]): Registry {
 // load extensions (snapshot tests, managed front doors) see today's
 // behaviour. Derived exports that snapshot at import (commands.ts
 // forms/reads/groups) refresh through onRegistryInstall hooks.
-let liveDefs: readonly CommandDef[] = Object.freeze([...defs]);
+let liveDefs: readonly CommandDef[] = Object.freeze(defs.map(freezeDef));
 let liveByAction = new Map(liveDefs.map((d) => [d.action, d]));
 let liveFrozen = false;
 const installHooks: Array<() => void> = [];
@@ -1014,11 +1035,12 @@ export function onRegistryInstall(cb: () => void): void {
 }
 export function installRegistry(next: readonly CommandDef[]): void {
   if (liveFrozen) throw new Error("registry frozen");
-  liveDefs = Object.freeze([...next]);
+  liveDefs = Object.freeze(next.map(freezeDef));
   liveByAction = new Map(liveDefs.map((d) => [d.action, d]));
   for (const cb of installHooks) cb();
 }
 export function freezeRegistry(): void {
+  for (const d of liveDefs) Object.freeze(d);
   liveFrozen = true;
 }
 

@@ -503,7 +503,11 @@ export function service(
       const who = scope(store, token, a["project"] ?? "");
       // Single-access: read-form scope consumes the one threaded
       // classification instead of recomputing access(args).
-      const grant = registry.get(k)?.scopes[who.kind];
+      const scopes = registry.get(k)?.scopes;
+      const grant =
+        scopes && Object.hasOwn(scopes, who.kind)
+          ? scopes[who.kind]
+          : undefined;
       check(
         grant === "full" || (grant === "read-form" && classified === "read"),
         who.kind === "view"
