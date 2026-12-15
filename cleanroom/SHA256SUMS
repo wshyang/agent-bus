@@ -140,14 +140,14 @@ af1f69c51097df2977fec5185282896a0903467d7f3ba8b4f91e65da1d457f63  ./src/builtin/
 b2350b54ea83ffbae01761a0d5a7170c314971edd3e8709de8f2bef79f4bb393  ./src/builtin/work.ts
 c7822d5eef6ed2f037499e1dad09a5b71f975279d0f35c676bb6a63e3dbb3b47  ./src/clock.ts
 f52e01ee637c0f7d71c45d3ab5432fe37ba0649035130a81de4702ca91279eb1  ./src/commands.ts
-29ee59ee6138849ce4b457e37e8e4dce71dcd62cf0d961e2905e0fef75516922  ./src/common.ts
+0a8af5cd063870081c46a7463eccdbce5df26d68798d67cafaf9710ddc8b79d1  ./src/common.ts
 96727999757ed5a4856bb5b2c4eb8a6d9cf0da0ce4c7f5bb326ba68d6fa16523  ./src/describe.ts
 49738b21d6227e910159c337103bf7ac9c8b2e87616a07ae4f26e4b0bb050470  ./src/domain.ts
 f786325c6c38439dfba9bef11606e52d70c1c5eac54bd1037732425a70d219f0  ./src/executor.ts
 9811046d10957dc18402a61ac67fdba7844c694efbb9e8f1dc64dcbefc257d4e  ./src/ext/api.ts
 0ca8b3b3955eee6b199cede6ad6a025617a840a60aeecbc9a6b2ed5f689d9f81  ./src/ext/context.ts
 df2aa03a7923715f7eaf56fdadfe7c44f5318fa281f65a17c992e77c4c76db48  ./src/ext/events.ts
-9356d3185d77370e73c223c7b017564dfc995828842e70ec96462271ccbc905c  ./src/ext/load.ts
+455f2356ee112700db9f843fa9076ebfc16d9f788c33f60ca7be3cb8cfb3794d  ./src/ext/load.ts
 9aac7ff178999a58d24dc02c8bda699fd0a32283ed729fb68d129a25fa28364e  ./src/hub.ts
 ac12595853b06436670d69b75459273d713060b675de6e7a5f222bc55b31d3e0  ./src/identity.ts
 c2e5538ea4facc9fb7a143160af4b44183f1279775c9b82791c0445d530e6e96  ./src/mcp.ts
@@ -175,7 +175,7 @@ ae263ec5b48c9b53fec25d140cb11d6c5daf4473e331c336cc6c9b53f5130684  ./tests/dump-f
 b56f64b515151bf8ab6b93e356f160beedac80d2284c429f79959b0cbd8fa6ed  ./tests/ext-api.test.ts
 34c75cf84a2e7906ab7031bba746dc7d3fa2e504ee35e56bb5dd4f0bd987f2ee  ./tests/ext-context.test.ts
 8167666cc606229ac697da0a82749c0ef3cba912d0f9584262113a6c7297e5b8  ./tests/ext-events.test.ts
-ddf77bc37aae8b1a5a2273eef3f9301212e36d5c17472675c8630bf8cd2200a9  ./tests/ext-fixtures.test.ts
+815250ed7ad8b48fc2c858e8033d63df547f0230d9cc3b735a1d7c4defe93321  ./tests/ext-fixtures.test.ts
 900409533ff9a66226a09abe8f5f79f82722f25863f64864e45d853aa79ae0f2  ./tests/ext-freeze53.test.ts
 04389924a81e186e71e31b2bf280c34db4971046f1f23c27535902cd12f26c23  ./tests/ext-frontdoor.test.ts
 617da61bd0a47db32905e29dcd1aafb27cfacd7a117521dc7b033ccb920d1128  ./tests/ext-load.test.ts
@@ -196,8 +196,8 @@ bb11e41abdc50eb8b821bb91c133858743535e3fd1e1bbf9b7d1540cd6966dff  ./tests/fixtur
 f072c429d08e2dfd92312eb95b9f564f83096432139288ae894769b94112d5bf  ./tests/fixtures/ext-factory-throw/main.ts
 f8e79a1c002f3e81844a66928c0fefad23ff4f85967585099726e80e7e568dfd  ./tests/fixtures/ext-handler-gate-register/extension.json
 fd8cbeb5c0018de5f5e09b3c067f2b60990517f6677ccfde43412c7b134746eb  ./tests/fixtures/ext-handler-gate-register/main.ts
-85be853166ac6e8612ec5cdf694e9725e43029a2c34b1e8700d0154008ba590c  ./tests/fixtures/ext-handler-throw/extension.json
-b3b5839303c2531a65818b29bb27cf52080b8a1448c663d6d458fb3864f94aff  ./tests/fixtures/ext-handler-throw/main.ts
+ec81b5c68c775f22fdcd68b6247bf5028c7af03c8271150f6bd30c43eb30deac  ./tests/fixtures/ext-handler-throw/extension.json
+786fba05e105ca395fc72aa88cd188f23e1013318de1c525f300c77890980913  ./tests/fixtures/ext-handler-throw/main.ts
 c77a193fc79cc46abfa49207697763c4a28131c74da57457e5751311757e37a2  ./tests/fixtures/ext-hello/extension.json
 53dfc80f46ca3c958aa63abd9cdaa945dfe80df016657a642c6f88998acbc61a  ./tests/fixtures/ext-hello/main.ts
 8b99dbb8a96499c0c5d2221aacbb123e4d6067e4fbe2f64a90cef39fd9c3dbb0  ./tests/fixtures/ext-missing-staged/extension.json
