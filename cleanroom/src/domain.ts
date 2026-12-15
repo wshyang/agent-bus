@@ -125,11 +125,6 @@ const state = z.strictObject({
   leases: z
     .strictObject({ resource: text, holder: text, expires: time })
     .array(),
-  // Task 3.4: standalone persistence-by-design — no daemon generation
-  // exists in standalone mode to mismatch, so this flag and peer trust
-  // grants persist across invocations. Peer grants are inc-keyed (inert
-  // for a re-registered sender) and senders still pass verified/live
-  // downstream; this project-wide flag is operator-toggled (trust.project).
   trust: z.boolean(),
   artifacts: z
     .strictObject({ id: digest, body: text, author: text, kind: text })

@@ -2,9 +2,7 @@ import { hub } from "./hub.ts";
 import { parentPort, workerData } from "node:worker_threads";
 import { z } from "zod";
 import { name, digest, hash, id, check, error, request } from "./common.ts";
-import { open, transaction } from "./storage.ts";
-import { decode, daemonRestart } from "./domain.ts";
-import { systemClock } from "./clock.ts";
+import { open } from "./storage.ts";
 import { service, serviceWait } from "./service.ts";
 import { loadExtensions, loadKernelOnly } from "./ext/load.ts";
 import { deliverCommitted } from "./ext/events.ts";
@@ -26,27 +24,6 @@ check(store.m.operator === hash(x.token));
 // Extensions load in the writing process at worker start (task 5.3);
 // settings changes take effect at the next daemon generation.
 await (x.noExtensions ? loadKernelOnly() : loadExtensions("managed"));
-// Task 3.4: eager all-projects generation transition at startup —
-// every project row stamped with a dead generation gets the restart
-// transition (leases revoked, claims recovery-required, trust cleared)
-// before ready, not lazily on its first post-restart request. The lazy
-// per-project path in service() remains as backstop (e.g. rows created
-// after this daemon started).
-transaction(store.db, () => {
-  const at = systemClock().now;
-  for (const row of z
-    .strictObject({ name: z.string(), body: z.string() })
-    .array()
-    .parse(store.db.prepare("SELECT name, body FROM project").all())) {
-    const s = decode(row.body);
-    if (s.daemonGen !== generation) {
-      daemonRestart(s, generation, at);
-      store.db
-        .prepare("UPDATE project SET body=? WHERE name=?")
-        .run(JSON.stringify(s), row.name);
-    }
-  }
-});
 deliverCommitted([
   { event: "daemon.start", payload: { generation } },
 ]);
