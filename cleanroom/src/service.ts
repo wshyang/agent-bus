@@ -473,6 +473,13 @@ export function service(
   attestedPid?: number,
   daemonGen = "",
 ): Reply {
+  // Task 2.4 (shape i'): set inside invoke at the verified-session
+  // seen-touch; consumed by the catch below to re-persist the touch
+  // after a failed write's transaction rolls it back.
+  let write = false;
+  const pendingTouch: {
+    current: { project: string; inc: string; at: number } | null;
+  } = { current: null };
   try {
     const { token, root, cmd } = request.parse(raw);
     check(root === store.m.root);
@@ -494,7 +501,7 @@ export function service(
       classified === "read" || classified === "write",
       "invalid access classification",
     );
-    const write = classified === "write";
+    write = classified === "write";
     let changed = false;
     let pending: CommittedEvent[] = [];
     const invoke = (): Data => {
@@ -568,6 +575,7 @@ export function service(
           // heartbeat command instead.
           if (me && me.seen !== at) {
             me.seen = at;
+            pendingTouch.current = { project: who.project, inc: me.inc, at };
             db.prepare("UPDATE project SET body=? WHERE name=?").run(
               JSON.stringify(s),
               who.project,
@@ -858,6 +866,33 @@ export function service(
     }
     return { code: 0, data };
   } catch (e) {
+    // Task 2.4 (shape i'): a failed verified write rolled its
+    // seen-touch back with the transaction. Re-persist only that
+    // touch — fresh re-read inside its own transaction so concurrent
+    // commits are never clobbered by a stale body. Best-effort: the
+    // original fault reply is unchanged either way.
+    const touch = pendingTouch.current;
+    if (write && touch) {
+      try {
+        transaction(store.db, () => {
+          const row = store.db
+            .prepare("SELECT body FROM project WHERE name=?")
+            .get(touch.project);
+          if (row) {
+            const cur = decode(z.string().parse(row["body"]));
+            const peer = cur.peers.find((p) => p.inc === touch.inc);
+            if (peer && peer.seen !== touch.at) {
+              peer.seen = touch.at;
+              store.db
+                .prepare("UPDATE project SET body=? WHERE name=?")
+                .run(JSON.stringify(cur), touch.project);
+            }
+          }
+        });
+      } catch {
+        /* touch lost; the next verified request retries */
+      }
+    }
     return error(e);
   }
 }

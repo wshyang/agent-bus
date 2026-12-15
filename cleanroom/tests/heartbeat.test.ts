@@ -128,8 +128,9 @@ function mutatePeer(
   initRoot: string,
   alias: string,
   fn: (p: Peer) => void,
+  managed = true,
 ) {
-  const store = open(root, initRoot, true);
+  const store = open(root, initRoot, managed);
   try {
     const row = store.db
       .prepare("SELECT body FROM project WHERE name='lab'")
@@ -339,4 +340,93 @@ test("MCP: tools/list omits heartbeat and heartbeat call is -32602 (ticket 36)",
     "heartbeat must not be an MCP tool",
   );
   assert.equal(byId.get(100)?.error?.code, -32602);
+});
+
+// Task 2.4 (shape i'): a verified session WRITE that fails downstream
+// still refreshes seen — the touch is re-persisted after the write
+// transaction rolls back. Pre-touch refusals (unverified, stopped)
+// must not heartbeat, and the re-persist must not clobber concurrent
+// commits (fresh re-read inside its own transaction).
+test("service: failed verified writes heartbeat; pre-touch refusals do not (2.4)", () => {
+  const { dir, root, init, issue } = lab();
+  issue("a", "pi:x");
+  issue("b", "agy:y");
+  const clock = { now: Date.now(), mono: monoNow() };
+  const run = (
+    p: string,
+    action: string,
+    op: string,
+    args: Record<string, string>,
+  ) => {
+    const prof = profile.parse(json(dir + "/" + p)),
+      s = open(root, val(init, "root"), false);
+    try {
+      return service(
+        s,
+        { root: prof.root, token: prof.token, cmd: { action, op, args } },
+        { scope: 5000, total: 50000 },
+        () => clock,
+      );
+    } finally {
+      s.close();
+    }
+  };
+  const seenA = () => storedPeer(root, val(init, "root"), "a").seen;
+  const bump = () => {
+    clock.now += 60000;
+  };
+
+  // Failed claim (empty queue) refreshes seen.
+  bump();
+  assert.equal(run("a", "claim", "c1", {}).code, 1);
+  assert.equal(seenA(), clock.now);
+
+  // b commits a message; a's failed send (unknown peer) refreshes
+  // seen without clobbering b's commit — the mail stays claimable.
+  bump();
+  assert.equal(
+    run("b", "send", "s1", { to: "queue:any/dev", body: "keep" }).code,
+    0,
+  );
+  bump();
+  assert.notEqual(
+    run("a", "send", "s2", { to: "pi:ghost", body: "x" }).code,
+    0,
+  );
+  assert.equal(seenA(), clock.now);
+  assert.equal(run("a", "claim", "c2", {}).code, 0);
+
+  // Unverified (broken pid/start binding): refused before the touch
+  // point, seen unchanged.
+  const beforeUnverified = seenA();
+  const origStart = storedPeer(root, val(init, "root"), "a").start;
+  mutatePeer(
+    root,
+    val(init, "root"),
+    "a",
+    (p) => {
+      p.start = "0".repeat(64);
+    },
+    false,
+  );
+  bump();
+  assert.equal(run("a", "claim", "c3", {}).code, 2);
+  assert.equal(seenA(), beforeUnverified);
+  mutatePeer(
+    root,
+    val(init, "root"),
+    "a",
+    (p) => {
+      p.start = origStart;
+    },
+    false,
+  );
+
+  // Stopped peer: refused before the touch point, seen unchanged
+  // beyond the deregister request's own touch.
+  assert.equal(run("a", "deregister", "dg", {}).code, 0);
+  const beforeStopped = seenA();
+  bump();
+  assert.equal(run("a", "claim", "c4", {}).code, 2);
+  assert.equal(seenA(), beforeStopped);
 });
