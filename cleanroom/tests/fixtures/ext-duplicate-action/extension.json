@@ -1,0 +1,12 @@
+{
+  "name": "ext-duplicate-action",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": [],
+  "files": {
+    "main.ts": "65e10ed05aa3a86f49f136252260e12cf08af324b398f384f1299a7263b0c2e7"
+  }
+}

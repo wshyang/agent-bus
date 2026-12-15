@@ -5,7 +5,7 @@
   "kind": "external",
   "host": "inproc",
   "entry": "main.ts",
-  "capabilities": ["peers.read"],
+  "capabilities": [],
   "files": {
     "main.ts": "b3b5839303c2531a65818b29bb27cf52080b8a1448c663d6d458fb3864f94aff"
   }

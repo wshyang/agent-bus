@@ -21,9 +21,17 @@ import { rpc } from "../src/wire.ts";
 // Task 5.11: on-disk external fixtures under tests/fixtures/ext-*/.
 // ext-hello is the happy path (own-state write/read, mail send/read)
 // exercised in both modes; the ext-* failing fixtures each trip one
-// loader or invoke refusal (factory throw, handler throw, async
-// handler, bad apiVersion, worker host, digest mismatch, gate
-// throw, external gate, action shadowing, project-local dir).
+// loader or invoke refusal (factory throw, handler throw,
+// thenable-shape result -- a sync {then:true} return, not a real
+// async handler; src/ext/load.ts duck-types `"then" in r`, so the
+// refusal branch is the same one a Promise trips), bad apiVersion,
+// worker host, bogus manifest digest, digest mutation after enable
+// (standalone test below), external gate (factory), handler gate
+// registration (the spec's true builtin gate-throw clause is
+// covered inline by builtin:testgate in ext-events.test.ts),
+// duplicate action (self-duplicate), send shadowing (builtin
+// owner unaffected), project-local dir (never pinned -> absent
+// from the load report), missing staged copy (pinned, not staged).
 
 const sha = (s: string | Buffer) =>
   createHash("sha256").update(s).digest("hex");
@@ -34,34 +42,37 @@ const pinOf = (name: string) =>
 
 // Manifest-valid fixtures stage through the front door; the rest
 // cannot pass front-door validation (bad apiVersion, worker host,
-// digest mismatch) and are placed in the staged layout by hand,
+// bogus digest) and are placed in the staged layout by hand,
 // exactly as a hostile or stale staged copy would look.
 const STAGED_VIA_CLI = [
   "ext-hello",
   "ext-factory-throw",
   "ext-handler-throw",
   "ext-async-handler",
-  "ext-gate-throw",
+  "ext-handler-gate-register",
   "ext-external-gate",
-  "ext-shadow",
+  "ext-duplicate-action",
+  "ext-send-shadow",
 ];
-const MANUAL = ["ext-bad-version", "ext-worker-host", "ext-digest-mismatch"];
+const MANUAL = ["ext-bad-version", "ext-worker-host", "ext-bogus-digest"];
 const PROJECT_LOCAL = "ext-project-local";
+const MISSING_STAGED = "ext-missing-staged";
 
 const SKIPPED: readonly (readonly [string, RegExp])[] = [
   ["ext-factory-throw", /factory boom fixture/],
   ["ext-bad-version", /apiVersion 2/],
   ["ext-worker-host", /worker host reserved/],
-  ["ext-digest-mismatch", /digest mismatch/],
+  ["ext-bogus-digest", /digest mismatch/],
   ["ext-external-gate", /builtin-only/],
-  ["ext-shadow", /duplicate action/],
-  ["ext-project-local", /missing or unsafe/],
+  ["ext-duplicate-action", /duplicate action/],
+  ["ext-send-shadow", /external action must be prefixed ext-send-shadow/],
+  ["ext-missing-staged", /missing or unsafe/],
 ];
 const LOADED = [
   "ext-hello",
   "ext-handler-throw",
   "ext-async-handler",
-  "ext-gate-throw",
+  "ext-handler-gate-register",
 ];
 
 const statusOut = z.object({
@@ -110,7 +121,8 @@ async function scenario(
   const { call, run, issue, child, dir, root } = lab(mode);
 
   // Project-local fixture: copied only under the project dir, never
-  // into the operator home, so discovery must not find it.
+  // into the operator home and NEVER settings-pinned, so discovery
+  // must not find it at all (absent from the load report).
   cpSync(fixtureDir(PROJECT_LOCAL), join(dir, PROJECT_LOCAL), {
     recursive: true,
   });
@@ -131,7 +143,10 @@ async function scenario(
     .parse(
       JSON.parse(readFileSync(join(home, "settings.json"), "utf8")),
     );
-  for (const name of [...MANUAL, PROJECT_LOCAL])
+  // ext-missing-staged is pinned here but deliberately never
+  // staged into the operator home (the missing-staged-copy case);
+  // ext-project-local is intentionally NOT pinned.
+  for (const name of [...MANUAL, MISSING_STAGED])
     settings.extensions.push(`${name}@${pinOf(name)}`);
   writeFileSync(join(home, "settings.json"), JSON.stringify(settings), {
     mode: 0o600,
@@ -173,6 +188,20 @@ async function scenario(
     assert.equal(entry.state, "loaded", `${name}: ${entry.reason ?? ""}`);
     assert.equal(entry.digest, pinOf(name));
   }
+  // Project-local clause (extension-framework spec): a copy that
+  // only exists under the project dir, unpinned and unstaged, is
+  // simply absent from the load report -- not skipped, not loaded.
+  assert.ok(
+    !byName.has(PROJECT_LOCAL),
+    `${PROJECT_LOCAL} must be absent from the load report`,
+  );
+  // Send-shadowing clause (command-registry spec): the skipped
+  // ext-send-shadow must not disturb the earlier builtin owner;
+  // the real builtin `send` still works in both modes.
+  assert.equal(
+    typeof call("a", "send", "@b", "send-shadow-clause")["id"],
+    "string",
+  );
 
   // ext-hello happy path: own-state write by a, read back by b (the
   // slice is per-extension, not per-session), mail a -> b delivered.
@@ -199,22 +228,66 @@ async function scenario(
   const faults: readonly (readonly [string[], number, RegExp])[] = [
     [["ext-handler-throw.boom"], 1, /local service unavailable/],
     [["ext-async-handler.ping"], 2, /returned a promise/],
-    [["ext-gate-throw.ping"], 2, /builtin-only/],
+    [["ext-handler-gate-register.ping"], 2, /builtin-only/],
   ];
   for (const [argv, exit, reason] of faults) {
     const r = run("a", argv, exit);
     assert.match(JSON.stringify(r), reason, argv.join(" "));
   }
-  // Skipped extensions expose no action at all.
+  // Skipped extensions expose no action at all. For
+  // ext-send-shadow this includes its own legitimately-prefixed
+  // ping, registered before the refused `send` (whole extension
+  // dropped, other registrations absent).
   for (const argv of [
     ["ext-factory-throw.ping"],
-    ["ext-shadow.ping"],
+    ["ext-duplicate-action.ping"],
+    ["ext-send-shadow.ping"],
     ["ext-project-local.ping"],
+    ["ext-missing-staged.ping"],
+    ["ext-bogus-digest.ping"],
   ]) {
     const r = run("a", argv, 2);
     assert.match(JSON.stringify(r), /error/, argv.join(" "));
   }
 }
+
+// Digest-mismatch provenance clause (extension-framework spec):
+// a staged fixture that was enabled and working, then has one
+// byte flipped in its staged main.ts, is skipped on the NEXT load.
+// Standalone only: each CLI invocation is a fresh load, which is
+// the "next load" the clause names (managed mode defers extension
+// changes to the next daemon generation, same loader path).
+test("ext digest mutation after enable skips next load (standalone)", async () => {
+  const home = freshHome();
+  const { call, run, issue } = lab("standalone");
+  const staged = call("op", "extensions", "stage", fixtureDir("ext-hello"));
+  assert.equal(staged["name"], "ext-hello");
+  assert.equal(staged["digest"], pinOf("ext-hello"));
+  assert.equal(call("op", "extensions", "enable", "ext-hello")["enabled"], true);
+  issue("a", "pi:a");
+  assert.equal(call("a", "ext-hello.note", "before-flip")["saved"], true);
+
+  // Flip exactly one byte in the staged copy (last byte), keeping
+  // the manifest -- and therefore the settings pin -- untouched,
+  // and restore the staged modes so only the digest check trips.
+  const stagedDir = join(home, "extensions", "ext-hello", pinOf("ext-hello"));
+  const stagedFile = join(stagedDir, "main.ts");
+  chmodSync(stagedDir, 0o700);
+  chmodSync(stagedFile, 0o600);
+  const bytes = readFileSync(stagedFile);
+  bytes[bytes.length - 1] = bytes[bytes.length - 1] === 10 ? 32 : 10;
+  writeFileSync(stagedFile, bytes);
+  chmodSync(stagedFile, 0o400);
+  chmodSync(stagedDir, 0o500);
+
+  const status: Status = statusOut.parse(call("op", "extensions", "status"));
+  const entry = status.extensions.find((e) => e.name === "ext-hello");
+  assert.ok(entry, "no load entry for ext-hello after flip");
+  assert.equal(entry.state, "skipped", entry.reason ?? "");
+  assert.match(entry.reason ?? "", /digest mismatch/);
+  const r = run("a", ["ext-hello.note", "after-flip"], 2);
+  assert.match(JSON.stringify(r), /error/);
+});
 
 test("ext fixtures in standalone mode", async (t) => {
   await scenario(t, "standalone");

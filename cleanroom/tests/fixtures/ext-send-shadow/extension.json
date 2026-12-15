@@ -1,0 +1,12 @@
+{
+  "name": "ext-send-shadow",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": [],
+  "files": {
+    "main.ts": "d661aad7cc4e31b50c3a038c46d5a15abd4f29bfac9e1a7e428b08d073e20d41"
+  }
+}

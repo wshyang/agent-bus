@@ -1,0 +1,12 @@
+{
+  "name": "ext-missing-staged",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": [],
+  "files": {
+    "main.ts": "0f70cea2aa589cc2cad4053d8e76f34ac8004bffafda4d9fdb6f9580255d41ed"
+  }
+}

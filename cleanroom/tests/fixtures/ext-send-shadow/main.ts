@@ -1,12 +1,15 @@
 import type { ExtensionApi } from "../../../src/ext/api.ts";
 
-// Failing fixture (task 5.11): the factory registers the same action
-// twice (action shadowing). The second registration is refused and
-// the whole extension is skipped; the first registration is dropped
-// with it.
+// Failing fixture (task 5.11, command-registry spec "Shadowing
+// attempt"): the factory first registers its own prefixed action,
+// then tries to register the builtin-owned `send`. External actions
+// must be prefixed with the extension name, so the second
+// registration is refused at load and the WHOLE extension is
+// skipped (including the first registration); the builtin `send`
+// is unaffected and keeps working.
 export default (api: ExtensionApi) => {
   api.registerCommand({
-    action: "ext-shadow.ping",
+    action: "ext-send-shadow.ping",
     args: api.z.strictObject({}),
     positional: [],
     access: "read",
@@ -15,7 +18,7 @@ export default (api: ExtensionApi) => {
     handler: () => ({ ok: true }),
   });
   api.registerCommand({
-    action: "ext-shadow.ping",
+    action: "send",
     args: api.z.strictObject({}),
     positional: [],
     access: "read",

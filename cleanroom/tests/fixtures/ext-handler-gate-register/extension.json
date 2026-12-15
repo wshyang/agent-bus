@@ -1,0 +1,12 @@
+{
+  "name": "ext-handler-gate-register",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": [],
+  "files": {
+    "main.ts": "fd8cbeb5c0018de5f5e09b3c067f2b60990517f6677ccfde43412c7b134746eb"
+  }
+}

@@ -5,7 +5,7 @@
   "kind": "external",
   "host": "worker",
   "entry": "main.ts",
-  "capabilities": ["peers.read"],
+  "capabilities": [],
   "files": {
     "main.ts": "e564f4c73addc77169967fe5a6614c2d3a52e6b1da90ccb7faed1472cf143eab"
   }
