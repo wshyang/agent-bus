@@ -1,7 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -647,6 +647,106 @@ test("ticket-37 Q4: owner-kind MCP omits and refuses tasks_verify; session MCP a
   assert.equal(owner.calls[0]?.code, -32602, "owner MCP tasks_verify refused");
   const session = batch(args, "b", [], 60000);
   assert.deepEqual(session.tools.map((x) => x.name), TICKET20);
+});
+
+// 4.4 tier2-2: a profile DECLARED session but carrying the
+// operator token authenticates as owner (service scope() already
+// treats the operator token as owner), so MCP admission must use
+// that authenticated kind: tasks_verify is absent from tools/list
+// and refused on call, while the owner CLI human branch of
+// tasks.verify still succeeds. A declared-owner profile with a
+// non-operator token is still refused at credentials().
+test("4.4 tier2-2: session-declared operator-token profile is owner over MCP", () => {
+  const { args, call, run, dir } = lab("standalone");
+  call(
+    "op",
+    "register",
+    "agy:lead",
+    "--pid",
+    String(process.pid),
+    "--project",
+    "lab",
+    "--role",
+    "dev",
+    "--vendor",
+    "north",
+    "--alias",
+    "lead",
+    "--out",
+    join(dir, "lead"),
+  );
+  const ref = val(call("lead", "context", "create", "original"));
+  const epoch = String(call("lead", "leader", "claim")["epoch"]);
+  call(
+    "lead",
+    "swarm",
+    "init",
+    "demo",
+    "--epoch",
+    epoch,
+    "--request",
+    ref,
+    "--verifier",
+    "queue:any/review",
+  );
+  call("lead", "tasks", "add", "one", "--epoch", epoch);
+  call(
+    "lead",
+    "tasks",
+    "update",
+    "one",
+    "--epoch",
+    epoch,
+    "--state",
+    "in_review",
+    "--revision",
+    "r1",
+  );
+  const task = () =>
+    z
+      .object({
+        tasks: z.array(
+          z.object({ id: z.string(), state: z.string(), reviewer: z.string() }),
+        ),
+      })
+      .parse(call("lead", "tasks", "list"))
+      .tasks.find((t) => t.id === "one");
+  assert.equal(task()?.state, "in_review");
+  const opProfile: unknown = JSON.parse(readFileSync(join(dir, "op"), "utf8"));
+  assert.ok(typeof opProfile === "object" && opProfile !== null);
+  writeFileSync(
+    join(dir, "opsession"),
+    JSON.stringify({ ...opProfile, kind: "session" }),
+    { mode: 0o600 },
+  );
+  const forged = batch(
+    args,
+    "opsession",
+    [
+      {
+        name: "tasks_verify",
+        arguments: { id: "one", verdict: "approve", revision: "r1", op: "forged-v1" },
+      },
+    ],
+    60000,
+  );
+  assert.ok(
+    !forged.tools.some((x) => x.name === "tasks_verify"),
+    "tasks_verify absent for authenticated owner",
+  );
+  assert.equal(forged.calls[0]?.code, -32602, "forged MCP tasks_verify refused");
+  assert.equal(task()?.state, "in_review");
+  // Owner CLI verify still takes the human branch.
+  call("op", "tasks", "verify", "one", "approve", "r1", "--project", "lab");
+  assert.equal(task()?.state, "done");
+  assert.equal(task()?.reviewer, "human");
+  // Declared owner + non-operator token: refused at credentials().
+  writeFileSync(
+    join(dir, "opforged"),
+    JSON.stringify({ ...opProfile, token: "f".repeat(64) }),
+    { mode: 0o600 },
+  );
+  assert.equal(run("opforged", ["status"], 2)["error"], "unauthorized");
 });
 
 // §37 Q4 end-to-end over MCP: with a task genuinely IN REVIEW at

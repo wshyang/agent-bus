@@ -101,11 +101,14 @@ export function credentials(
       c.runtime === process.execPath,
     "profile mismatch",
   );
-  // F1/HIGH1: an owner-kind profile must also prove the operator
-  // token (hash vs marker), like service scope() — kind alone is
-  // just a client-writable profile field and gated the local
-  // extensions mutators in bin/bus.ts.
-  if (c.kind === "owner") check(hash(c.token) === m.operator, "unauthorized");
+  // F1/HIGH1 + 4.4 tier2-2: kind is authenticated, not declared.
+  // An operator-token match is owner regardless of the declared
+  // kind (mirroring service scope()); a declared owner without
+  // that token is refused here. Otherwise the declared kind
+  // stands, so MCP admission (bin/bus.ts -> mcp()) cannot trust
+  // a session-declared profile carrying the operator token.
+  if (hash(c.token) === m.operator) c.kind = "owner";
+  else check(c.kind !== "owner", "unauthorized");
   return c;
 }
 function lock(p: string, wait: boolean) {
