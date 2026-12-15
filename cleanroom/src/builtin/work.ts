@@ -85,11 +85,15 @@ export function work(
       check(core, "core ops unavailable");
       const m = mailRows(ctx).find((x) => x.id === a["id"]);
       if (!m) return fail("unknown mail");
+      // until===0 marks a claim sanitized at load (pre-mono wall
+      // expiry dropped fail-closed); holder release stays available
+      // so recovery mail can clear, while naturally expired mono
+      // claims (0 < until <= mono) remain non-releasable (2.2).
       check(
         m.claim === requiredPeer(ctx).inc &&
           !m.ack.length &&
           !m.cancelled &&
-          m.until > mono,
+          (m.until > mono || m.until === 0),
       );
       core.claims.release(m.id);
       return { released: m.id };

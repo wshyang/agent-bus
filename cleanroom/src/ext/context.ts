@@ -422,11 +422,14 @@ export function buildContext(
           mut("core.claims.release");
           const row = findRow(mid),
             me = required(c);
+          // Mirror builtin work.ts release-claim: until===0 is a
+          // load-sanitized (pre-mono) claim, holder-releasable so
+          // recovery mail does not stick; expired mono claims are not.
           check(
             row.claim === me.inc &&
               !row.ack.length &&
               !row.cancelled &&
-              row.until > c.clock.mono,
+              (row.until > c.clock.mono || row.until === 0),
             "claim not releasable",
           );
           row.claim = "";
