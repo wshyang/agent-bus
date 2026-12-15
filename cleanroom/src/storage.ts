@@ -2,6 +2,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
   closeSync,
+  constants,
+  fstatSync,
   openSync,
   fsyncSync,
   existsSync,
@@ -29,6 +31,7 @@ import {
   save,
   uidOk,
   profile,
+  samePath,
   type Marker,
   type Profile,
   mode,
@@ -67,6 +70,28 @@ function validate(p: string) {
       !/^\/tmp\/agent-bus(?:-\d+)?$/.test(p),
     "private dedicated path required",
   );
+  // Ticket 34: identity-bind the validated root to an opened fd.
+  // O_NOFOLLOW refuses a symlink final component swapped in after
+  // the lstat, and fstat must be the very directory lstat saw
+  // (same dev:inode, owner, private mode) -- a replacement root
+  // swapped between check and use does not pass validation.
+  const fd = openSync(
+    p,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+  );
+  try {
+    const fst = fstatSync(fd);
+    check(
+      fst.isDirectory() &&
+        fst.dev === st.dev &&
+        fst.ino === st.ino &&
+        uidOk(fst.uid) &&
+        modeOk(fst.mode),
+      "private dedicated path required",
+    );
+  } finally {
+    closeSync(fd);
+  }
   // Filesystem whitelist is Linux-defined; other platforms skip it (PORTING.md).
   check(
     process.platform !== "linux" ||
@@ -96,11 +121,20 @@ export function credentials(
     m.root === c.root &&
       m.peer === c.peer &&
       m.mode === c.mode &&
-      p === c.path &&
+      // Ticket 34: the caller-spelled root must name the SAME
+      // directory (dev:inode) as the profile-bound root; string
+      // equality would refuse legitimate symlink spellings and
+      // is not an identity check. A different inode -- the
+      // caller env/flag pointing at other state -- fails closed.
+      samePath(p, c.path) &&
       c.entry === entry &&
       c.runtime === process.execPath,
     "profile mismatch",
   );
+  // The daemon (and every downstream user of this profile) works
+  // on the canonical realpath from the authenticated profile,
+  // never on the caller-supplied --root/env spelling.
+  c.path = realpathSync(c.path);
   // F1/HIGH1 + 4.4 tier2-2: kind is authenticated, not declared.
   // An operator-token match is owner regardless of the declared
   // kind (mirroring service scope()); a declared owner without

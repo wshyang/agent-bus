@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { join, resolve } from "node:path";
+import { join, resolve, dirname, basename } from "node:path";
 import { realpathSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { BOOL_FLAGS, parse, forms, validate } from "../src/commands.ts";
@@ -187,6 +187,11 @@ function prescan(argv: string[]) {
   }
   return { root, file, noExtensions, first };
 }
+function canonicalRoot(p: string) {
+  if (existsSync(p)) return realpathSync(p);
+  const d = dirname(p);
+  return existsSync(d) ? join(realpathSync(d), basename(p)) : p;
+}
 async function run() {
   const argv = process.argv.slice(2);
   if (argv.includes("--version"))
@@ -218,9 +223,16 @@ async function run() {
     defaultRoot = existsSync(pinnedRoot)
       ? realpathSync(pinnedRoot)
       : join(realpathSync("/tmp"), rootName);
-  const p = resolve(
+  // Ticket 34: canonicalize the caller-spelled root by realpath
+  // when it (or its parent) already exists, so symlink spellings
+  // (/tmp vs /private/tmp) collapse to the one canonical path
+  // before any validation or profile binding. The dev:inode
+  // binding itself lives in credentials(); here we only stop
+  // spelling-only differences from reaching the checks.
+  const spelled = resolve(
       pre.root ?? process.env["AGENT_BUS_TS_ROOT"] ?? defaultRoot,
     ),
+    p = canonicalRoot(spelled),
     f = resolve(pre.file ?? fail("--profile required"));
   let loaded: Promise<unknown> | undefined;
   async function ensureLoaded() {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -10,11 +10,12 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { cli, parse, temp } from "./util.ts";
+import { cli, ended, lab, parse, ready, temp } from "./util.ts";
 import { managedFailure, rpc } from "../src/wire.ts";
 import type { Profile } from "../src/common.ts";
 
@@ -100,6 +101,95 @@ test("--root overrides the pinned default root", () => {
     envWithoutRoot(),
   );
   assert.equal(profilePath(profile), flagRoot);
+});
+
+// Ticket 34 (daemon-realpath): the managed daemon resolves its
+// state root canonically. A symlink spelling of the SAME root
+// (same dev:inode) starts the daemon and reaches the same state;
+// a caller --root/env spelling naming a DIFFERENT root is
+// refused fail-closed (profile mismatch) -- the daemon never
+// follows caller env to other state.
+test("managed: symlink-spelled root is same state; mismatched inode refused", async (t) => {
+  const { dir, root, issue } = lab("managed");
+  const link = join(dir, "root-link");
+  symlinkSync(root, link);
+  const a = statSync(link),
+    b = statSync(root);
+  assert.equal(a.dev, b.dev);
+  assert.equal(a.ino, b.ino);
+  // Single --root spelling per invocation (parse rejects
+  // duplicates), spawned directly rather than via the lab helper.
+  const runAs = (args: string[]) => {
+    const r = spawnSync(process.execPath, [cli, ...args], {
+      encoding: "utf8",
+      timeout: 8000,
+      env: envWithoutRoot(),
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return parse(r.stdout);
+  };
+  const ownerProfile = join(dir, "op");
+  const d = spawn(
+    process.execPath,
+    [cli, "--root", link, "--profile", ownerProfile, "daemon", "start"],
+    { env: envWithoutRoot(), stdio: "pipe" },
+  );
+  t.after(() => {
+    if (d.exitCode === null) d.kill("SIGTERM");
+  });
+  await ready(d);
+  const viaLink = runAs(["--root", link, "--profile", ownerProfile, "daemon", "status"]);
+  const viaReal = runAs(["--root", root, "--profile", ownerProfile, "daemon", "status"]);
+  assert.equal(viaLink["root"], viaReal["root"]);
+  issue("a", "pi:a");
+  issue("b", "pi:b");
+  const sent = runAs([
+    "--root",
+    link,
+    "--profile",
+    join(dir, "a"),
+    "send",
+    "@b",
+    "via-symlink-spelling",
+  ]);
+  assert.equal(typeof sent["id"], "string");
+  d.kill("SIGTERM");
+  await ended(d);
+
+  // Mismatched inode: another initialized managed root named by
+  // --root (or env) against this profile must not start a daemon
+  // bound to the wrong state.
+  const other = lab("managed");
+  for (const args of [
+    [cli, "--root", other.root, "--profile", ownerProfile, "daemon", "start"],
+    [cli, "--profile", ownerProfile, "daemon", "start"],
+  ]) {
+    const env =
+      args.length === 5
+        ? envWithoutRoot({ AGENT_BUS_TS_ROOT: other.root })
+        : envWithoutRoot();
+    const bad = spawnSync(process.execPath, args, {
+      encoding: "utf8",
+      timeout: 8000,
+      env,
+    });
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /profile mismatch/);
+  }
+});
+
+test("--root under a symlinked parent canonicalizes (standalone)", () => {
+  const dir = temp(),
+    realParent = join(dir, "real");
+  mkdirSync(realParent, { mode: 0o700 });
+  const linkParent = join(dir, "link");
+  symlinkSync(realParent, linkParent);
+  const profile = join(dir, "prof");
+  initStandalone(
+    ["--root", join(linkParent, "sub"), "--profile", profile],
+    envWithoutRoot(),
+  );
+  assert.equal(profilePath(profile), join(realpathSync(realParent), "sub"));
 });
 
 test("EPERM is reported as blocked by sandbox with relay hint", () => {

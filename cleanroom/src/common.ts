@@ -151,11 +151,28 @@ export function readScoped(
     closeSync(fd);
   }
 }
+// Path-view identity (ticket 34): two spellings name the same
+// state iff they resolve to the same dev:inode (stat follows
+// symlinks, so /tmp and /private/tmp spellings compare equal
+// where they are the same directory). Canonical dev:inode
+// comparison, never string equality of caller spellings.
+export function samePath(a: string, b: string) {
+  try {
+    const x = statSync(a),
+      y = statSync(b);
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
 export function json(path: string): unknown {
-  check(modeOk(file(path).mode), "private file required");
+  const st = file(path);
+  check(modeOk(st.mode), "private file required");
   return JSON.parse(
     new TextDecoder("utf8", { fatal: true }).decode(
-      readScoped(path, 65536).bytes,
+      // Identity-bound read: a swap between file()'s lstat and
+      // the open is refused, not silently read (ticket 34/35).
+      readScoped(path, 65536, { dev: st.dev, ino: st.ino }).bytes,
     ),
   );
 }

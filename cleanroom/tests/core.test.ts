@@ -44,18 +44,30 @@ test("synthetic CLI goldens, immutable replay, scoped ACK and board", () => {
       .length,
     1,
   );
+  // Ticket 34: a symlink spelling of the same root (same
+  // dev:inode) names the same state -- canonical identity, not
+  // string equality -- so status succeeds and answers identically.
   symlinkSync(root, dir + "/link");
-  assert.equal(
-    spawnSync(process.execPath, [
-      cli,
-      "--root",
-      dir + "/link",
-      "--profile",
-      dir + "/a",
-      "status",
-    ]).status,
-    2,
-  );
+  const viaLink = spawnSync(process.execPath, [
+    cli,
+    "--root",
+    dir + "/link",
+    "--profile",
+    dir + "/a",
+    "status",
+  ]);
+  assert.equal(viaLink.status, 0, viaLink.stderr);
+  const stripSeen = (o: unknown): unknown =>
+    Array.isArray(o)
+      ? o.map(stripSeen)
+      : o && typeof o === "object"
+        ? Object.fromEntries(
+            Object.entries(o)
+              .filter(([k]) => k !== "seen")
+              .map(([k, v]) => [k, stripSeen(v)]),
+          )
+        : o;
+  assert.deepEqual(stripSeen(JSON.parse(viaLink.stdout)), stripSeen(call("a", "status")));
 });
 test("two independent processes race for one role claim", async () => {
   const { issue, call, child } = lab();
