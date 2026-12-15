@@ -64,20 +64,13 @@ const transport: readonly Transport[] = [
   { action: "trust.list", fields: [], required: [] },
   // Ticket 37 (task 4.4): workflow + pack/artifact ops, session
   // scope via the default registry scopes. Writes require `op`;
-  // `body` is trimmed where the CLI front door trims it (fanout,
-  // stage-artifact, leader.checkpoint; bin/bus.ts body list).
-  // fanout's body stays a JSON string, parsed by the handler.
+  // `body` is trimmed where the CLI front door trims it
+  // (stage-artifact, leader.checkpoint; bin/bus.ts body list).
   { action: "claim", fields: ["op"], required: ["op"] },
   {
     action: "release-claim",
     fields: ["id", "op"],
     required: ["id", "op"],
-  },
-  {
-    action: "fanout",
-    fields: ["body", "op"],
-    required: ["body", "op"],
-    trim: ["body"],
   },
   { action: "cancel", fields: ["id", "op"], required: ["id", "op"] },
   { action: "swarm.status", fields: [], required: [] },
@@ -130,21 +123,6 @@ const transport: readonly Transport[] = [
     trim: ["body"],
   },
   { action: "lease.list", fields: [], required: [] },
-  {
-    action: "lease.acquire",
-    fields: ["resource", "op"],
-    required: ["resource", "op"],
-  },
-  {
-    action: "lease.renew",
-    fields: ["resource", "op"],
-    required: ["resource", "op"],
-  },
-  {
-    action: "lease.release",
-    fields: ["resource", "op"],
-    required: ["resource", "op"],
-  },
   {
     action: "lease.check",
     fields: ["resource"],

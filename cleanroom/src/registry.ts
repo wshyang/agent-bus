@@ -381,7 +381,6 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["body"],
     access: "write",
-    mcp: { description: "Fan out a JSON array of task assignments" },
   },
   {
     action: "cancel",
@@ -630,7 +629,6 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["resource"],
     access: "write",
-    mcp: { tool: "lease_acquire", description: "Acquire leases on resources" },
   },
   {
     action: "lease.renew",
@@ -640,7 +638,6 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["resource"],
     access: "write",
-    mcp: { tool: "lease_renew", description: "Renew the caller's leases on resources" },
   },
   {
     action: "lease.release",
@@ -650,7 +647,6 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["resource"],
     access: "write",
-    mcp: { tool: "lease_release", description: "Release the caller's leases on resources" },
   },
   {
     action: "lease.check",

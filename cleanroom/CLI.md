@@ -11,7 +11,7 @@ The table below is generated from the command registry (`src/registry.ts`): stan
 | init, repair | Local owner | Local owner before daemon | No |
 | register, rotate, revoke | Operator | Operator | No |
 | whoami, peers, listen on/off, quota pause/resume, deregister | Session | Session | whoami, peers, listen, quota_pause, quota_resume |
-| heartbeat | Disabled without a trusted adapter | Adapter only | No |
+| heartbeat | Session + adapter CLI only (verified revival) | Session + adapter CLI only | No — never MCP |
 | status, inbox, send, ack | Session | Session or adapter | Yes — legacy four, listed first |
 | reply, post, board, thread, wait, inbox --auto-ack | Session | Session, explicit pull | reply, post, board, thread, wait |
 | block, allowlist, individual trust | Recipient | Recipient | block_list, allowlist_list, trust_list only |

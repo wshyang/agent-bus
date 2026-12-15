@@ -393,7 +393,7 @@ async function run() {
     }
   } else check(!parsed.out, "unsupported --out");
   const dim = a["dump-frame"];
-  if (dim || a["tui"]) {
+  if (k === "board" && (dim || a["tui"])) {
     // One-shot dump-frame (7.3): renderFrame over the per-view read
     // set through the normal front door (standalone service or
     // managed RPC via call()); read-only, `wait` never issued.

@@ -256,7 +256,7 @@ test("derived scope allowlists equal today's adapter and view lists", () => {
   );
 });
 
-test("derived MCP tool list equals the ticket 37 set (task 4.4)", () => {
+test("derived MCP tool list equals the ticket 37 set minus sol HOLD removals (task 4.4)", () => {
   const tools = registry
     .all()
     .filter((d) => d.mcp)
@@ -272,18 +272,14 @@ test("derived MCP tool list equals the ticket 37 set (task 4.4)", () => {
     "context_fork",
     "context_list",
     "context_show",
-    "fanout",
     "inbox",
     "leader_checkpoint",
     "leader_claim",
     "leader_release",
     "leader_status",
     "leader_transfer",
-    "lease_acquire",
     "lease_check",
     "lease_list",
-    "lease_release",
-    "lease_renew",
     "listen",
     "peers",
     "post",

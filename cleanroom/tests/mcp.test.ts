@@ -82,8 +82,10 @@ const LEGACY = {
     additionalProperties: false,
   },
 } as const;
-// Ticket 37 (task 4.4): the ticket-20 set plus the workflow and
-// pack/artifact ops, in transport order. Refusals are omitted from
+// Ticket 37 (task 4.4) minus sol HOLD HIGH1+HIGH2 removals
+// (fanout, lease writes pending 4.4a/4.4b): the ticket-20 set plus
+// the workflow and pack/artifact ops, in transport order (38).
+// Refusals are omitted from
 // tools/list (no unavailable stubs): context.create, model.*,
 // trust mutations, register/rotate/heartbeat, attest.mint,
 // describe, extensions.status and external commands stay absent.
@@ -107,7 +109,6 @@ const TICKET20 = [
   "trust_list",
   "claim",
   "release-claim",
-  "fanout",
   "cancel",
   "swarm_status",
   "swarm_init",
@@ -122,9 +123,6 @@ const TICKET20 = [
   "leader_release",
   "leader_checkpoint",
   "lease_list",
-  "lease_acquire",
-  "lease_renew",
-  "lease_release",
   "lease_check",
   "stage-artifact",
   "context_show",
@@ -147,6 +145,11 @@ const EXCLUDED_TOOLS = [
   "attest_mint",
   "describe",
   "extensions_status",
+  // sol HOLD: removed from MCP entirely (CLI unchanged).
+  "fanout",
+  "lease_acquire",
+  "lease_renew",
+  "lease_release",
 ];
 
 // FIX-D/H1 rule (see src/mcp.ts): frozen fields keep identical
@@ -328,6 +331,29 @@ async function exercise(t: TestContext, mode: string) {
       !first.tools.some((x) => x.name === name),
       name + " must be absent from tools/list",
     );
+  // sol HOLD removals: absent and uncallable in both modes
+  // (exercise runs standalone + managed); lease reads stay listed
+  // via TICKET20 above.
+  const removed = batch(
+    args,
+    "b",
+    ["fanout", "lease_acquire", "lease_renew", "lease_release"].map(
+      (name) => ({
+        name,
+        arguments:
+          name === "fanout"
+            ? { body: "[]", op: "hold-" + name }
+            : { resource: "src/x", op: "hold-" + name },
+      }),
+    ),
+  );
+  for (const [i, name] of [
+    "fanout",
+    "lease_acquire",
+    "lease_renew",
+    "lease_release",
+  ].entries())
+    assert.equal(removed.calls[i]?.code, -32602, name + " refused");
   for (const name of ["inbox", "status", "send", "ack"] as const) {
     const schema = first.tools.find((x) => x.name === name)?.inputSchema;
     assert.deepEqual(schema, LEGACY[name], name);
@@ -548,6 +574,9 @@ test("ticket-37 MCP transport: op required, exclusions refused, workflow ops adm
   const { args, call, issue } = lab("standalone");
   issue("a", "pi:x");
   issue("b", "claude:y");
+  // Lease writes are CLI-only now (sol HOLD); acquire via CLI so
+  // the admitted MCP lease reads below have a lease to report.
+  call("b", "lease", "acquire", "src/x");
   const out = batch(args, "b", [
     { name: "lease_acquire", arguments: { resource: "src/x" } },
     { name: "fanout", arguments: { body: "[]" } },
@@ -576,25 +605,27 @@ test("ticket-37 MCP transport: op required, exclusions refused, workflow ops adm
     { name: "context_create", arguments: { body: "x", op: "cc1" } },
     { name: "heartbeat", arguments: { state: "on", op: "hb1" } },
     { name: "describe", arguments: {} },
+    { name: "lease_renew", arguments: { resource: "src/x", op: "lease3" } },
   ], 60000);
-  // Writes without op are refused at the transport (-32602).
-  assert.equal(out.calls[0]?.code, -32602, "lease_acquire without op");
-  assert.equal(out.calls[1]?.code, -32602, "fanout without op");
+  // Writes without op are refused at the transport (-32602); the
+  // sol-HOLD-removed tools are refused regardless of op.
+  assert.equal(out.calls[0]?.code, -32602, "lease_acquire excluded");
+  assert.equal(out.calls[1]?.code, -32602, "fanout excluded");
   assert.equal(out.calls[2]?.code, -32602, "tasks_add without op");
   // Admitted but nothing claimable: handler error reply, not -32602.
   assert.equal(out.calls[3]?.code, null);
   assert.equal(out.calls[3]?.isError, true);
-  assert.match(out.calls[4]?.text ?? "", /src\/x/);
+  assert.equal(out.calls[4]?.code, -32602, "lease_acquire excluded");
   assert.match(out.calls[5]?.text ?? "", /src\/x/);
   assert.match(out.calls[6]?.text ?? "", /src\/x/);
-  assert.match(out.calls[7]?.text ?? "", /src\/x/);
+  assert.equal(out.calls[7]?.code, -32602, "lease_release excluded");
   assert.match(out.calls[8]?.text ?? "", /"epoch"/);
   assert.match(out.calls[9]?.text ?? "", /"run"/);
   assert.match(out.calls[10]?.text ?? "", /"tasks"/);
   // tasks.verify: transport admits it, handler independence refuses.
   assert.equal(out.calls[11]?.code, null);
   assert.equal(out.calls[11]?.isError, true);
-  assert.match(out.calls[12]?.text ?? "", /"ids"/);
+  assert.equal(out.calls[12]?.code, -32602, "fanout excluded");
   assert.match(out.calls[13]?.text ?? "", /"id"/);
   assert.doesNotMatch(out.calls[13]?.text ?? "", /  staged-text/);
   // Unknown and excluded tools: -32602, never listed.
@@ -602,6 +633,7 @@ test("ticket-37 MCP transport: op required, exclusions refused, workflow ops adm
   assert.equal(out.calls[15]?.code, -32602, "context_create excluded");
   assert.equal(out.calls[16]?.code, -32602, "heartbeat excluded");
   assert.equal(out.calls[17]?.code, -32602, "describe excluded");
+  assert.equal(out.calls[18]?.code, -32602, "lease_renew excluded");
   const names = out.tools.map((x) => x.name);
   for (const name of EXCLUDED_TOOLS) assert.ok(!names.includes(name), name);
   // The staged artifact is visible through the admitted context reads.
@@ -618,7 +650,7 @@ test("ticket-37 MCP transport: op required, exclusions refused, workflow ops adm
   assert.match(ctx.calls[1]?.text ?? "", new RegExp(staged.id));
   assert.match(ctx.calls[2]?.text ?? "", /"pack"|"via"/);
   assert.equal(ctx.calls[3]?.code, -32602, "context_show requires id");
-  assert.match(JSON.stringify(call("a", "inbox")), /fan1/);
+  assert.doesNotMatch(JSON.stringify(call("a", "inbox")), /fan1/);
 });
 
 // Lock §37 Q4: tasks_verify is session-only over MCP. The owner
@@ -910,38 +942,30 @@ test("ticket-37 Q4: in-review verify over MCP enforces independence", () => {
   assert.equal(task("two")?.reviewer, "human");
 });
 
-// Fanout same-key replay over MCP: repeating a fanout tools/call
-// with the same op (idempotency key) and body returns the original
-// batch/ids from the receipt and delivers no duplicate mail.
-test("ticket-37 MCP fanout: same-op replay dedupes, no duplicate delivery", () => {
+// sol HOLD HIGH1: fanout is removed from MCP entirely (CLI
+// fanout is unchanged and covered elsewhere). It must be absent
+// from tools/list, refused with -32602 on call, and deliver nothing.
+test("ticket-37 MCP fanout: absent, refused, no delivery", () => {
   const { args, call, issue } = lab("standalone");
   issue("a", "pi:x");
   issue("b", "claude:y");
-  const body = JSON.stringify([{ to: "pi:x", body: "fan-replay-1" }]);
-  const fanout = (op: string) => ({
-    name: "fanout",
-    arguments: { body, op },
-  });
-  const first = batch(args, "b", [fanout("fan-replay1")], 60000);
-  assert.equal(first.calls[0]?.code, null);
-  assert.equal(first.calls[0]?.isError, false);
-  const firstResult = z
-    .object({ batch: z.string(), ids: z.array(z.string()).min(1) })
-    .parse(JSON.parse(first.calls[0]?.text ?? "{}"));
-  // Replay in a fresh MCP process: transport-level dedupe via the
-  // service receipt, not an in-process cache.
-  const replay = batch(args, "b", [fanout("fan-replay1")], 60000);
-  assert.equal(replay.calls[0]?.code, null);
-  assert.equal(replay.calls[0]?.isError, false);
-  const replayResult = z
-    .object({ batch: z.string(), ids: z.array(z.string()).min(1) })
-    .parse(JSON.parse(replay.calls[0]?.text ?? "{}"));
-  assert.deepEqual(replayResult, firstResult);
-  assert.equal(
-    JSON.stringify(call("a", "inbox")).split("fan-replay-1").length,
-    2,
-    "exactly one fanout delivery",
+  const out = batch(
+    args,
+    "b",
+    [
+      {
+        name: "fanout",
+        arguments: {
+          body: JSON.stringify([{ to: "pi:x", body: "fan-replay-1" }]),
+          op: "fan-replay1",
+        },
+      },
+    ],
+    60000,
   );
+  assert.ok(!out.tools.some((x) => x.name === "fanout"));
+  assert.equal(out.calls[0]?.code, -32602, "fanout refused");
+  assert.doesNotMatch(JSON.stringify(call("a", "inbox")), /fan-replay-1/);
 });
 
 // Disabled builtins drop out of the describe-derived catalogue, so
