@@ -65,13 +65,13 @@ e67eae750ec251cbad03cd4c88393dea41ccbb371276d8369fa0ff2cb221a4c3  ./evidence/web
 86229270f1a139c3152ff1e74566d4e5dce44e4ce6e30eb05b81fa284d0c4948  ./helper/prebuilt/attest-helper-darwin-arm64
 576b269b521678a8644998569959835b39dca154d6e60b24007c928e40a14be5  ./openspec/changes/phase1-core-extension-kernel/.openspec.yaml
 0ea5ad6acc3dcc6e7d0c05574a7e7cf9afbe6a76e185d88d0cc6825edb7b122a  ./openspec/changes/phase1-core-extension-kernel/README.md
-d6ea6dbfab0d2d38c78c43741ad430dc63b5faa3448d33bff04b38a737994ca6  ./openspec/changes/phase1-core-extension-kernel/design.md
+1e3a624ca064fafb91918c75a2d82e0e37e3ad84bf84dabc85aeb167843a0dab  ./openspec/changes/phase1-core-extension-kernel/design.md
 e089d3ead22a5c98fd70c3bad9aa639ff061430df6a52a7d997a89be915766ae  ./openspec/changes/phase1-core-extension-kernel/proposal.md
 e14fc75fa90b313ec98b98858b442a5dcfb16c03794977ea73bdd86f56e8bf3c  ./openspec/changes/phase1-core-extension-kernel/specs/adapter-extensions/spec.md
-68a3fbb0063a77ce50ed821f10c3c2873cd2e1d9823d44a3a6f0a1e9b77a5bca  ./openspec/changes/phase1-core-extension-kernel/specs/command-registry/spec.md
+daa573c5948184ef0d22241b9334a061205917c6848934e83c2cfbf19e940b53  ./openspec/changes/phase1-core-extension-kernel/specs/command-registry/spec.md
 f1bd8f36c7771eb73b433ab75b67e3acf7976600f50b13bd071cff4fb4d30c96  ./openspec/changes/phase1-core-extension-kernel/specs/extension-framework/spec.md
 f06a09cfe1d7f3c91cd15658ed2909f4dc7f2636b7b0fd741c128d3ad6ba3801  ./openspec/changes/phase1-core-extension-kernel/specs/harness-extensions/spec.md
-eedd26fa06314320555422cd1787aa10e852dd8161d8f23ee892e9641e1b6239  ./openspec/changes/phase1-core-extension-kernel/tasks.md
+7442dabc24e527d38b7a08d3cfa53f628caa921bfa649925db3981bf3590d653  ./openspec/changes/phase1-core-extension-kernel/tasks.md
 014171005b07dfcd1b15c7f55ff1a0ed0568dc0a445f60e410974d0a730e6ff4  ./openspec/changes/phase1-harness-extensions/tasks.md
 4ceb63229df97f3b32726739cbe0d99fd1a4a40967f339fcaef731afec2b59ae  ./openspec/config.yaml
 86940ffc60fd5c901d8c58c5c64d91798ac99c4208bdfc1c625200c18b2bf5a5  ./openspec/specs/adapter-extensions/spec.md
