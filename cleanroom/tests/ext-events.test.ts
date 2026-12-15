@@ -201,6 +201,39 @@ test("deliverCommitted survives uncopyable payload, later events deliver", () =>
   }
 });
 
+test("gate synthetic rejecting thenable: denied, rejection logged+swallowed", async () => {
+  clearEventsForTest();
+  const lines: string[] = [];
+  const original = process.stderr.write;
+  Object.defineProperty(process.stderr, "write", {
+    configurable: true,
+    value: (chunk: unknown) => {
+      lines.push(String(chunk));
+      return true;
+    },
+  });
+  try {
+    // Synthetic thenable: ignores the handlers and RETURNS a
+    // rejected promise (the F1 discarded-return hole). The gate
+    // is refused fail-closed; the rejection is logged, not fatal.
+    registerGate("builtin:t", "mail.before_send", () => ({
+      then: () => Promise.reject(new Error("synthetic boom")),
+    }));
+    assert.deepEqual(runGates("mail.before_send", { to: "claude:y" }), deny);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(
+      lines.join(""),
+      /"notify":"builtin:t".*"event":"mail\.before_send".*"error":"synthetic boom"/,
+    );
+  } finally {
+    Object.defineProperty(process.stderr, "write", {
+      configurable: true,
+      value: original,
+    });
+    clearEventsForTest();
+  }
+});
+
 test("notify async rejection is logged, delivery continues", async () => {
   clearEventsForTest();
   const lines: string[] = [];

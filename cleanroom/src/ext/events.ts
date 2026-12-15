@@ -119,11 +119,29 @@ export function runGates(
       return deny(g.owner);
     }
     if (thenFn !== undefined) {
-      // Thenable gate: deny, and swallow its rejection — an
-      // orphaned rejected promise would crash the process.
+      // Thenable gate: deny (fail-closed, like every other gate
+      // failure), and swallow its rejection — an orphaned rejected
+      // promise would crash the process. Capture the apply result
+      // too: a synthetic thenable may ignore the handlers and
+      // RETURN a rejected promise, which must not go unobserved.
       try {
-        if (typeof thenFn === "function")
-          Reflect.apply(thenFn, v, [undefined, () => undefined]);
+        if (typeof thenFn === "function") {
+          const ret: unknown = Reflect.apply(thenFn, v, [
+            undefined,
+            () => undefined,
+          ]);
+          if (
+            ret !== null &&
+            (typeof ret === "object" || typeof ret === "function")
+          ) {
+            const retThen: unknown = Reflect.get(ret, "then");
+            if (typeof retThen === "function")
+              Reflect.apply(retThen, ret, [
+                undefined,
+                (e: unknown) => logFault(g.owner, event, e),
+              ]);
+          }
+        }
       } catch {
         // Broken thenable: deny either way.
       }
