@@ -223,6 +223,7 @@ deba0e6f0d67785c690134debf9412a43f269fdeee227972fbc41cfe22a9cfa6  ./tests/frame.
 75ba280aa8eca5249fe1995deca62791714e862331f3f56aa59a703793d181ee  ./tests/heartbeat.test.ts
 cc79295bb2c6fbebc67b688f13e63201863447d363ac00372de589115844c83c  ./tests/host.test.ts
 1db2a206fa63899a286bf102a1fc90368c0e0c31610d001c70a5fc51f0789512  ./tests/identity.test.ts
+14663611996353e063af83936d0f19bd47a73a820028fb8dfc4c9c2b84873669  ./tests/kernel-only-inventory.test.ts
 8dfc7ebc027376dbf8e5fe3f4905b10960a94bbbb6a85502e6cbf86e94359c57  ./tests/live-policy.test.ts
 ed432e160a32886c7a3a954e8ad836634a401f802d91e444f398455260effba9  ./tests/logs.test.ts
 1f1c7a84b065c7a6976cb9b678cacfc090dce8f08c309f15cd20399dd8a9cf9f  ./tests/managed-workflow.test.ts
