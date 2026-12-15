@@ -37,7 +37,7 @@ export interface CommittedEvent {
 type NotifyHandler = (
   p: Readonly<Record<string, unknown>>,
   log: Log,
-) => void;
+) => unknown;
 type GateHandler = (p: Readonly<Record<string, string>>) => unknown;
 
 const notifyRegs: { owner: string; event: NotifyEvent; h: NotifyHandler }[] =
@@ -66,9 +66,9 @@ export function registerNotify<E extends NotifyEvent>(
   event: E,
   h: (p: Readonly<NotifyPayload[E]>, log: Log) => void,
 ): void {
-  registerNotifyRaw(owner, event, (p, log) => {
-    Reflect.apply(h, undefined, [p, log]);
-  });
+  registerNotifyRaw(owner, event, (p, log) =>
+    Reflect.apply(h, undefined, [p, log]),
+  );
 }
 
 export function registerGate(
@@ -153,7 +153,18 @@ export function deliverCommitted(events: readonly CommittedEvent[]): void {
     for (const r of notifyRegs) {
       if (r.event !== event) continue;
       try {
-        r.h(frozen, NOOP_LOG);
+        const ret: unknown = r.h(frozen, NOOP_LOG);
+        if (
+          ret !== null &&
+          (typeof ret === "object" || typeof ret === "function")
+        ) {
+          const thenFn: unknown = Reflect.get(ret, "then");
+          if (typeof thenFn === "function")
+            Reflect.apply(thenFn, ret, [
+              undefined,
+              (e: unknown) => logFault(r.owner, event, e),
+            ]);
+        }
       } catch (e) {
         logFault(r.owner, event, e);
       }

@@ -377,9 +377,7 @@ async function loadExternal(
     );
     stagedNotify.push({
       event,
-      h: (p, log) => {
-        Reflect.apply(h, undefined, [p, log]);
-      },
+      h: (p, log) => Reflect.apply(h, undefined, [p, log]),
     });
   };
   const api: ExtensionApi = {

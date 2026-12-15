@@ -131,6 +131,43 @@ test("notify delivery: load order, frozen payloads, swallowed throws logged", ()
   }
 });
 
+test("notify async rejection is logged, delivery continues", async () => {
+  clearEventsForTest();
+  const lines: string[] = [];
+  const original = process.stderr.write;
+  Object.defineProperty(process.stderr, "write", {
+    configurable: true,
+    value: (chunk: unknown) => {
+      lines.push(String(chunk));
+      return true;
+    },
+  });
+  try {
+    const seen: string[] = [];
+    registerNotify("nt-async", "mail.committed", async () => {
+      throw new Error("async boom");
+    });
+    registerNotify("nt-after", "mail.committed", () => {
+      seen.push("after");
+    });
+    deliverCommitted([
+      { event: "mail.committed", payload: { id: "m9", to: "claude:y" } },
+    ]);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(seen, ["after"]);
+    assert.match(
+      lines.join(""),
+      /"notify":"nt-async".*"event":"mail\.committed".*"error":"async boom"/,
+    );
+  } finally {
+    Object.defineProperty(process.stderr, "write", {
+      configurable: true,
+      value: original,
+    });
+    clearEventsForTest();
+  }
+});
+
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const NL = String.fromCharCode(10);
 
