@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { lab, ready, val } from "./util.ts";
+import { lab, parse, ready, val } from "./util.ts";
 import { command, hash } from "../src/common.ts";
 import { Hub, hub } from "../src/hub.ts";
 import { observe } from "../src/observation.ts";
@@ -43,7 +44,7 @@ const nap = (ms: number) =>
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 test("publish drift: trip clears source, held refuses, rebind reverts", async (t) => {
-  const { dir, root, child, issue, call, run } = lab("managed");
+  const { dir, root, child, issue, call, run, args } = lab("managed");
   const d = child("op", "daemon", "start");
   t.after(() => d.kill());
   await ready(d);
@@ -75,20 +76,45 @@ test("publish drift: trip clears source, held refuses, rebind reverts", async (t
   call("op", ...contentOn);
   call("view", "projection", "--follow", inc);
   let lastTicket = "";
-  const pub = (stats?: { events?: number; bytes?: number }) => {
-    nap(1050); // hub reserve: one ticket per grant per second
-    call("view", "projection", "--follow", inc); // refresh viewer lease
-    const ticket = val(call("adapter", "demand"), "ticket");
-    lastTicket = ticket;
-    return call(
-      "adapter",
-      "publish",
-      JSON.stringify({
-        ticket,
-        events: EVENTS,
-        ...(stats ? { stats } : {}),
-      }),
+  const publishRaw = (
+    ticket: string,
+    stats?: { events?: number; bytes?: number },
+  ) => {
+    const r = spawnSync(
+      process.execPath,
+      args(
+        "adapter",
+        "publish",
+        JSON.stringify({
+          ticket,
+          events: EVENTS,
+          ...(stats ? { stats } : {}),
+        }),
+      ),
+      { encoding: "utf8", timeout: 8000 },
     );
+    if (r.status === 0) {
+      assert.equal(r.stderr, "");
+      return { ok: true as const, body: parse(r.stdout) };
+    }
+    assert.equal(r.stdout, "");
+    assert.equal(r.status, 2, r.stderr);
+    return { ok: false as const, body: parse(r.stderr) };
+  };
+  const pub = (stats?: { events?: number; bytes?: number }) => {
+    for (let attempt = 0; ; attempt++) {
+      nap(1050); // hub reserve: one ticket per grant per second
+      call("view", "projection", "--follow", inc); // refresh viewer lease
+      const ticket = val(call("adapter", "demand"), "ticket");
+      lastTicket = ticket;
+      const r = publishRaw(ticket, stats);
+      if (r.ok) return r.body;
+      // Test timing only: the second CLI process (spawn+hello+attestation)
+      // can outlive hub's 1s ticket window; stale refusal is pre-sample.
+      // Re-demand a fresh ticket and retry publish ONCE on stale only.
+      assert.equal(r.body["error"], "stale content ticket");
+      assert.equal(attempt, 0, "stale content ticket persisted after retry");
+    }
   };
   // stats from a non-adapter session is refused (adapter check)
   run(
