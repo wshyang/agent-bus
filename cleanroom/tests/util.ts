@@ -1,9 +1,16 @@
 import { spawnSync, spawn } from "node:child_process";
-import { mkdtempSync, realpathSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { defs, registry } from "../src/registry.ts";
 // Spawned bus processes inherit this: allow running off the pinned
 // Linux/Node 24.22.3 runtime for cross-platform tests (see PORTING.md).
 process.env["AIRLOCK_ALLOW_UNPINNED_RUNTIME"] ??= "1";
@@ -17,28 +24,125 @@ export function val(o: ReturnType<typeof parse>, k = "id") {
 }
 // realpath: storage rejects roots whose path != realpath (e.g. macOS /tmp).
 export const temp = () => realpathSync(mkdtempSync(join(tmpdir(), "air-")));
+
+// 8.1 diagnostic derivation: every spawned-bus invocation made
+// through this harness records (test title, registry action, owner)
+// here — the title is the nearest preceding test("...") in the
+// caller test file, resolved from the call stack. Under
+// AIRLOCK_TEST_NO_EXTENSIONS=1, run() additionally records
+// refusals (kernel-only bus rejects the invocation). The signature
+// assert in no-extensions.test.ts compares the derived title set
+// (titles with a recorded refusal, or with a recorded invocation
+// of a non-kernel/absent action) against the measured diagnostic
+// failures. AIRLOCK_TEST_DIAG_LOG appends records as JSONL so the
+// cross-process diagnostic run can be aggregated by the assert.
+export interface DiagRecord {
+  title: string;
+  action: string;
+  owner: string;
+  refused: boolean;
+}
+export const diagRecords: DiagRecord[] = [];
+const ownerByAction = new Map(defs.map((d) => [d.action, d.owner]));
+const formToAction = registry.forms();
+const fileLines = new Map<string, string[]>();
+export function actionOwner(action: string): string {
+  return ownerByAction.get(action) ?? "absent";
+}
+export function actionOf(tokens: string[]): string {
+  const plain = tokens.filter((t) => !t.startsWith("-"));
+  const one = plain[0] ?? "",
+    second = plain[1] ?? "";
+  // Two-word form only for a plain continuation word (values such
+  // as ids, JSON payloads, or flag values never extend the form).
+  if (/^[a-z][a-z-]*$/.test(second)) {
+    const two = formToAction[one + " " + second];
+    if (two) return two;
+  }
+  return formToAction[one] ?? one;
+}
+function callerTitle(): string {
+  for (const frame of (new Error().stack ?? "").split("\n")) {
+    const m =
+      /\((.+):(\d+):\d+\)$/.exec(frame.trim()) ??
+      /^at (.+):(\d+):\d+$/.exec(frame.trim());
+    if (!m) continue;
+    const file = (m[1] ?? "").replace(/^file:\/\//, ""),
+      line = Number(m[2]);
+    if (!file.includes("/tests/") || file.endsWith("/tests/util.ts")) continue;
+    let lines = fileLines.get(file);
+    if (!lines) {
+      if (!existsSync(file)) continue;
+      lines = readFileSync(file, "utf8").split("\n");
+      fileLines.set(file, lines);
+    }
+    for (let i = Math.min(line, lines.length) - 1; i >= 0; i--) {
+      const t = /^\s*(?:test|it)\("([^"]*)"/.exec(lines[i] ?? "");
+      if (t) return t[1] ?? file;
+    }
+    // Caller frame is a top-level helper above the first test(:
+    // keep walking frames toward the test body that invoked it.
+  }
+  return "";
+}
+export function recordInvocation(tokens: string[], refused: boolean) {
+  const action = actionOf(tokens),
+    title = callerTitle();
+  if (!title || !action) return;
+  diagRecords.push({ title, action, owner: actionOwner(action), refused });
+  const log = process.env["AIRLOCK_TEST_DIAG_LOG"];
+  if (log)
+    appendFileSync(
+      log,
+      JSON.stringify({ title, action, owner: actionOwner(action), refused }) +
+        "\n",
+    );
+}
+// Titles whose diagnostic failure is explained by the registry:
+// a recorded unexpected refusal (kernel-only bus rejected an
+// invocation the test expected to succeed). Expected refusals
+// (status === exit) never derive.
+export function derivedFailureTitles(
+  records: readonly DiagRecord[] = diagRecords,
+): string[] {
+  const out = new Set<string>();
+  for (const r of records) if (r.refused) out.add(r.title);
+  return [...out].sort();
+}
+const REFUSAL = /unsupported|unknown command|unknown tool|not available/i;
 export function lab(mode = "standalone") {
   const dir = temp(),
     root = join(dir, "r"),
-    args = (p: string, ...a: string[]) => [
-      cli,
-      "--root",
-      root,
-      "--profile",
-      join(dir, p),
-      // Diagnostic harness knob (8.1): spawned buses run kernel-only.
-      ...(process.env["AIRLOCK_TEST_NO_EXTENSIONS"] === "1" &&
-      !a.includes("--no-extensions")
-        ? ["--no-extensions"]
-        : []),
-      ...a,
-    ];
+    args = (p: string, ...a: string[]) => {
+      recordInvocation(a, false);
+      return [
+        cli,
+        "--root",
+        root,
+        "--profile",
+        join(dir, p),
+        // Diagnostic harness knob (8.1): spawned buses run kernel-only.
+        ...(process.env["AIRLOCK_TEST_NO_EXTENSIONS"] === "1" &&
+        !a.includes("--no-extensions")
+          ? ["--no-extensions"]
+          : []),
+        ...a,
+      ];
+    };
   function run(p: string, a: string[], exit = 0, input = "") {
     const r = spawnSync(process.execPath, args(p, ...a), {
       encoding: "utf8",
       input,
       timeout: 8000,
     });
+    // Diagnostic (8.1): record kernel-only refusals before asserting,
+    // so the derived failure set can explain measured failures.
+    if (
+      process.env["AIRLOCK_TEST_NO_EXTENSIONS"] === "1" &&
+      r.status !== exit &&
+      REFUSAL.test((r.stderr ?? "") + (r.stdout ?? ""))
+    )
+      recordInvocation(a, true);
     assert.equal(r.status, exit, a.join(" ") + " " + r.stderr);
     assert.equal(exit ? r.stdout : r.stderr, "");
     return parse(exit ? r.stderr : r.stdout);
