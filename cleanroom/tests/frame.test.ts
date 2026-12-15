@@ -105,6 +105,39 @@ test("control and escape sequences never reach the frame", () => {
   assert.ok(frame.includes("red alert!") || frame.includes("紧急"));
 });
 
+test("hostile peer alias is stripped in board and locks frames", () => {
+  const hostile = makeSnapshot();
+  const alice = hostile.peers.find((p) => p.id === "pi:AAAA");
+  assert.ok(alice !== undefined);
+  alice.alias = "\x1b[2Jevil\u2028\u2066\u0007";
+  const board = renderFrame(hostile, { view: "board" }, 60, 24, clock);
+  assert.ok(!board.includes("\x1b"), "board ESC");
+  assert.ok(!board.includes("\u2028"), "board U+2028");
+  assert.ok(!board.includes("\u2066"), "board U+2066");
+  assert.ok(!board.includes("\u0007"), "board BEL");
+  assert.ok(board.includes("evil"), "board keeps visible alias text");
+  const locks = renderFrame(hostile, { view: "locks" }, 60, 12, clock);
+  assert.ok(!locks.includes("\x1b"), "locks ESC");
+  assert.ok(!locks.includes("\u2028"), "locks U+2028");
+  assert.ok(locks.includes("evil"), "locks keeps visible alias text");
+});
+
+test("sizes above dump bounds throw", () => {
+  assert.throws(
+    () => renderFrame(snap, { view: "board" }, DUMP_MAX_WIDTH + 1, 12, clock),
+    RangeError,
+  );
+  assert.throws(
+    () => renderFrame(snap, { view: "board" }, 40, DUMP_MAX_HEIGHT + 1, clock),
+    RangeError,
+  );
+});
+
+test("malformed snapshot is rejected before render", () => {
+  const bad = { ...snap, bogus: 1 };
+  assert.throws(() => renderFrame(bad, { view: "board" }, 60, 24, clock));
+});
+
 test("provenance markers shown; muted posts not hidden", () => {
   const frame = renderFrame(snap, { view: "board" }, 60, 24, clock);
   for (const marker of ["[attested]", "[unverified]", "[muted]", "[granted]"]) {

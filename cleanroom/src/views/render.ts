@@ -101,7 +101,7 @@ const ESCAPES =
   /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[P^_][^\x1b]*(?:\x1b\\)|\x1b[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]/g;
 // C0 (except tab, handled first), DEL, C1, and bidi controls.
 const CONTROLS =
-  /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+  /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u206f]/g;
 
 export function stripControls(value: string): string {
   return value
@@ -286,7 +286,7 @@ function displayRef(ref: string): string {
 
 function aliasOf(peers: PeerRow[], id: string): string {
   const peer = peers.find((p) => p.id === id);
-  return peer === undefined ? stripControls(id) : peer.alias;
+  return stripControls(peer === undefined ? id : peer.alias);
 }
 
 function stalls(peers: PeerRow[], now: number): number {
@@ -301,7 +301,7 @@ function boardLines(
   now: number,
   width: number,
 ): { lines: string[]; focusLine: number; focusItem: number; total: number } {
-  const filter = ui.filter ?? null;
+  const filter = ui.filter == null ? null : stripControls(ui.filter);
   const posts = snap.posts
     .filter((p) => filter === null || aliasOf(snap.peers, p.from) === filter)
     .slice()
@@ -407,7 +407,7 @@ function locksLines(
     const who =
       peer === undefined
         ? stripControls(leader.inc)
-        : `${stripControls(leader.inc)} (${peer.alias})`;
+        : `${stripControls(leader.inc)} (${stripControls(peer.alias)})`;
     lines.push(
       `Project Master: ${who} · epoch ${leader.epoch} · ${duration(now, leader.expires)}`,
     );
@@ -465,7 +465,8 @@ function tooSmallFrame(width: number, height: number): string {
  * Renders one frame. `width`/`height` are terminal cells; the result is
  * exactly `height` lines of exactly `width` cells joined by "\n" (no
  * trailing newline). Sizes below the 40x12 floor render the "too small"
- * frame. Non-positive or non-integer sizes are malformed and throw.
+ * frame. Non-positive or non-integer sizes throw, as do sizes above the
+ * dump bounds (240x100). Malformed snapshot/ui state throws (zod parse).
  */
 export function renderFrame(
   snap: Snapshot,
@@ -482,6 +483,13 @@ export function renderFrame(
   ) {
     throw new RangeError(`frame size must be positive integers, got ${width}x${height}`);
   }
+  if (width > DUMP_MAX_WIDTH || height > DUMP_MAX_HEIGHT) {
+    throw new RangeError(
+      `frame size exceeds dump bounds ${DUMP_MIN_WIDTH}-${DUMP_MAX_WIDTH}x${DUMP_MIN_HEIGHT}-${DUMP_MAX_HEIGHT}, got ${width}x${height}`,
+    );
+  }
+  snap = snapshot.parse(snap);
+  ui = uiState.parse(ui);
   if (width < FRAME_MIN_WIDTH || height < FRAME_MIN_HEIGHT) {
     return tooSmallFrame(width, height);
   }
