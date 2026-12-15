@@ -133,6 +133,7 @@ function provision(store: Store, c: Context): Data {
       model: "",
       desired: "",
       generation: 0,
+      hold: false,
     };
     s.peers.push(p);
   } else if (!view) p = resolve(s, a["session"] ?? "");
@@ -765,15 +766,18 @@ export function service(
           encoded,
           Number(terminal),
         );
-        db.prepare(
-          "INSERT INTO audit(project,actor,action,at,ref) VALUES(?,?,?,?,?)",
-        ).run(
-          who.project,
-          who.session || "operator",
-          k,
-          at,
-          typeof output["id"] === "string" ? output["id"] : hash(cmd.op),
-        );
+        // 4.4c: normal stats publishes are unaudited writes; only
+        // drift_hold outcomes (trip / held refusal) append audit.
+        if (!(k === "publish" && output["hold"] !== true))
+          db.prepare(
+            "INSERT INTO audit(project,actor,action,at,ref) VALUES(?,?,?,?,?)",
+          ).run(
+            who.project,
+            who.session || "operator",
+            output["hold"] === true ? "drift_hold" : k,
+            at,
+            typeof output["id"] === "string" ? output["id"] : hash(cmd.op),
+          );
         db.exec(
           "DELETE FROM audit WHERE seq<(SELECT MAX(seq)-9999 FROM audit)",
         );
@@ -812,6 +816,19 @@ export function service(
         changed = true;
         for (const key of retired) if (key) hub.revoke(key);
       }
+      // 4.4c held refusal on the read path (no stats): audit only.
+      if (k === "publish" && !write && output["hold"] === true)
+        transaction(db, () => {
+          db.prepare(
+            "INSERT INTO audit(project,actor,action,at,ref) VALUES(?,?,?,?,?)",
+          ).run(
+            who.project,
+            who.session || "operator",
+            "drift_hold",
+            at,
+            hash(cmd.op),
+          );
+        });
       return output;
     };
     const data =

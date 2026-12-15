@@ -43,6 +43,7 @@ export const peer = z.strictObject({
   model: text,
   desired: text,
   generation: time,
+  hold: z.boolean().default(false),
 });
 export type Peer = z.infer<typeof peer>;
 const kinds = z.enum([

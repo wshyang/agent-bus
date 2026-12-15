@@ -1,6 +1,6 @@
 import { hub } from "./hub.ts";
 import { z } from "zod";
-import { check, id, num, hash, name, type Data } from "./common.ts";
+import { bytes, check, id, num, hash, name, type Data } from "./common.ts";
 import { resolve, human, required, live, type Context } from "./domain.ts";
 const seen = new Map<string, { seq: number; at: number }>();
 export function observe(c: Context, root: string, events: Data[]): Data {
@@ -31,6 +31,7 @@ export function observe(c: Context, root: string, events: Data[]): Data {
     );
     p.source = src;
     p.grant = id();
+    p.hold = false; // 4.4c rebind is the only hold revert
     return { source: src, synthetic: true };
   }
   if (cmd.action === "demand" || cmd.action === "publish") {
@@ -39,8 +40,35 @@ export function observe(c: Context, root: string, events: Data[]): Data {
     if (cmd.action === "demand")
       return { ticket: hub.reserve(p.grant, now), profile: p.source || null };
     const q = z
-      .strictObject({ ticket: name, events: z.unknown() })
+      .strictObject({
+        ticket: name,
+        events: z.unknown(),
+        stats: z
+          .strictObject({
+            events: z.int().nonnegative().optional(),
+            bytes: z.int().nonnegative().optional(),
+          })
+          .optional(),
+      })
       .parse(JSON.parse(a["body"] ?? ""));
+    // 4.4c held peers refuse fail-closed pre-put (no throw: the
+    // refusal must persist with the snapshot in the write txn).
+    if (p.hold) return { accepted: false, hold: true, error: "drift hold" };
+    if (q.stats) {
+      const len = Array.isArray(q.events) ? q.events.length : -1,
+        size = bytes(JSON.stringify(q.events) ?? ""),
+        bad =
+          (q.stats.events !== undefined && q.stats.events !== len) ||
+          (q.stats.bytes !== undefined && q.stats.bytes !== size);
+      if (hub.drift(p.grant, bad)) {
+        const old = p.grant;
+        p.hold = true;
+        p.source = "";
+        p.grant = "";
+        hub.revoke(old);
+        return { accepted: false, hold: true, error: "drift hold" };
+      }
+    }
     hub.put(p.grant, q.ticket, now, q.events);
     return { accepted: true };
   }

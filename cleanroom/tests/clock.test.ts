@@ -42,6 +42,7 @@ function peer(id: string, inc: string, alias: string): Peer {
     model: "",
     desired: "",
     generation: 0,
+    hold: false,
   };
 }
 let seq = 0;

@@ -38,6 +38,7 @@ type State = {
   ticket: string;
   last: number;
   events: z.infer<typeof event>[];
+  drift: boolean[];
 };
 export class Hub {
   sources = new Map<string, State>();
@@ -53,11 +54,23 @@ export class Hub {
       ticket: "",
       last: -Infinity,
       events: [],
+      drift: [],
     });
   }
   revoke(k: string) {
     this.sources.delete(k);
     this.waiters.delete(k);
+  }
+  // 4.4c drift window: per-grant ring of the last 500 stats samples
+  // (true = published stats mismatched observed). Judge only at
+  // >=50 samples; trip iff mismatches/window > 1% strictly.
+  drift(k: string, bad: boolean) {
+    const s = this.sources.get(k);
+    if (!s) return false;
+    s.drift.push(bad);
+    if (s.drift.length > 500) s.drift.shift();
+    const bads = s.drift.reduce((n, b) => n + (b ? 1 : 0), 0);
+    return s.drift.length >= 50 && bads / s.drift.length > 0.01;
   }
   expire(now: number) {
     for (const [k, v] of this.sources)
