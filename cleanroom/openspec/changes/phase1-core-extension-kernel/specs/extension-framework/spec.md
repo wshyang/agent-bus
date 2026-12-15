@@ -41,13 +41,7 @@ The factory MAY be asynchronous, subject to a cooperative registration timeout o
 #### Scenario: Factory outlives the deadline
 - **WHEN** an external fixture's async factory yields to the event loop, has not settled within the load deadline, and later tries to register
 - **THEN** the extension is dropped and reported, its staged registrations are discarded, the late registration throws, and every other extension and the kernel work in both modes
-
-### Requirement: Extension deadline does not preempt blocking factories or module import
-A factory that blocks the event loop without yielding SHALL NOT be preempted by the deadline — the deadline timer cannot fire while it blocks, startup stalls, and it may register despite exceeding the deadline in wall-clock terms. The preceding module import/evaluation SHALL NOT be covered by the deadline at all (the staged file-size cap bounds bytes, not evaluation time).
-
-#### Scenario: Blocking factory and module import precede the deadline
-- **WHEN** a factory blocks the event loop without yielding past the deadline, or module import/evaluation runs before the factory call
-- **THEN** the factory is not preempted by this deadline (the timer cannot fire while it blocks, startup stalls, and it may register despite exceeding the deadline in wall-clock terms), and module import/evaluation is not covered by this deadline (the staged file-size cap bounds bytes, not evaluation time)
+- **AND** a factory that blocks the event loop without yielding is not preempted by this deadline (the timer cannot fire while it blocks, startup stalls, and it may register despite exceeding the deadline in wall-clock terms), and module import/evaluation before the factory call is not covered by this deadline (the staged file-size cap bounds bytes, not evaluation time)
 
 ### Requirement: Handlers are synchronous and see no raw state
 A command handler SHALL run synchronously inside the kernel transaction. It SHALL receive the authenticated caller, the mode, an injected clock and id source, a deep-frozen redacted snapshot, and only the write operations its manifest capabilities allow. Handlers SHALL NOT receive the database handle, the raw project state, other extensions' state, bindings, tokens, receipts or the operator credential. A handler that returns a promise or thenable SHALL be treated as an extension fault.
