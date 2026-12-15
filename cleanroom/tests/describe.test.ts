@@ -71,3 +71,47 @@ test("mapArgv maps external positionals and flags from the catalogue", () => {
     /unsupported flag/,
   );
 });
+
+// Slice G: managed mapArgv parity with standalone parse() —
+// R12 dash-leading separate-token values refused, boolean flags
+// must be exactly "true", internal fields (tokenHash) refused
+// as flags and never positional-filled. Same argv accepted or
+// refused by both surfaces.
+test("mapArgv parity with standalone parse (slice G)", () => {
+  const cat = catalogueFor("session");
+  const bothThrow = (argv: string[], re: RegExp) => {
+    assert.throws(() => parse(argv), re, "parse: " + argv.join(" "));
+    assert.throws(() => mapArgv(argv, cat), re, "mapArgv: " + argv.join(" "));
+  };
+  // Reviewer case: --subject would swallow --priority as its value.
+  bothThrow(
+    ["send", "--to", "pi:b", "--body", "hi", "--subject", "--priority", "urgent"],
+    /missing option/,
+  );
+  bothThrow(["send", "--to", "pi:b", "--body", "hi", "--limit", "-5"], /missing option/);
+  // Internal field as a flag.
+  bothThrow(
+    [
+      "register", "--session", "s", "--pid", "1", "--project", "p",
+      "--role", "r", "--vendor", "v", "--alias", "a", "--tokenHash", "x",
+    ],
+    /unsupported flag tokenHash/,
+  );
+  // Boolean flag with a non-"true" inline value.
+  bothThrow(
+    ["send", "--to", "pi:b", "--body", "hi", "--allow-offline=false"],
+    /missing option/,
+  );
+  // Bare positional token never fills the internal tokenHash slot;
+  // it lands on the next non-internal field (model).
+  const reg = mapArgv(
+    ["register", "s", "1", "p", "r", "v", "a", "true", "MODELX"],
+    cat,
+  );
+  assert.ok(reg);
+  assert.equal(reg.cmd.args["tokenHash"], undefined);
+  assert.equal(reg.cmd.args["model"], "MODELX");
+  // Happy path parity: same argv maps to the same args both ways.
+  const argv = ["send", "@b", "hi", "--kind", "notice"];
+  assert.deepEqual(mapArgv(argv, cat)?.cmd.args, parse(argv).cmd.args);
+});

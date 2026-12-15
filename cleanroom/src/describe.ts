@@ -14,6 +14,7 @@ export type Described = {
   action: string;
   positional: string[];
   flags: string[];
+  internal?: readonly string[] | undefined;
   access: "read" | "write";
   tool?: string | undefined;
 };
@@ -28,6 +29,7 @@ export const describedCatalogue = z.strictObject({
       action: z.string(),
       positional: z.array(z.string()),
       flags: z.array(z.string()),
+      internal: z.array(z.string()).optional(),
       access: z.enum(["read", "write"]),
       tool: z.string().optional(),
     }),
@@ -41,6 +43,7 @@ export function catalogueFor(kind: Kind): Described[] {
       action: d.action,
       positional: [...d.positional],
       flags: [...(d.flags ?? [])],
+      ...(d.internal ? { internal: [...d.internal] } : {}),
       // Tier2#4: cached load-time classification; discovery never
       // executes access callbacks.
       access: registry.discoveryAccess(d),
@@ -113,12 +116,19 @@ export function mapArgv(
     const [k = "", ...rest] = x.slice(2).split("=");
     name.parse(k);
     check(!Object.hasOwn(opts, k), "duplicate option");
+    // Slice G parity with standalone parse(): boolean flags must
+    // be exactly "true"; dash-leading separate-token values are
+    // refused as missing (R12 strict, no inline-`=` exception
+    // needed since inline values bypass this check).
+    const isBool = BOOL_FLAGS.includes(k) || def.flags.includes(k);
     let v: string | undefined;
     if (rest.length) v = rest.join("=");
-    else if (BOOL_FLAGS.includes(k)) v = "true";
-    else if (def.flags.includes(k)) v = "true";
+    else if (isBool) v = "true";
     else v = argv[++i];
     check(v, "missing option");
+    check(!isBool || v === "true", "missing option");
+    if (!rest.length && !isBool)
+      check(!(v.startsWith("-") && v.length > 1), "missing option");
     opts[k] = v;
   }
   function take(k: string) {
@@ -132,13 +142,24 @@ export function mapArgv(
     op = take("op") ?? id();
   take("json");
   const noExtensions = take("no-extensions") === "true";
+  // Internal fields (def.internal, today tokenHash/proofHash —
+  // unioned fail-closed like parse()'s hardcode) are never CLI
+  // flags or positional fills, managed or standalone.
+  const internal = new Set([
+    ...(def.internal ?? []),
+    "tokenHash",
+    "proofHash",
+  ]);
   for (const k of Object.keys(opts))
     check(
-      def.positional.includes(k) || def.flags.includes(k),
+      (def.positional.includes(k) || def.flags.includes(k)) &&
+        !internal.has(k),
       "unsupported flag " + k,
     );
   for (const v of pos.slice(consumed)) {
-    const field = def.positional.find((f) => !Object.hasOwn(opts, f));
+    const field = def.positional.find(
+      (f) => !internal.has(f) && !Object.hasOwn(opts, f),
+    );
     check(field, "unexpected argument");
     opts[field ?? ""] = v;
   }
