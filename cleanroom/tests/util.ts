@@ -25,17 +25,19 @@ export function val(o: ReturnType<typeof parse>, k = "id") {
 // realpath: storage rejects roots whose path != realpath (e.g. macOS /tmp).
 export const temp = () => realpathSync(mkdtempSync(join(tmpdir(), "air-")));
 
-// 8.1 diagnostic derivation: every spawned-bus invocation made
-// through this harness records (test title, registry action, owner)
-// here — the title is the nearest preceding test("...") in the
-// caller test file, resolved from the call stack. Under
+// 8.1 diagnostic recording: every spawned-bus invocation made
+// through this harness records {title, action, owner, refused}.
+// The title is resolved from the TestContext stack frame (the
+// test callback line -> nearest preceding test("...")). Under
 // AIRLOCK_TEST_NO_EXTENSIONS=1, run() additionally records
-// refusals (kernel-only bus rejects the invocation). The signature
-// assert in no-extensions.test.ts compares the derived title set
-// (titles with a recorded refusal, or with a recorded invocation
-// of a non-kernel/absent action) against the measured diagnostic
-// failures. AIRLOCK_TEST_DIAG_LOG appends records as JSONL so the
-// cross-process diagnostic run can be aggregated by the assert.
+// unexpected refusals (kernel-only bus rejects an invocation the
+// test expected to succeed). Derivation (derivedFailureTitles)
+// is REFUSAL-RECORD-BASED ONLY: it keys on `refused` alone;
+// action/owner are recorded for diagnosis and unused by it. The
+// signature assert in no-extensions.test.ts compares derived
+// titles (+ categorized exceptions) against measured diagnostic
+// failures. AIRLOCK_TEST_DIAG_LOG appends records as JSONL so
+// the cross-process diagnostic run can be aggregated.
 export interface DiagRecord {
   title: string;
   action: string;
@@ -118,10 +120,11 @@ export function recordInvocation(tokens: string[], refused: boolean) {
         "\n",
     );
 }
-// Titles whose diagnostic failure is explained by the registry:
-// a recorded unexpected refusal (kernel-only bus rejected an
-// invocation the test expected to succeed). Expected refusals
-// (status === exit) never derive.
+// Titles whose diagnostic failure is explained by a recorded
+// unexpected refusal (kernel-only bus rejected an invocation
+// the test expected to succeed). Expected refusals
+// (status === exit) never derive. action/owner fields on the
+// records are diagnostic only and play no part here.
 export function derivedFailureTitles(
   records: readonly DiagRecord[] = diagRecords,
 ): string[] {

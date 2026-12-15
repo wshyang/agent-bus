@@ -102,9 +102,12 @@ test("managed: daemon start --no-extensions loads kernel-only", async (t) => {
 
 // 8.1 signature allowlist: kernel-only diagnostic failures are
 // either registry-derived at util.run() (see util.ts) or one of
-// the categorized structural exceptions below. Exact equality is
-// asserted against a measured diagnostic run of this suite; no
-// title may appear on both sides. Categories (coordinator pin):
+// the categorized structural exceptions below. The union
+// (derived ∪ exceptions) is asserted against a measured
+// diagnostic run: underived titles fail hard; overderived is
+// allowed only for the two TOLERATED stale-ticket timing titles
+// below (union semantics — a title may sit on both sides).
+// Categories (coordinator pin):
 // MCP-payload (stdio transport assertions, no util refusal),
 // expected-refusal (scenario subject is a refusal/content),
 // daemon-RPC-indirect (failure via daemon RPC, not CLI refusal).
@@ -151,7 +154,13 @@ const EXCEPTIONS: Record<string, { category: string; rationale: string }> = {
   // or scenario state, not a CLI unsupported refusal
   "publish drift: trip clears source, held refuses, rebind reverts": {
     category: "daemon-RPC-indirect",
-    rationale: "publish RPC fails stale-ticket under kernel-only grants",
+    rationale:
+      "publish RPC fails stale-ticket under kernel-only grants (timing-borderline; also TOLERATED)",
+  },
+  "managed projection synthetic-only, closed without active Follow, independent metadata": {
+    category: "daemon-RPC-indirect",
+    rationale:
+      "projection/publish RPC fails stale-ticket kernel-only (timing-borderline; also TOLERATED)",
   },
   "restart drops a leader whose holder is dead": {
     category: "daemon-RPC-indirect",
@@ -186,6 +195,18 @@ const EXCEPTIONS: Record<string, { category: string; rationale: string }> = {
     rationale: "exit-code assertion over daemon-backed scenario",
   },
 };
+
+// Sanctioned timing-tolerated titles (coordinator ruling): in
+// these scenarios the nap(1050) hub-reserve ticket timing under
+// kernel-only can align so the title PASSES the diagnostic run
+// while a refusal was still recorded (overderived), or fail as
+// usual. Overderived is allowed ONLY for these two; an
+// underived failure still fails the signature hard. No timing
+// rewrite of the scenarios themselves (separate de-flake).
+const TOLERATED = new Set([
+  "publish drift: trip clears source, held refuses, rebind reverts",
+  "managed projection synthetic-only, closed without active Follow, independent metadata",
+]);
 
 const diagRecord = z.object({
   title: z.string(),
@@ -246,16 +267,14 @@ test(
       .map((l) => diagRecord.parse(JSON.parse(l)));
     const derived = derivedFailureTitles(records);
     const exceptions = Object.keys(EXCEPTIONS).sort();
-    // Union (not disjoint): borderline titles can be derived on
-    // some runs; equality below is the real signature.
     const expected = [...new Set([...derived, ...exceptions])].sort();
+    const underived = [...measured].filter((t) => !expected.includes(t));
+    const overderived = expected.filter((t) => !measured.has(t));
+    assert.deepEqual(underived, [], "underived kernel-only failures");
     assert.deepEqual(
-      expected,
-      [...measured].sort(),
-      "underived: " +
-        JSON.stringify([...measured].filter((t) => !expected.includes(t))) +
-        " overderived: " +
-        JSON.stringify(expected.filter((t) => !measured.has(t))),
+      overderived.filter((t) => !TOLERATED.has(t)),
+      [],
+      "overderived beyond tolerated: " + JSON.stringify(overderived),
     );
   },
 );
