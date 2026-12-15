@@ -158,8 +158,33 @@ test("extensions front door + status, standalone then managed", async (t) => {
     { name: "good.ext", digest: src.pin },
   ]);
 
-  // Enable by plain name resolves the unique staged pin.
-  const enabled = call("op", "extensions", "enable", "good.ext");
+  // Slice 38: enable requires an explicit name@<sha256> pin. Plain
+  // auto-pick of the unique staged pin is refused fail-closed, as is
+  // a pin that is not a staged digest; settings stay untouched.
+  const refusal = run("op", ["extensions", "enable", "good.ext"], 2);
+  assert.match(JSON.stringify(refusal), /pin required/);
+  const wrongPin = run(
+    "op",
+    ["extensions", "enable", `good.ext@${"0".repeat(64)}`],
+    2,
+  );
+  assert.match(JSON.stringify(wrongPin), /not staged/);
+  const listedAfter = call("op", "extensions", "list");
+  const listedEntries = z
+    .object({ name: z.string().optional() })
+    .array()
+    .parse(listedAfter["entries"]);
+  assert.ok(
+    !listedEntries.some((e) => e.name === "good.ext"),
+    "refused enables must not write settings",
+  );
+  // Explicit pin enables.
+  const enabled = call(
+    "op",
+    "extensions",
+    "enable",
+    `good.ext@${src.pin}`,
+  );
   assert.equal(enabled["enabled"], true);
   assert.equal(enabled["digest"], src.pin);
   assert.match(String(enabled["note"]), /next daemon start/);
@@ -259,7 +284,7 @@ test("extensions front door + status, standalone then managed", async (t) => {
   const mlab = lab("managed");
   // Stage + enable before daemon start: the worker loads at start.
   mlab.call("op", "extensions", "stage", msrc.dir);
-  mlab.call("op", "extensions", "enable", "good.ext");
+  mlab.call("op", "extensions", "enable", `good.ext@${msrc.pin}`);
   const d = mlab.child("op", "daemon", "start");
   t.after(() => d.kill());
   await ready(d);

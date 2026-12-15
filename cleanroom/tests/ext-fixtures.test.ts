@@ -133,7 +133,12 @@ async function scenario(
     const staged = call("op", "extensions", "stage", fixtureDir(name));
     assert.equal(staged["name"], name);
     assert.equal(staged["digest"], pinOf(name));
-    assert.equal(call("op", "extensions", "enable", name)["enabled"], true);
+    assert.equal(
+      call("op", "extensions", "enable", `${name}@${pinOf(name)}`)[
+        "enabled"
+      ],
+      true,
+    );
   }
   // Hand-place the invalid-manifest fixtures, then pin everything
   // not already enabled by appending to settings.json directly.
@@ -263,7 +268,12 @@ test("ext digest mutation after enable skips next load (standalone)", async () =
   const staged = call("op", "extensions", "stage", fixtureDir("ext-hello"));
   assert.equal(staged["name"], "ext-hello");
   assert.equal(staged["digest"], pinOf("ext-hello"));
-  assert.equal(call("op", "extensions", "enable", "ext-hello")["enabled"], true);
+  assert.equal(
+    call("op", "extensions", "enable", `ext-hello@${pinOf("ext-hello")}`)[
+      "enabled"
+    ],
+    true,
+  );
   issue("a", "pi:a");
   assert.equal(call("a", "ext-hello.note", "before-flip")["saved"], true);
 

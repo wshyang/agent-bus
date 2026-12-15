@@ -102,7 +102,8 @@ function extensionsGroup(k: string, a: Record<string, string>): Data {
     const r = stageExternal(a["path"] ?? "", home);
     return { name: r.name, digest: r.digest, path: r.path };
   }
-  // enable | disable <target>: builtin:<name> or <name>[@<sha256>].
+  // enable | disable <target>: builtin:<name> or <name>[@<sha256>];
+  // external enable requires the pin (see below).
   const target = a["target"] ?? "";
   const enabled = k === "extensions.enable";
   const entries = readSettingsEntries(home);
@@ -127,12 +128,19 @@ function extensionsGroup(k: string, a: Record<string, string>): Data {
     writeSettingsEntries(home, kept);
     return { name, kind: "external", enabled, changed: kept.length !== entries.length, note: EXT_NOTE };
   }
-  let pin = pinned?.[2] ?? "";
-  if (!pin) {
-    const pins = stagedPins(home, name);
-    check(pins.length === 1, "pin required: stage the extension or pass name@<sha256>");
-    pin = pins[0] ?? "";
-  }
+  // Slice 38: enabling an external requires the operator to pass the
+  // exact staged digest, name@<sha256> (printed by stage/inspect).
+  // No auto-pick of a staged pin, and a pin that is not a staged
+  // digest for this name is refused — fail closed in both cases.
+  check(
+    pinned,
+    "pin required: enable with name@<sha256> (digest from extensions stage/inspect output)",
+  );
+  const pin = pinned?.[2] ?? "";
+  check(
+    stagedPins(home, name).includes(pin),
+    "pin not staged: stage the extension first, then enable name@<sha256>",
+  );
   const kept = entries.filter((e) => !isForName(e));
   kept.push(`${name}@${pin}`);
   writeSettingsEntries(home, kept);
