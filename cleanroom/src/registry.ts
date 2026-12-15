@@ -974,12 +974,24 @@ function resolveAccess(def: CommandDef, args: Args): Access {
 function freezeDef(d: CommandDef): CommandDef {
   const scopes: Partial<Record<Kind, ScopeGrant>> = Object.create(null);
   for (const k of ["owner", "session", "adapter", "view"] as const) {
+    // Own keys only: a grant inherited from a polluted prototype
+    // (pollution present before freezeDef runs) must not be baked
+    // in as an own grant.
+    if (!Object.hasOwn(d.scopes, k)) continue;
     const v = d.scopes[k];
     if (v !== undefined) scopes[k] = v;
   }
+  // Modes copy: own keys only onto a null-prototype object, so a
+  // polluted prototype can neither supply nor mask mode flags.
+  // (Spread already copies own values; this also seals the result's
+  // prototype, mirroring scopes.)
+  const modes: Modes = Object.create(null);
+  if (Object.hasOwn(d.modes, "standalone"))
+    modes.standalone = d.modes.standalone;
+  if (Object.hasOwn(d.modes, "managed")) modes.managed = d.modes.managed;
   return {
     ...d,
-    modes: Object.freeze({ ...d.modes }),
+    modes: Object.freeze(modes),
     scopes: Object.freeze(scopes),
   };
 }

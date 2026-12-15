@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
 import {
+  createRegistry,
   freezeRegistry,
   installRegistry,
   registry,
@@ -70,6 +71,43 @@ test("installRegistry hardens external defs", () => {
     assert.equal(registry.permitsScope("probe.evil", "view", {}), false);
     assert.equal(registry.permitsScope("probe.evil", "session", {}), true);
   } finally {
+    clean();
+  }
+});
+
+test("pollution present BEFORE freezeDef cannot bake in as own grant", () => {
+  pollute();
+  Object.defineProperty(Object.prototype, "managed", {
+    value: false,
+    configurable: true,
+  });
+  try {
+    const reg = createRegistry([
+      {
+        action: "probe.polluted",
+        owner: "extprobe",
+        args: z.strictObject({}),
+        positional: [],
+        access: "read",
+        modes: { standalone: true, managed: true },
+        scopes: { session: "read-form" },
+      },
+    ]);
+    const d = reg.get("probe.polluted");
+    assert.ok(d);
+    // Polluted inherited "view=full" was present when freezeDef ran:
+    // it must not have been copied as an own scopes grant.
+    assert.equal(Object.hasOwn(d.scopes, "view"), false);
+    assert.equal(d.scopes.view, undefined);
+    assert.equal(reg.permitsScope("probe.polluted", "view", {}), false);
+    // Legit own grants and modes unchanged under pollution.
+    assert.equal(reg.permitsScope("probe.polluted", "session", {}), true);
+    assert.equal(Object.getPrototypeOf(d.modes), null);
+    assert.equal(Object.isFrozen(d.modes), true);
+    assert.equal(d.modes.managed, true);
+    assert.equal(reg.permitsMode("probe.polluted", "managed", {}), true);
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "managed");
     clean();
   }
 });
