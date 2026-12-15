@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -433,4 +433,52 @@ test("pinned-form disable evicts describe/MCP/CLI surfaces (pin38)", () => {
     JSON.stringify(sendRefused),
     /unsupported operation or disabled profile/,
   );
+});
+
+// Tier2#5: concurrent operator settings edits (disable one pin +
+// enable another) must not silently revert each other. The whole
+// read-modify-write runs under dirLock(home) in
+// updateSettingsEntries; launched truly concurrently per round,
+// both changes must survive in the final file (or a clean refusal
+// — never a silent revert of an accepted write).
+test("settings RMW race: concurrent disable+enable both survive", async () => {
+  const home = freshHome();
+  const { args, issue } = lab("standalone");
+  issue("a", "pi:x");
+  const settings = () =>
+    z
+      .object({ extensions: z.array(z.string()) })
+      .parse(JSON.parse(readFileSync(join(home, "settings.json"), "utf8")))
+      .extensions;
+  const cliAsync = (p: string, ...a: string[]) =>
+    new Promise<{ code: number | null; err: string }>((resolvePromise, reject) => {
+      const ch = spawn(process.execPath, args(p, ...a), { stdio: "pipe" });
+      let err = "";
+      ch.stderr.on("data", (d) => (err += d));
+      ch.on("error", reject);
+      ch.on("close", (code) => resolvePromise({ code, err }));
+    });
+  for (let round = 0; round < 6; round++) {
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({ extensions: ["+builtin:usage", "-builtin:views"] }),
+      { mode: 0o600 },
+    );
+    const [r1, r2] = await Promise.all([
+      cliAsync("op", "extensions", "disable", "builtin:usage"),
+      cliAsync("op", "extensions", "enable", "builtin:views"),
+    ]);
+    assert.equal(r1.code, 0, r1.err);
+    assert.equal(r2.code, 0, r2.err);
+    const after = settings();
+    assert.ok(
+      after.includes("-builtin:usage"),
+      `round ${round}: disable silently reverted: ${after}`,
+    );
+    assert.ok(
+      after.includes("+builtin:views"),
+      `round ${round}: enable silently reverted: ${after}`,
+    );
+    assert.equal(after.length, 2, `round ${round}: ${after}`);
+  }
 });

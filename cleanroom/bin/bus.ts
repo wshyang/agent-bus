@@ -36,7 +36,7 @@ import {
   stageExternal,
   stagedExternals,
   stagedPins,
-  writeSettingsEntries,
+  updateSettingsEntries,
 } from "../src/ext/load.ts";
 process.umask(0o077);
 const entry = realpathSync(fileURLToPath(import.meta.url));
@@ -106,45 +106,52 @@ function extensionsGroup(k: string, a: Record<string, string>): Data {
   // external enable requires the pin (see below).
   const target = a["target"] ?? "";
   const enabled = k === "extensions.enable";
-  const entries = readSettingsEntries(home);
-  const builtin = /^builtin:([a-z][a-z0-9-]*)$/.exec(target);
-  if (builtin) {
-    const name = `builtin:${builtin[1]}`;
-    const kept = entries.filter(
-      (e) => e !== `+${name}` && e !== `-${name}`,
+  // Tier2#5: entire settings RMW serialized under dirLock(home)
+  // via updateSettingsEntries — no silent revert of unrelated
+  // concurrent pin changes. Checks that throw write nothing.
+  let out: Data | undefined;
+  updateSettingsEntries(home, (entries) => {
+    const builtin = /^builtin:([a-z][a-z0-9-]*)$/.exec(target);
+    if (builtin) {
+      const name = `builtin:${builtin[1]}`;
+      const kept = entries.filter(
+        (e) => e !== `+${name}` && e !== `-${name}`,
+      );
+      kept.push(`${enabled ? "+" : "-"}${name}`);
+      out = { name, kind: "builtin", enabled, changed: kept.length !== entries.length || kept.some((e, i) => entries[i] !== e), note: EXT_NOTE };
+      return kept;
+    }
+    const pinned = /^([a-z][a-z0-9.-]*)@([0-9a-f]{64})$/.exec(target);
+    const plain = /^([a-z][a-z0-9.-]*)$/.exec(target);
+    check(pinned || plain, "invalid extension target");
+    const name = (pinned ?? plain)?.[1] ?? "";
+    const isForName = (e: string) =>
+      e === name || e.startsWith(`${name}@`);
+    if (!enabled) {
+      const kept = entries.filter((e) => !isForName(e));
+      out = { name, kind: "external", enabled, changed: kept.length !== entries.length, note: EXT_NOTE };
+      return kept;
+    }
+    // Slice 38: enabling an external requires the operator to pass the
+    // exact staged digest, name@<sha256> (printed by stage/inspect).
+    // No auto-pick of a staged pin, and a pin that is not a staged
+    // digest for this name is refused — fail closed in both cases.
+    check(
+      pinned,
+      "pin required: enable with name@<sha256> (digest from extensions stage/inspect output)",
     );
-    kept.push(`${enabled ? "+" : "-"}${name}`);
-    writeSettingsEntries(home, kept);
-    return { name, kind: "builtin", enabled, changed: kept.length !== entries.length || kept.some((e, i) => entries[i] !== e), note: EXT_NOTE };
-  }
-  const pinned = /^([a-z][a-z0-9.-]*)@([0-9a-f]{64})$/.exec(target);
-  const plain = /^([a-z][a-z0-9.-]*)$/.exec(target);
-  check(pinned || plain, "invalid extension target");
-  const name = (pinned ?? plain)?.[1] ?? "";
-  const isForName = (e: string) =>
-    e === name || e.startsWith(`${name}@`);
-  if (!enabled) {
+    const pin = pinned?.[2] ?? "";
+    check(
+      stagedPins(home, name).includes(pin),
+      "pin not staged: stage the extension first, then enable name@<sha256>",
+    );
     const kept = entries.filter((e) => !isForName(e));
-    writeSettingsEntries(home, kept);
-    return { name, kind: "external", enabled, changed: kept.length !== entries.length, note: EXT_NOTE };
-  }
-  // Slice 38: enabling an external requires the operator to pass the
-  // exact staged digest, name@<sha256> (printed by stage/inspect).
-  // No auto-pick of a staged pin, and a pin that is not a staged
-  // digest for this name is refused — fail closed in both cases.
-  check(
-    pinned,
-    "pin required: enable with name@<sha256> (digest from extensions stage/inspect output)",
-  );
-  const pin = pinned?.[2] ?? "";
-  check(
-    stagedPins(home, name).includes(pin),
-    "pin not staged: stage the extension first, then enable name@<sha256>",
-  );
-  const kept = entries.filter((e) => !isForName(e));
-  kept.push(`${name}@${pin}`);
-  writeSettingsEntries(home, kept);
-  return { name, kind: "external", enabled, digest: pin, changed: true, note: EXT_NOTE };
+    kept.push(`${name}@${pin}`);
+    out = { name, kind: "external", enabled, digest: pin, changed: true, note: EXT_NOTE };
+    return kept;
+  });
+  check(out, "settings update failed");
+  return out;
 }
 async function body() {
   const parts: Buffer[] = [];

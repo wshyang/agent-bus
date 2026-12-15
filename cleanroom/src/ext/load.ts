@@ -23,6 +23,7 @@ import { z } from "zod";
 import {
   check,
   digest,
+  dirLock,
   fail,
   Fault,
   hash,
@@ -766,6 +767,27 @@ export function writeSettingsEntries(
     flag: "wx",
   });
   renameSync(tmp, join(home, "settings.json"));
+}
+
+// Serialized settings read-modify-write (tier2#5): the whole
+// read -> mutate -> write span runs under dirLock(home) (flock on
+// the home dir fd; sibling mkdir lockdir elsewhere), reusing the
+// storage root-lock discipline. Concurrent operator processes
+// can no longer read the same old file and silently revert each
+// other's unrelated pin changes. A throwing mutate writes nothing.
+export function updateSettingsEntries(
+  home: string,
+  mutate: (entries: string[]) => string[],
+): string[] {
+  homeWritable(home);
+  const release = dirLock(home, true);
+  try {
+    const next = mutate([...readSettingsEntries(home)]);
+    writeSettingsEntries(home, next);
+    return next;
+  } finally {
+    release();
+  }
 }
 
 export type StagedInfo = {

@@ -54,6 +54,12 @@ test("out of tree native pull witness and generation retirement", async (t) => {
   chmodSync(path + "/main.ts", 0o600);
   writeFileSync(path + "/main.ts", "throw Error()");
   extension([...run.slice(0, -1), dir + "/ad2"], event("heartbeat"), 2);
+  // Demand parse-order: a failed demand RPC (retired adapter gen)
+  // surfaces the actual RPC error, not a generic schema error
+  // from parsing the missing ticket first.
+  const refused = extension(run, event("sample"), 2);
+  assert.match(JSON.stringify(refused), /denied/);
+  assert.doesNotMatch(JSON.stringify(refused), /schema/);
 });
 test("grant outside the catalogue is refused", () => {
   // "claim" is in the registry catalogue but outside allowed("adapter");

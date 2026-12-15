@@ -255,12 +255,19 @@ async function main() {
       return fail("metadata source unavailable");
     } else if (sample) {
       const demand = await rpc(c, { action: "demand", op: id(), args: {} });
+      // Check the RPC outcome BEFORE parsing ticket: a failed
+      // demand must surface its actual error/code, not a generic
+      // schema error from parsing a missing ticket.
+      check(
+        !demand.code,
+        "demand RPC failed: " +
+          String(demand.data["error"] ?? demand.code),
+      );
       const ticket = name.parse(demand.data["ticket"]);
       check(
-        !demand.code &&
-          String(demand.data["profile"]).startsWith(
-            "synthetic." + m.name + "-",
-          ),
+        String(demand.data["profile"]).startsWith(
+          "synthetic." + m.name + "-",
+        ),
         "active synthetic grant required",
       );
       const records = z
