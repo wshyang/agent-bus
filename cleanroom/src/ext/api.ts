@@ -180,6 +180,7 @@ export interface PeerListView {
   deny: readonly string[];
 }
 
+// until is a mono-domain deadline: compare to clock.mono, never wall now.
 export interface ClaimView {
   id: string;
   until: number;

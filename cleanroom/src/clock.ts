@@ -9,6 +9,11 @@ export interface Clock {
 }
 export const LEADER_TTL = 120000;
 export const LEASE_TTL = 1800000;
+// Claim (`until`) and attest-proof (`expires`) deadlines are also
+// mono-domain (task 2.2 follow-up): persisted values compare only
+// against `mono`, never `now`.
+export const CLAIM_TTL = 900000;
+export const PROOF_TTL = 10000;
 export function monoNow(): number {
   return Number(process.hrtime.bigint() / 1000000n);
 }

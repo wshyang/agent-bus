@@ -426,7 +426,7 @@ export function buildContext(
             row.claim === me.inc &&
               !row.ack.length &&
               !row.cancelled &&
-              row.until > c.at,
+              row.until > c.clock.mono,
             "claim not releasable",
           );
           row.claim = "";

@@ -79,6 +79,7 @@ const mail = z.strictObject({
   granted: sid.array(),
   attested: z.boolean(),
   claim: text,
+  // Mono-domain claim deadline (task 2.2): compare only to clock.mono.
   until: time,
   cancelled: z.boolean(),
   // Daemon-restart transition (task 2.1): an interrupted claim is
@@ -130,6 +131,7 @@ const state = z.strictObject({
   artifacts: z
     .strictObject({ id: digest, body: text, author: text, kind: text })
     .array(),
+  // Attest-proof expiries are mono-domain deadlines (task 2.2).
   proofs: z
     .strictObject({
       key: digest,
@@ -245,12 +247,12 @@ export function live(p: Peer, at: number) {
 // Task 3.4: generation mismatch also kills trust — peer trust grants
 // were verified live() in the dead generation, and project-wide
 // trust must be re-enabled by the operator; both re-grantable now.
-export function daemonRestart(s: State, gen: string, at: number) {
+export function daemonRestart(s: State, gen: string, at: number, mono: number) {
   s.leases = [];
   for (const p of s.peers) p.trust = [];
   s.trust = false;
   for (const m of s.messages)
-    if (m.claim && !m.cancelled && !m.ack.length && m.until > at)
+    if (m.claim && !m.cancelled && !m.ack.length && m.until > mono)
       m.recovery = true;
   const holder = s.peers.find((p) => p.inc === s.lead);
   if (s.lead && !(holder && live(holder, at))) {
@@ -413,7 +415,7 @@ export function send(c: Context, a: Command["args"], batch = "") {
     const i = s.proofs.findIndex(
       (x) =>
         x.inc === from.inc &&
-        x.expires > at &&
+        x.expires > c.clock.mono &&
         x.op === c.cmd.op &&
         x.key === hash(a["proof"] ?? "") &&
         x.fingerprint === proofFingerprint(a),
@@ -481,7 +483,7 @@ export function ack(c: Context, m: Mail) {
   check(
     m.recipients.includes(p.id) ||
       (m.claim === p.inc &&
-        m.until > c.at &&
+        m.until > c.clock.mono &&
         !m.cancelled &&
         !m.recovery),
     "not recipient",

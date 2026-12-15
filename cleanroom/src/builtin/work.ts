@@ -2,6 +2,7 @@ import { z } from "zod";
 import { id, name, check, fail, bounded, type Data } from "../common.ts";
 import { live, permitted, queue } from "../domain.ts";
 import type { CommandContext } from "../ext/api.ts";
+import { CLAIM_TTL } from "../clock.ts";
 import {
   artifactRows,
   humanOp,
@@ -36,6 +37,7 @@ export function work(
   k: string,
 ): Data {
   const at = ctx.clock.now;
+  const mono = ctx.clock.mono;
   // Legacy post-required gate, moved with the bodies; tasks.verify
   // was pre-required (its session check happens inside the case).
   if (k !== "tasks.verify") requiredPeer(ctx);
@@ -63,14 +65,14 @@ export function work(
             !m.cancelled &&
             !m.recovery &&
             !m.ack.length &&
-            m.until <= at &&
+            m.until <= mono &&
             r[2] === p.role &&
             (r[1] === "any" || p.id.startsWith(r[1] + ":"))
           );
         })
         .sort((x, y) => order[x.priority] - order[y.priority])[0];
       check(m, "no claim", 1);
-      const until = at + 900000;
+      const until = mono + CLAIM_TTL;
       core.claims.claim(m.id, until);
       return {
         id: m.id,
@@ -87,7 +89,7 @@ export function work(
         m.claim === requiredPeer(ctx).inc &&
           !m.ack.length &&
           !m.cancelled &&
-          m.until > at,
+          m.until > mono,
       );
       core.claims.release(m.id);
       return { released: m.id };
@@ -225,7 +227,7 @@ export function work(
           check(
             m &&
               m.claim === me.inc &&
-              m.until > at &&
+              m.until > mono &&
               !m.cancelled &&
               independent(me, old) &&
               !me.paused &&

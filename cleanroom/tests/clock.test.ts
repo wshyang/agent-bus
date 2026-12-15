@@ -1,14 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { lab, val } from "./util.ts";
-import { empty, type Context, type Peer, type State } from "../src/domain.ts";
+import {
+  decode,
+  empty,
+  proofFingerprint,
+  send,
+  type Context,
+  type Mail,
+  type Peer,
+  type State,
+} from "../src/domain.ts";
 import { leaderBuiltin } from "../src/builtin/leader.ts";
 import { buildContext } from "../src/ext/context.ts";
 import type { CommandContext } from "../src/ext/api.ts";
-import { Fault, profile, json } from "../src/common.ts";
+import { Fault, hash, json, owner, profile } from "../src/common.ts";
 import {
+  CLAIM_TTL,
   LEASE_TTL,
   LEADER_TTL,
+  PROOF_TTL,
   monoNow,
   type Clock,
 } from "../src/clock.ts";
@@ -197,4 +208,214 @@ test("service path: backward wall jump does not shorten a renewed lease; mono ex
   const claim = run("b", "leader.claim", "lead3", {});
   assert.equal(claim.code, 0);
   assert.equal(claim.data["epoch"], 2);
+});
+
+function svcRun(dir: string, root: string, rootTok: string, clock: Clock) {
+  return (p: string, action: string, op: string, args: Record<string, string>) => {
+    const prof = profile.parse(json(dir + "/" + p)),
+      s = open(root, rootTok, false);
+    try {
+      return service(
+        s,
+        { root: prof.root, token: prof.token, cmd: { action, op, args } },
+        { scope: 5000, total: 50000 },
+        () => clock,
+      );
+    } finally {
+      s.close();
+    }
+  };
+}
+
+test("claim expiry follows mono, not wall jumps (service path)", () => {
+  const { dir, root, issue, init } = lab();
+  issue("a", "pi:x");
+  issue("b", "agy:y");
+  const clock = { now: Date.now(), mono: monoNow() };
+  const run = svcRun(dir, root, val(init, "root"), clock);
+  assert.equal(
+    run("a", "send", "send1", {
+      to: "queue:any/dev",
+      body: "job",
+      kind: "task.assign",
+    }).code,
+    0,
+  );
+  const c1 = run("a", "claim", "claim1", {});
+  assert.equal(c1.code, 0);
+  assert.equal(c1.data["until"], clock.mono + CLAIM_TTL);
+  // Wall jumps +2d while mono advances 60s: claim still held by a,
+  // so b cannot take it and a can still release it.
+  clock.now += 2 * 86400000;
+  clock.mono += 60000;
+  assert.equal(run("b", "heartbeat", "hb1", { state: "idle" }).code, 0);
+  assert.notEqual(run("b", "claim", "claim2", {}).code, 0);
+  assert.equal(run("a", "heartbeat", "hb2", { state: "idle" }).code, 0);
+  assert.equal(
+    run("a", "release-claim", "rel1", { id: String(c1.data["id"]) }).code,
+    0,
+  );
+  // Re-claim, then mono passes the TTL while wall jumps backward:
+  // expired on mono time, so a can no longer release and b can claim.
+  const c2 = run("a", "claim", "claim3", {});
+  assert.equal(c2.code, 0);
+  clock.now -= 30 * 86400000;
+  clock.mono += CLAIM_TTL + 1000;
+  assert.equal(run("a", "heartbeat", "hb3", { state: "idle" }).code, 0);
+  assert.notEqual(
+    run("a", "release-claim", "rel2", { id: String(c2.data["id"]) }).code,
+    0,
+  );
+  assert.equal(run("b", "heartbeat", "hb4", { state: "idle" }).code, 0);
+  const c3 = run("b", "claim", "claim4", {});
+  assert.equal(c3.code, 0);
+  assert.equal(c3.data["id"], c2.data["id"]);
+});
+
+test("attest proof expiry follows mono, not wall jumps (domain send)", () => {
+  const me = peer("pi:x", "inc-a", "a"),
+    other = peer("claude:y", "inc-b", "b");
+  other.pid = String(process.pid);
+  other.start = owner(String(process.pid));
+  const s = empty();
+  s.peers.push(me, other);
+  const args = { to: "claude:y", body: "hi", proof: "secret" };
+  const seed = (mono: number) => {
+    s.proofs = [
+      {
+        key: hash("secret"),
+        inc: me.inc,
+        expires: mono + PROOF_TTL,
+        op: "op1",
+        fingerprint: proofFingerprint(args),
+      },
+    ];
+  };
+  const ctxFor = (clock: Clock): Context => ({
+    s,
+    me,
+    who: {
+      principal: me.inc,
+      project: "lab",
+      kind: "session",
+      session: me.id,
+      inc: me.inc,
+      package: "",
+      generation: "",
+    },
+    at: clock.now,
+    clock,
+    caller: {
+      principal: me.inc,
+      kind: "session",
+      project: "lab",
+      session: me.id,
+      verified: true,
+    },
+    cmd: { action: "send", op: "op1", args },
+    hint() {},
+    pledge() {},
+    consume() {},
+  });
+  // Wall jumps +30d while mono advances 6s (< proof TTL): proof lives.
+  seed(2000000);
+  const jumped: Clock = { now: W + 30 * 86400000, mono: 2006000 };
+  other.seen = jumped.now;
+  send(ctxFor(jumped), args);
+  assert.equal(s.messages.at(-1)?.attested, true);
+  assert.equal(s.proofs.length, 0);
+  // Mono passes the deadline while wall is long past: proof dead.
+  seed(jumped.mono);
+  const later: Clock = {
+    now: W,
+    mono: jumped.mono + PROOF_TTL + 1000,
+  };
+  other.seen = later.now;
+  assert.throws(() => send(ctxFor(later), args), /invalid proof/);
+});
+
+test("service drops pre-fix wall-clock claim/proof expiries, keeps mono ones", () => {
+  const { dir, root, issue, init } = lab();
+  issue("a", "pi:x");
+  const clock = { now: Date.now(), mono: 5000000 };
+  const run = svcRun(dir, root, val(init, "root"), clock);
+  const store = open(root, val(init, "root"), false);
+  try {
+    const row = store.db
+      .prepare("SELECT body FROM project WHERE name=?")
+      .get("lab");
+    assert.ok(row);
+    const s = decode(String(row["body"]));
+    const me = s.peers.find((p) => p.id === "pi:x");
+    assert.ok(me);
+    s.proofs.push(
+      {
+        key: hash("wallproof"),
+        inc: me.inc,
+        expires: clock.now + PROOF_TTL,
+        op: "send",
+        fingerprint: hash("f1"),
+      },
+      {
+        key: hash("monoproof"),
+        inc: me.inc,
+        expires: clock.mono + PROOF_TTL,
+        op: "send",
+        fingerprint: hash("f2"),
+      },
+    );
+    const mail = (id: string, until: number): Mail => ({
+      id,
+      from: "pi:x",
+      at: clock.now,
+      to: "queue:any/dev",
+      subject: "task.assign",
+      body: "job",
+      kind: "task.assign",
+      priority: "normal",
+      thread: id,
+      parent: null,
+      recipients: [],
+      ack: [],
+      delivered: [],
+      muted: [],
+      granted: [],
+      attested: false,
+      claim: me.inc,
+      until,
+      cancelled: false,
+      recovery: false,
+      artifact: "",
+      batch: "",
+    });
+    s.messages.push(
+      mail("mwall", clock.now + CLAIM_TTL),
+      mail("mmono", clock.mono + CLAIM_TTL),
+    );
+    store.db
+      .prepare("UPDATE project SET body=? WHERE name=?")
+      .run(JSON.stringify(s), "lab");
+  } finally {
+    store.close();
+  }
+  assert.equal(run("a", "heartbeat", "hb1", { state: "idle" }).code, 0);
+  const store2 = open(root, val(init, "root"), false);
+  try {
+    const row = store2.db
+      .prepare("SELECT body FROM project WHERE name=?")
+      .get("lab");
+    assert.ok(row);
+    const s = decode(String(row["body"]));
+    assert.deepEqual(
+      s.proofs.map((p) => p.key),
+      [hash("monoproof")],
+    );
+    assert.equal(s.messages.find((m) => m.id === "mwall")?.until, 0);
+    assert.equal(
+      s.messages.find((m) => m.id === "mmono")?.until,
+      clock.mono + CLAIM_TTL,
+    );
+  } finally {
+    store2.close();
+  }
 });

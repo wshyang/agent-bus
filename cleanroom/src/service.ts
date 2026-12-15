@@ -59,8 +59,10 @@ import { loadReport } from "./ext/load.ts";
 import { artifactRow, buildContext, BUILTIN_CAPABILITIES } from "./ext/context.ts";
 import { resolveFork } from "./builtin/context.ts";
 import {
+  CLAIM_TTL,
   LEASE_TTL,
   LEADER_TTL,
+  PROOF_TTL,
   systemClock,
   type Clock,
 } from "./clock.ts";
@@ -353,7 +355,7 @@ function execute(store: Store, c: Context): Data {
               m.to.startsWith("queue:") &&
               !m.cancelled &&
               !m.ack.length &&
-              m.until <= at &&
+              m.until <= c.clock.mono &&
               at - m.at >= 120000,
           )
           .map((m) => m.id),
@@ -424,15 +426,15 @@ function execute(store: Store, c: Context): Data {
       return { paused: p.paused };
     case "attest.mint":
       check(who.kind === "adapter");
-      s.proofs = s.proofs.filter((x) => x.expires > at);
+      s.proofs = s.proofs.filter((x) => x.expires > c.clock.mono);
       s.proofs.push({
         key: digest.parse(a["proofHash"]),
         inc: p.inc,
-        expires: at + 10000,
+        expires: c.clock.mono + PROOF_TTL,
         op: name.parse(a["target"]),
         fingerprint: digest.parse(a["fingerprint"]),
       });
-      return { expires: at + 10000 };
+      return { expires: c.clock.mono + PROOF_TTL };
     default:
       return fail("unsupported profile");
   }
@@ -525,11 +527,15 @@ export function service(
         clock = clockNow(),
         at = clock.now;
       const leadBefore = s.lead;
-      // Pre-2.2 expiries are wall-ms (~1e12); read as mono deadlines they
-      // would never expire. Legit mono deadlines are <= mono+TTL, so drop
-      // anything beyond that (fail closed, one-time re-claim).
+      // Pre-mono expiries (leader/lease pre-2.2, proofs/claims pre-fix)
+      // are wall-ms (~1e12); read as mono deadlines they would never
+      // expire. Legit mono deadlines are <= mono+TTL, so drop anything
+      // beyond that (fail closed, one-time re-claim).
       if (s.expires > clock.mono + LEADER_TTL) s.expires = 0;
       s.leases = s.leases.filter((l) => l.expires <= clock.mono + LEASE_TTL);
+      s.proofs = s.proofs.filter((x) => x.expires <= clock.mono + PROOF_TTL);
+      for (const m of s.messages)
+        if (m.until > clock.mono + CLAIM_TTL) m.until = 0;
       if (who.session && me && me.id === who.session)
         backfillStart(me, k);
       const caller = callerOf(who, me, attestedPid, store.m.mode);
@@ -575,7 +581,7 @@ export function service(
         daemonGen &&
         s.daemonGen !== daemonGen
       ) {
-        daemonRestart(s, daemonGen, at);
+        daemonRestart(s, daemonGen, at, clock.mono);
         db.prepare("UPDATE project SET body=? WHERE name=?").run(
           JSON.stringify(s),
           who.project,
