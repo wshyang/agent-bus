@@ -534,8 +534,16 @@ export function service(
       if (s.expires > clock.mono + LEADER_TTL) s.expires = 0;
       s.leases = s.leases.filter((l) => l.expires <= clock.mono + LEASE_TTL);
       s.proofs = s.proofs.filter((x) => x.expires <= clock.mono + PROOF_TTL);
+      // Sanitizing a held claim must not free it: daemonRestart
+      // (below, lazy v1 shape) marks recovery by until>mono, which
+      // zeroing would erase — so mark recovery here, mirroring its
+      // condition. Holder exit is the B′ release (until===0) in
+      // work.ts/core.claims.release; ack stays denied.
       for (const m of s.messages)
-        if (m.until > clock.mono + CLAIM_TTL) m.until = 0;
+        if (m.until > clock.mono + CLAIM_TTL) {
+          m.until = 0;
+          if (m.claim && !m.cancelled && !m.ack.length) m.recovery = true;
+        }
       if (who.session && me && me.id === who.session)
         backfillStart(me, k);
       const caller = callerOf(who, me, attestedPid, store.m.mode);
@@ -600,7 +608,7 @@ export function service(
           )) {
           const other = decode(z.string().parse(row.body));
           if (other.daemonGen !== daemonGen) {
-            daemonRestart(other, daemonGen, at);
+            daemonRestart(other, daemonGen, at, clock.mono);
             db.prepare("UPDATE project SET body=? WHERE name=?").run(
               JSON.stringify(other),
               row.name,
