@@ -34,16 +34,25 @@ export function opencode(session: string) {
     const sid = x["session_id"];
     if (!ref(sid)) return gap();
     if (sid !== session) return [];
-    if (t !== "assistant" && t !== "idle" && t !== "compaction") return gap();
     const id = x["id"];
     if (!ref(id)) return gap();
     const s = x["seq"];
     if (typeof s !== "number" || !Number.isInteger(s) || s < 1) return gap();
     const seen = once(id, x);
     if (seen) return seen;
+    const unknown = t !== "assistant" && t !== "idle" && t !== "compaction";
+    // Before any known frame anchors the base, an unknown frame's
+    // seq is not trusted to set it (part.updated frames interleave
+    // off-stream): gap without consuming (task 6.5 semantics).
+    if (unknown && seq === null) return gap();
     const out: Event[] = [];
     if (seq !== null && s !== seq + 1) out.push(...gap());
     seq = s;
+    // Once anchored, unknown types consume their seq slot: the
+    // frame is a member of this session's global stream, so
+    // leaving seq behind double-gaps the next known record. Its
+    // own gap stays distinct from any jump gap already in out.
+    if (unknown) return [...out, ...gap()];
     if (t !== "assistant") return out;
     const data = x["data"];
     if (!obj(data)) return [...out, ...gap()];

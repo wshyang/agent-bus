@@ -94,3 +94,32 @@ test("unknown types and malformed records gap (drift-visible)", () => {
   );
   assert.deepEqual(d(assistant(2, [{ type: "text", text: 5 }], "m9")), []);
 });
+
+test("unknown-type frame consumes seq: single gap, no double-gap on next known", () => {
+  const d = opencode("sess1");
+  assert.deepEqual(d(assistant(1, [{ type: "text", text: "a" }], "m1")), [
+    { kind: "excerpt", text: "a" },
+  ]);
+  // Well-formed envelope, undeclared type, occupying seq 2.
+  assert.deepEqual(
+    d({ id: "u1", session_id: "sess1", type: "mystery", seq: 2, data: {} }),
+    [{ kind: "gap" }],
+  );
+  // Pre-fix the unknown frame left seq at 1, so seq 3 tripped a
+  // second (jump) gap alongside the excerpt.
+  assert.deepEqual(d(assistant(3, [{ type: "text", text: "b" }], "m2")), [
+    { kind: "excerpt", text: "b" },
+  ]);
+});
+
+test("unknown-type frame before the base does not anchor seq", () => {
+  const d = opencode("sess1");
+  assert.deepEqual(
+    d({ id: "u1", session_id: "sess1", type: "message.part.updated", seq: 1, data: {} }),
+    [{ kind: "gap" }],
+  );
+  // Base still unset: the first known frame sets it, no jump gap.
+  assert.deepEqual(d(assistant(1, [{ type: "text", text: "a" }], "m1")), [
+    { kind: "excerpt", text: "a" },
+  ]);
+});
