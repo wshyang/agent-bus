@@ -306,7 +306,7 @@ Each step leaves `npm test` green and keeps the legacy exports (`forms`, `reads`
 1. **Checkpoint 1, registry shell:** `src/registry.ts` holds kernel and builtin defs built from today's `forms`/`reads`. Derive `forms`/`reads`/`validate`/group list from it, and add equality tests against frozen copies of today's literals. Move the `execute` switch bodies verbatim into `src/builtin/*.ts` handlers that take today's `Context` (the escape hatch, `privileged`). Replace the regex and the allowlists with `modes`/`scopes`, and prove with a derived-fence test that the set equals today's: `claim release-claim fanout cancel swarm.* tasks.* lease.* leader.* model.*` plus `to=queue:`. Build MCP from registry flags with only today's four tools.
 2. **Checkpoint 2:** flip `modes.managed` for work and leader defs (data only), with kernel generation, lease revocation and monotonic expiry.
 3. **Checkpoint 3:** kernel identity work. `Caller.verified` comes from the kernel result.
-4. **Checkpoint 4:** kernel `wait`/delivery. MCP flags for the ticket 20 set (plus 37).
+4. **Checkpoint 4:** kernel `wait`/delivery. MCP flags for the ticket 20 set (plus 37). (As built and ratified by owner sign-off A, 2026-12-15: the 38-tool surface; see ticket 37.)
 5. **Checkpoint 5:** loader, settings, `describe`, events and gates, `ext:` slices. Narrow builtins off `privileged` from the smallest up (`usage`, `context`, `trust`, `leader`, `messaging`, `work`, `model`). Add the external fixture and the failing fixtures. Delete `privileged` once the count is 0.
 6. **Checkpoint 6:** harness extensions.
 7. **Checkpoint 7:** `builtin:views` dump-frame.

@@ -72,6 +72,8 @@ The MCP front door SHALL list as tools only the catalogue entries marked for MCP
 - **WHEN** an MCP client lists tools after the registry checkpoint
 - **THEN** the ticket-20 tool set (17 tools) is listed for a caller kind permitted to call them, each shape validated against its catalogue entry at load; the 4 legacy shapes (inbox, status, send, ack) are byte-identical to their pre-registry transport contracts
 
+Superseded (owner sign-off A, 2026-12-15): the listed set is now the ratified 38-tool surface (ticket 37 sign-off in `.scratch/cleanroom-parity/issues/37-reopen-mcp-surface.md`); the 17-tool expectation above is the historical registry-checkpoint state.
+
 #### Scenario: Disabled owner removes the tool
 - **WHEN** the builtin that owns an MCP-marked command is disabled and the bus restarts
 - **THEN** the tool is absent from the MCP list, and calling it is refused as unsupported
