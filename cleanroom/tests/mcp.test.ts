@@ -621,6 +621,229 @@ test("ticket-37 MCP transport: op required, exclusions refused, workflow ops adm
   assert.match(JSON.stringify(call("a", "inbox")), /fan1/);
 });
 
+// Lock §37 Q4: tasks_verify is session-only over MCP. The owner
+// catalogue inherits the default owner scope grant, so the MCP
+// transport gate must omit it from an owner-kind tools/list and
+// refuse an owner-kind tools/call with -32602, while a session
+// caller still lists (and may call) it.
+test("ticket-37 Q4: owner-kind MCP omits and refuses tasks_verify; session MCP admits it", () => {
+  const { args, issue } = lab("standalone");
+  issue("b", "claude:y");
+  const owner = batch(
+    args,
+    "op",
+    [
+      {
+        name: "tasks_verify",
+        arguments: { id: "t1", verdict: "approve", revision: "r1", op: "owner-v1" },
+      },
+    ],
+    60000,
+  );
+  assert.deepEqual(
+    owner.tools.map((x) => x.name),
+    TICKET20.filter((n) => n !== "tasks_verify"),
+  );
+  assert.equal(owner.calls[0]?.code, -32602, "owner MCP tasks_verify refused");
+  const session = batch(args, "b", [], 60000);
+  assert.deepEqual(session.tools.map((x) => x.name), TICKET20);
+});
+
+// §37 Q4 end-to-end over MCP: with a task genuinely IN REVIEW at
+// the matching revision, a same-vendor (non-independent) session
+// verify is refused by the handler independence check (isError,
+// not a transport -32602, task unchanged), and the independent
+// claiming session's verify succeeds. Owner CLI verify of a
+// second in-review task still takes the human branch.
+test("ticket-37 Q4: in-review verify over MCP enforces independence", () => {
+  const { args, call, run, dir } = lab("standalone");
+  const register = (alias: string, id: string, vendor: string, role: string) =>
+    call(
+      "op",
+      "register",
+      id,
+      "--pid",
+      String(process.pid),
+      "--project",
+      "lab",
+      "--role",
+      role,
+      "--vendor",
+      vendor,
+      "--alias",
+      alias,
+      "--out",
+      join(dir, alias),
+    );
+  register("same", "claude:same", "north", "review");
+  register("independent", "claude:independent", "south", "review");
+  register("lead", "agy:lead", "north", "dev");
+  const ref = val(call("lead", "context", "create", "original"));
+  const epoch = String(call("lead", "leader", "claim")["epoch"]);
+  call(
+    "lead",
+    "swarm",
+    "init",
+    "demo",
+    "--epoch",
+    epoch,
+    "--request",
+    ref,
+    "--verifier",
+    "queue:any/review",
+  );
+  call("lead", "tasks", "add", "one", "--epoch", epoch);
+  call(
+    "lead",
+    "tasks",
+    "update",
+    "one",
+    "--epoch",
+    epoch,
+    "--state",
+    "in_review",
+    "--revision",
+    "r1",
+  );
+  const task = (id: string) =>
+    z
+      .object({
+        tasks: z.array(
+          z.object({
+            id: z.string(),
+            state: z.string(),
+            reviewer: z.string(),
+            revision: z.string(),
+          }),
+        ),
+      })
+      .parse(call("lead", "tasks", "list"))
+      .tasks.find((t) => t.id === id);
+  assert.equal(task("one")?.state, "in_review");
+  assert.equal(task("one")?.revision, "r1");
+  // Same-vendor reviewer cannot claim the review mail (independence
+  // in the claim filter), let alone verify it.
+  run("same", ["claim"], 1);
+  const review = call("independent", "claim");
+  call("independent", "ack", val(review));
+  // Owner-kind MCP: not listed, call refused at transport, no-op.
+  const owner = batch(
+    args,
+    "op",
+    [
+      {
+        name: "tasks_verify",
+        arguments: { id: "one", verdict: "approve", revision: "r1", op: "owner-v1" },
+      },
+    ],
+    60000,
+  );
+  assert.ok(!owner.tools.some((x) => x.name === "tasks_verify"));
+  assert.equal(owner.calls[0]?.code, -32602);
+  assert.equal(task("one")?.state, "in_review");
+  // Same-vendor session over MCP: admitted by transport, refused
+  // by the handler independence check, task unchanged.
+  const same = batch(
+    args,
+    "same",
+    [
+      {
+        name: "tasks_verify",
+        arguments: { id: "one", verdict: "approve", revision: "r1", op: "same-v1" },
+      },
+    ],
+    60000,
+  );
+  assert.ok(same.tools.some((x) => x.name === "tasks_verify"));
+  assert.equal(same.calls[0]?.code, null);
+  assert.equal(same.calls[0]?.isError, true);
+  assert.match(same.calls[0]?.text ?? "", /"error":/);
+  assert.equal(task("one")?.state, "in_review");
+  assert.equal(task("one")?.reviewer, "");
+  // Independent claiming session over MCP: verify succeeds.
+  const independent = batch(
+    args,
+    "independent",
+    [
+      {
+        name: "tasks_verify",
+        arguments: { id: "one", verdict: "approve", revision: "r1", op: "ind-v1" },
+      },
+    ],
+    60000,
+  );
+  assert.ok(independent.tools.some((x) => x.name === "tasks_verify"));
+  assert.equal(independent.calls[0]?.code, null);
+  assert.equal(independent.calls[0]?.isError, false);
+  assert.match(independent.calls[0]?.text ?? "", /"state":"done"/);
+  assert.match(
+    independent.calls[0]?.text ?? "",
+    /"reviewer":"claude:independent"/,
+  );
+  assert.equal(task("one")?.state, "done");
+  assert.equal(task("one")?.reviewer, "claude:independent");
+  // Owner CLI path is unchanged: human verdict on a second task.
+  call("lead", "tasks", "add", "two", "--epoch", epoch);
+  call(
+    "lead",
+    "tasks",
+    "update",
+    "two",
+    "--epoch",
+    epoch,
+    "--state",
+    "in_review",
+    "--revision",
+    "r2",
+  );
+  call(
+    "op",
+    "tasks",
+    "verify",
+    "two",
+    "approve",
+    "r2",
+    "--project",
+    "lab",
+  );
+  assert.equal(task("two")?.state, "done");
+  assert.equal(task("two")?.reviewer, "human");
+});
+
+// Fanout same-key replay over MCP: repeating a fanout tools/call
+// with the same op (idempotency key) and body returns the original
+// batch/ids from the receipt and delivers no duplicate mail.
+test("ticket-37 MCP fanout: same-op replay dedupes, no duplicate delivery", () => {
+  const { args, call, issue } = lab("standalone");
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  const body = JSON.stringify([{ to: "pi:x", body: "fan-replay-1" }]);
+  const fanout = (op: string) => ({
+    name: "fanout",
+    arguments: { body, op },
+  });
+  const first = batch(args, "b", [fanout("fan-replay1")], 60000);
+  assert.equal(first.calls[0]?.code, null);
+  assert.equal(first.calls[0]?.isError, false);
+  const firstResult = z
+    .object({ batch: z.string(), ids: z.array(z.string()).min(1) })
+    .parse(JSON.parse(first.calls[0]?.text ?? "{}"));
+  // Replay in a fresh MCP process: transport-level dedupe via the
+  // service receipt, not an in-process cache.
+  const replay = batch(args, "b", [fanout("fan-replay1")], 60000);
+  assert.equal(replay.calls[0]?.code, null);
+  assert.equal(replay.calls[0]?.isError, false);
+  const replayResult = z
+    .object({ batch: z.string(), ids: z.array(z.string()).min(1) })
+    .parse(JSON.parse(replay.calls[0]?.text ?? "{}"));
+  assert.deepEqual(replayResult, firstResult);
+  assert.equal(
+    JSON.stringify(call("a", "inbox")).split("fan-replay-1").length,
+    2,
+    "exactly one fanout delivery",
+  );
+});
+
 // Disabled builtins drop out of the describe-derived catalogue, so
 // their tools are absent from tools/list and refused on call even
 // though the transport contracts exist (fail-closed loadTools).

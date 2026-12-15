@@ -289,6 +289,14 @@ function toolList() {
     return t ? [t] : [];
   });
 }
+// Lock §37 Q4: tasks.verify is session-only over MCP. Its registry
+// def keeps the default owner+session scopes (owner CLI keeps the
+// human-verdict branch in builtin/work.ts), so this transport gate
+// sits on top of the scope/describe intersection: non-session MCP
+// callers neither list nor can call it. CLI/service are untouched.
+function mcpAdmits(action: string, kind: Kind) {
+  return action !== "tasks.verify" || kind === "session";
+}
 function recoveryTool(toolName: string, kind: Kind) {
   // Select the requested in-scope recovery contract first, by name
   // only; transportShape (and its legacy-compat assert) then runs
@@ -335,6 +343,7 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
         !entry ||
         entry.tool !== t.tool ||
         !def ||
+        !mcpAdmits(t.action, kind) ||
         def.scopes[kind] === undefined
       )
         return [];
@@ -411,13 +420,21 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
                 name: z.string(),
                 arguments: z.unknown(),
               })
-              .parse(q.params),
+              .parse(q.params);
+          // §37 Q4 dispatch gate, mirroring the loadTools listing
+          // gate above: refuse before any resolution path (recovery
+          // or catalogue) so an owner-kind MCP caller cannot
+          // dispatch tasks_verify. CLI is unaffected.
+          check(
+            params.name !== "tasks_verify" || kind === "session",
+            "unknown tool",
+          );
+          const tool =
             // Fix-A recovery: recovery tools route on fixed transport contracts without describe (zero-start liveness would refuse before send backfills); writer still enforces enabled/scope at service, tools/list stays describe-authoritative.
-            tool =
-              (kind === "session" || kind === "adapter"
-                ? recoveryTool(params.name, kind)
-                : undefined) ??
-              (await loadTools()).find((t) => t.tool === params.name);
+            (kind === "session" || kind === "adapter"
+              ? recoveryTool(params.name, kind)
+              : undefined) ??
+            (await loadTools()).find((t) => t.tool === params.name);
           // No hidden fallback (task F2), except recovery calls above:
           // they are an intentional catalogue exception resolved via
           // fixed transport contracts. Any other name the queried
