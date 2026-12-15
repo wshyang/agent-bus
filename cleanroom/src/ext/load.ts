@@ -285,14 +285,19 @@ async function loadExternal(
       // snapshot: copying only validated owner/session grants
       // (other kinds / undefined dropped) means post-validation
       // mutation of the extension's def.scopes cannot widen the
-      // dispatch grants service.ts trusts from the registry.
+      // dispatch grants service.ts trusts from the registry. The
+      // snapshot is prototype-free (Object.create(null)): dispatch
+      // and registry readers index scopes[kind] directly, so a
+      // polluted Object.prototype.adapter/session would otherwise
+      // manufacture a grant on a plain {} snapshot.
       const rawScopes = def.scopes;
       const snapshot: Partial<
         Record<"owner" | "session", "full" | "read-form">
-      > =
-        rawScopes == null
-          ? { owner: "full", session: "full" }
-          : {};
+      > = Object.create(null);
+      if (rawScopes == null) {
+        snapshot.owner = "full";
+        snapshot.session = "full";
+      }
       if (rawScopes != null) {
         for (const [kind, grant] of Object.entries(rawScopes)) {
           if (grant === undefined) continue;

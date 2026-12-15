@@ -11,10 +11,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { hash, key } from "../src/common.ts";
 import { forms } from "../src/commands.ts";
 import { registry } from "../src/registry.ts";
+import { service } from "../src/service.ts";
+import { open } from "../src/storage.ts";
 import { loadExtensions, type LoadReport } from "../src/ext/load.ts";
 import type { ExtensionApi } from "../src/ext/api.ts";
+import { lab, val } from "./util.ts";
 
 // Task 5.3 loader unit tests: one staged operator home exercising
 // settings toggles, digest pins, manifest checks (apiVersion, host,
@@ -280,6 +284,95 @@ test("loader settings, checks, isolation and freeze", async () => {
   assert.throws(() => {
     published["adapter"] = "full";
   }, TypeError);
+
+  // Prototype pollution (tier2-2): the published snapshot must be
+  // prototype-free, so grants polluted onto Object.prototype after
+  // load cannot be seen by service.ts dispatch (scopes[who.kind])
+  // or by registry queries. mutate.ext.ping's snapshot has no
+  // adapter grant; narrow.ext.ping's has no session grant.
+  const narrowPublished = registry.get("narrow.ext.ping")?.scopes;
+  assert.ok(narrowPublished);
+  assert.equal(Object.getPrototypeOf(published), null);
+  assert.equal(Object.getPrototypeOf(narrowPublished), null);
+  const { root: storeRoot, init: labInit } = lab();
+  const rootTok = val(labInit, "root");
+  const adapterTok = key();
+  const sessionTok = key();
+  const seed = open(storeRoot, rootTok, false);
+  try {
+    const insert = seed.db.prepare("INSERT INTO binding VALUES(?,?,?)");
+    insert.run(
+      hash(adapterTok),
+      "protoadapter",
+      JSON.stringify({
+        project: "lab",
+        principal: "protoadapter",
+        kind: "adapter",
+        session: "",
+        inc: "",
+        package: "",
+        generation: "",
+      }),
+    );
+    insert.run(
+      hash(sessionTok),
+      "protosess",
+      JSON.stringify({
+        project: "lab",
+        principal: "protosess",
+        kind: "session",
+        session: "protosess",
+        inc: "",
+        package: "",
+        generation: "",
+      }),
+    );
+  } finally {
+    seed.close();
+  }
+  const dispatch = (token: string, action: string, op: string) => {
+    const s = open(storeRoot, rootTok, false);
+    try {
+      return service(
+        s,
+        { root: rootTok, token, cmd: { action, op, args: {} } },
+        { scope: 5000, total: 50000 },
+      );
+    } finally {
+      s.close();
+    }
+  };
+  // Control (no pollution): both dispatches already denied.
+  assert.match(
+    JSON.stringify(dispatch(adapterTok, "mutate.ext.ping", "proto-ctl-a")),
+    /adapter scope/,
+  );
+  assert.match(
+    JSON.stringify(dispatch(sessionTok, "narrow.ext.ping", "proto-ctl-s")),
+    /"denied"/,
+  );
+  try {
+    Reflect.set(Object.prototype, "adapter", "full");
+    Reflect.set(Object.prototype, "session", "full");
+    assert.equal(published["adapter"], undefined);
+    assert.equal(narrowPublished["session"], undefined);
+    assert.equal(registry.permitsScope("mutate.ext.ping", "adapter", {}), false);
+    assert.equal(registry.permitsScope("narrow.ext.ping", "session", {}), false);
+    assert.equal(registry.allowed("adapter").has("mutate.ext.ping"), false);
+    assert.equal(registry.allowed("session").has("narrow.ext.ping"), false);
+    assert.match(
+      JSON.stringify(dispatch(adapterTok, "mutate.ext.ping", "proto-adapter")),
+      /adapter scope/,
+    );
+    assert.match(
+      JSON.stringify(dispatch(sessionTok, "narrow.ext.ping", "proto-session")),
+      /"denied"/,
+    );
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "adapter");
+    Reflect.deleteProperty(Object.prototype, "session");
+  }
+  assert.equal(registry.permitsScope("mutate.ext.ping", "adapter", {}), false);
 
   // Factory failure drops its staged registrations; dependents skip.
   assert.equal(state("thrower.ext"), "skipped");
