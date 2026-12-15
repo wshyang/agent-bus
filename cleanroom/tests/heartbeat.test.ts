@@ -232,6 +232,50 @@ test("service: heartbeat accepts online status, records not-busy (I27)", () => {
   assert.notEqual(run("heartbeat", "hbOn3", { state: "bogus" }).code, 0);
 });
 
+test("service: quota-paused heartbeat revives stopped but never lifts pause (I28t)", () => {
+  const { dir, root, issue, init } = lab();
+  issue("a", "pi:x");
+  const clock = { now: Date.now(), mono: monoNow() };
+  const run = (
+    action: string,
+    op: string,
+    args: Record<string, string>,
+  ) => {
+    const prof = profile.parse(json(dir + "/a")),
+      s = open(root, val(init, "root"), false);
+    try {
+      return service(
+        s,
+        { root: prof.root, token: prof.token, cmd: { action, op, args } },
+        { scope: 5000, total: 50000 },
+        () => clock,
+      );
+    } finally {
+      s.close();
+    }
+  };
+  const stored = () => storedPeer(root, val(init, "root"), "a");
+  assert.equal(run("quota.pause", "qp1", {}).code, 0);
+  assert.equal(stored().paused, true);
+  // Heartbeat while paused: liveness/busy still update, pause holds.
+  clock.now += 1000;
+  assert.equal(run("heartbeat", "hbP1", { state: "busy" }).code, 0);
+  assert.equal(stored().paused, true);
+  assert.equal(stored().busy, true);
+  assert.equal(stored().seen, clock.now);
+  // Stop, then verified heartbeat revives the slot — pause survives.
+  assert.equal(run("deregister", "dgP1", {}).code, 0);
+  assert.ok(stored().stopped > 0);
+  clock.now += 1000;
+  assert.equal(run("heartbeat", "hbP2", { state: "online" }).code, 0);
+  assert.equal(stored().stopped, 0);
+  assert.equal(stored().paused, true);
+  assert.equal(stored().busy, false);
+  // Only explicit quota.resume lifts the pause.
+  assert.equal(run("quota.resume", "qr1", {}).code, 0);
+  assert.equal(stored().paused, false);
+});
+
 test("service: wrong-token heartbeat cannot revive stopped session (ticket 36)", () => {
   const { dir, root, issue, init } = lab();
   issue("a", "pi:x");
