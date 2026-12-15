@@ -94,9 +94,17 @@ export function fail(msg: string, code = 2): never {
 export function check(x: unknown, msg = "denied", code = 2): asserts x {
   if (!x) fail(msg, code);
 }
+// Wire-range guard (slice A2): the reply schema bounds code
+// to int 0..7 (above); an extension ctx.fail outside it would
+// throw at the daemon worker's reply parse and kill the
+// daemon. Normalize at this reply seam to the refusal code 2
+// (message preserved) — a bad extension fault fails only its
+// own call.
+const wireCode = (c: number): number =>
+  Number.isInteger(c) && c >= 0 && c <= 7 ? c : 2;
 export const error = (e: unknown): Reply =>
   e instanceof Fault
-    ? { code: e.code, data: { error: e.message } }
+    ? { code: wireCode(e.code), data: { error: e.message } }
     : e instanceof z.ZodError || e instanceof SyntaxError
       ? { code: 2, data: { error: "invalid input or schema" } }
       : { code: 1, data: { error: "local service unavailable" } };

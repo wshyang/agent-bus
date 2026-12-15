@@ -226,12 +226,17 @@ async function scenario(
   );
 
   // Failing handlers load but fault at invoke, storing nothing.
-  // A raw handler throw is sanitized by the kernel error mapping
-  // (code 1, no internal message leak); loader-wrapper faults
-  // (thenable result, builtin-only gate) are Faults keeping their
-  // message at code 2.
+  // Slice A: a raw handler throw is NAMED at the loader wrapper
+  // (code 2 `extension fault: <name>`, original message not
+  // leaked); loader-wrapper faults (thenable result,
+  // builtin-only gate) keep their message at code 2; ctx.fail
+  // with an out-of-wire-range code (99999/negative) normalizes
+  // to code 2 at the reply seam — the managed daemon survives
+  // (proven by the commands after this loop).
   const faults: readonly (readonly [string[], number, RegExp])[] = [
-    [["ext-handler-throw.boom"], 1, /local service unavailable/],
+    [["ext-handler-throw.boom"], 2, /extension fault: ext-handler-throw/],
+    [["ext-handler-throw.failbig"], 2, /range boom/],
+    [["ext-handler-throw.failneg"], 2, /range boom/],
     [["ext-async-handler.ping"], 2, /returned a promise/],
     [["ext-handler-gate-register.ping"], 2, /builtin-only/],
   ];

@@ -24,6 +24,7 @@ import {
   check,
   digest,
   fail,
+  Fault,
   hash,
   id,
   json,
@@ -369,7 +370,17 @@ async function loadExternal(
           c.emitted = built.emitted;
           let r: unknown;
           try {
-            r = extHandler(built.context, def.args.parse(args));
+            try {
+              r = extHandler(built.context, def.args.parse(args));
+            } catch (e) {
+              // Handler-throw naming (slice A, D6): a raw throw
+              // becomes a NAMED extension fault (the tx rolls
+              // back, nothing is stored; the original message
+              // is not leaked). Kernel Faults — op refusals,
+              // ctx.fail — keep their own semantics/code.
+              if (e instanceof Fault) throw e;
+              fail(`extension fault: ${s.name} handler threw`);
+            }
           } finally {
             // Lifetime (sol-HIGH): the op context dies with the
             // invocation — sync throw, normal return, and refused
