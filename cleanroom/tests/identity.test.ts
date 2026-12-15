@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { lab, ready, ended, temp } from "./util.ts";
 import { hash } from "../src/common.ts";
 import {
@@ -271,6 +272,31 @@ test("standalone identity: capture at register, refuse dead/reused host", async 
   child.kill();
   await ended(child);
   assert.equal(run("host", ["whoami"], 2)["error"], "stale binding");
+});
+
+test("register --model recorded on peer (I7)", () => {
+  const { call, run, dir } = lab();
+  run("op", [
+    "register",
+    "pi:m1",
+    "--pid",
+    String(process.pid),
+    "--project",
+    "lab",
+    "--role",
+    "dev",
+    "--alias",
+    "m1",
+    "--model",
+    "muse-ember-1.1",
+    "--out",
+    join(dir, "m1"),
+  ]);
+  const peers = z
+    .object({ alias: z.string(), model: z.string() })
+    .array()
+    .parse(call("m1", "peers")["peers"]);
+  assert.equal(peers.find((p) => p.alias === "m1")?.model, "muse-ember-1.1");
 });
 
 test(

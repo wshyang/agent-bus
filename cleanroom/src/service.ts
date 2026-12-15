@@ -132,7 +132,7 @@ function provision(store: Store, c: Context): Data {
       block: [],
       deny: [],
       trust: [],
-      model: "",
+      model: z.string().max(128).parse(a["model"] ?? ""),
       desired: "",
       generation: 0,
       hold: false,

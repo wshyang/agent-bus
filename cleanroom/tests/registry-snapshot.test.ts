@@ -10,7 +10,7 @@ import { registry } from "../src/registry.ts";
 // the registry refactor; steps 1.5-1.6 move the live copies onto the
 // registry, at which point the derived side is the only side.
 const FROZEN_FORMS: Record<string, string> = {
-  "register": "session pid project role vendor alias nested tokenHash",
+  "register": "session pid project role vendor alias nested tokenHash model",
   "rotate": "session project tokenHash",
   "revoke": "session project",
   "grant.view": "project tokenHash package",
