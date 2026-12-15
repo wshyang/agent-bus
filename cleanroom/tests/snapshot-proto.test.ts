@@ -7,6 +7,7 @@ import {
   installRegistry,
   registry,
 } from "../src/registry.ts";
+import type { CommandDef } from "../src/registry.ts";
 
 // sol MEDIUM: kernel/builtin/external defs must be own-property safe
 // and frozen so Object.prototype pollution / inherited props cannot
@@ -110,4 +111,55 @@ test("pollution present BEFORE freezeDef cannot bake in as own grant", () => {
     Reflect.deleteProperty(Object.prototype, "managed");
     clean();
   }
+});
+
+test("inherited or missing OUTER scopes/modes are rejected, never baked (P3)", () => {
+  const base: CommandDef = {
+    action: "probe.inherited",
+    owner: "extprobe",
+    args: z.strictObject({}),
+    positional: [],
+    access: "read",
+    modes: { standalone: true, managed: true },
+    scopes: { session: "read-form" },
+  };
+  const rejects = /lacks own scopes\/modes properties/;
+  // Whole-def inherited via prototype chain (inspector P3 probe):
+  // inherited scopes.session must not bake in as an own grant.
+  const whole = Object.create(base);
+  assert.throws(() => createRegistry([whole]), rejects);
+  // Inherited scopes only (own modes):
+  const inhScopes = Object.create(base);
+  inhScopes.modes = { standalone: true, managed: true };
+  assert.throws(() => createRegistry([inhScopes]), rejects);
+  // Inherited modes only (own scopes):
+  const inhModes = Object.create(base);
+  inhModes.scopes = { session: "read-form" };
+  assert.throws(() => createRegistry([inhModes]), rejects);
+  // Missing outer properties outright (cast-free: Reflect.delete
+  // keeps the CommandDef shape for the compiler, runtime lacks it):
+  const noScopes = { ...base };
+  Reflect.deleteProperty(noScopes, "scopes");
+  assert.throws(() => createRegistry([noScopes]), rejects);
+  const noModes = { ...base };
+  Reflect.deleteProperty(noModes, "modes");
+  assert.throws(() => createRegistry([noModes]), rejects);
+  // Positive control (normal loader route): a def with own published
+  // scopes/modes maps freezes unchanged, grants intact.
+  const reg = createRegistry([
+    {
+      action: "probe.ownmaps",
+      owner: "extprobe",
+      args: z.strictObject({}),
+      positional: [],
+      access: "read",
+      modes: { standalone: true, managed: true },
+      scopes: { session: "read-form" },
+    },
+  ]);
+  const d = reg.get("probe.ownmaps");
+  assert.ok(d);
+  assert.equal(Object.hasOwn(d.scopes, "session"), true);
+  assert.equal(reg.permitsScope("probe.ownmaps", "session", {}), true);
+  assert.equal(reg.permitsMode("probe.ownmaps", "managed", {}), true);
 });

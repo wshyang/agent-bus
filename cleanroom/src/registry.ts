@@ -972,6 +972,16 @@ function resolveAccess(def: CommandDef, args: Args): Access {
 // (loader installs, then freezes) so pre-load --import tooling that
 // rewrites a def schema (drift probes) still works during startup.
 function freezeDef(d: CommandDef): CommandDef {
+  // Outer own-property gate (sol P3): scopes/modes must be OWN
+  // properties of the def itself. A def inheriting them via its
+  // prototype (e.g. Object.create(baseDef)) would otherwise bake
+  // the inherited grants in as own; a def missing them outright
+  // has no defined grants to freeze. Loader-published defs always
+  // carry own maps, so this rejects nothing on the normal route.
+  if (!Object.hasOwn(d, "scopes") || !Object.hasOwn(d, "modes"))
+    throw new Error(
+      `freezeDef: ${String(d.action)} lacks own scopes/modes properties`,
+    );
   const scopes: Partial<Record<Kind, ScopeGrant>> = Object.create(null);
   for (const k of ["owner", "session", "adapter", "view"] as const) {
     // Own keys only: a grant inherited from a polluted prototype
