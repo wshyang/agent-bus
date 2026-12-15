@@ -1,0 +1,12 @@
+{
+  "name": "context",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": [],
+  "files": {
+    "main.ts": "318b2fd77f4b9fcecf781cd7fe0ac0dd5610704e8287c1b639df7887ff43b0a0"
+  }
+}

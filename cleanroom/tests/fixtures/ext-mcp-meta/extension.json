@@ -1,0 +1,12 @@
+{
+  "name": "ext-mcp-meta",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": [],
+  "files": {
+    "main.ts": "d284d0dc5c61998ebe302860f5e386f2a38dba6e4e705f05ead126604c2d1bd8"
+  }
+}

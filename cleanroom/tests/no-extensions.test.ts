@@ -162,6 +162,14 @@ const EXCEPTIONS: Record<string, { category: string; rationale: string }> = {
     category: "expected-refusal",
     rationale: "asserts staged-factory execution marker kernel-only never loads",
   },
+  "disabled-builtin collision refused whole-load, other exts load (C1)": {
+    category: "expected-refusal",
+    rationale: "asserts extension load-report skip kernel-only omits",
+  },
+  "external mcp metadata refused at load (C1)": {
+    category: "expected-refusal",
+    rationale: "asserts extension load-report skip kernel-only omits",
+  },
   // daemon-RPC-indirect: failure surfaces via daemon RPC reply
   // or scenario state, not a CLI unsupported refusal
   "publish drift: trip clears source, held refuses, rebind reverts": {

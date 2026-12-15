@@ -344,6 +344,13 @@ async function loadExternal(
           `access classifier for ${def.action} must not throw on {} args and must return read/write`,
         );
       }
+      // Externals stay off MCP (C1): mcp metadata on an external
+      // def is refused at load, never published to tools/list.
+      const mcpMeta: unknown = def.mcp;
+      check(
+        mcpMeta === undefined,
+        `external def ${def.action} carries mcp metadata; externals stay off MCP`,
+      );
       stagedActions.add(def.action);
       const extHandler = def.handler;
       staged.push({
@@ -563,11 +570,15 @@ async function doLoad(
         ? entry(`builtin:${n}`, "builtin", "loaded")
         : entry(`builtin:${n}`, "builtin", "disabled", "disabled by settings"),
     );
+  // C1 collision reservation: seed `taken` from EVERY static def
+  // (kernel + every builtin, enabled or disabled by settings), so
+  // an external can never shadow a disabled builtin's actions
+  // (context.list after -builtin:context). Seeding only enabled
+  // builtins left those names registrable by externals.
   const taken = new Set<string>();
   for (const d of kernelDefs) taken.add(d.action);
   for (const n of builtinNames)
-    if (enabledBuiltins.has(n))
-      for (const d of byBuiltin.get(n) ?? []) taken.add(d.action);
+    for (const d of byBuiltin.get(n) ?? []) taken.add(d.action);
   const satisfied = new Set<string>([
     ...[...enabledBuiltins].map((n) => `builtin:${n}`),
   ]);
