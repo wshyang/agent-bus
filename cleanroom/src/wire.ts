@@ -164,10 +164,23 @@ export async function daemon(p: Profile, noExtensions = false) {
     }
     const ref = id(),
       response = await new Promise<Reply>((resolve) => {
-        pending.set(ref, resolve);
-        worker.postMessage({ ref, r, peerPid });
+        // Tier2 slice B: bind managed wait to the connection lifetime.
+        // If the client socket closes while a request is pending
+        // (before any response is handed off), tell the worker to
+        // cancel the wait loop before delivery-mark confirm.
+        const onClose = () => {
+          if (!pending.delete(ref)) return;
+          worker.postMessage({ ref, cancel: true });
+        };
+        pending.set(ref, (v) => {
+          socket.removeListener("close", onClose);
+          resolve(v);
+        });
+        socket.once("close", onClose);
+        if (socket.destroyed) onClose();
+        else worker.postMessage({ ref, r, peerPid });
       });
-    socket.end(JSON.stringify(response) + "\n");
+    if (!socket.destroyed) socket.end(JSON.stringify(response) + "\n");
   }
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {

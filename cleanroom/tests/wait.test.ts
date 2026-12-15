@@ -2,8 +2,13 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { z } from "zod";
-import { lab, ready, ended } from "./util.ts";
+import { createConnection } from "node:net";
+import { lab, ready, ended, val } from "./util.ts";
 import { setTimeout as sleep } from "node:timers/promises";
+import { profile, json } from "../src/common.ts";
+import { lines } from "../src/wire.ts";
+import { open } from "../src/storage.ts";
+import { service } from "../src/service.ts";
 
 // Kernel wait scenarios (task 4.1, ticket 14), both modes: urgent
 // immediate, normal 1500 ms coalesce anchored at first arrival, low
@@ -285,6 +290,91 @@ async function exerciseOversized(t: TestContext, mode: string) {
   assert.ok(waits >= 2, `backlog drained in ${waits} wait(s), want >= 2`);
   assert.deepEqual(received, sent, "drained ids differ from sent ids");
 }
+
+// Tier2 slice B: connection-only abandonment (socket close while the
+// client process stays alive) must cancel the managed wait loop
+// before confirm; retry wait re-offers the same mail.
+test("socket-close abandonment retry re-offers mail, managed", async (t) => {
+  const { dir, child, call, issue } = lab("managed");
+  const spawned: ChildProcess[] = [];
+  t.after(() => {
+    for (const c of spawned) c.kill();
+  });
+  const d = child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  call("b", "listen", "on");
+  const p = profile.parse(json(dir + "/b"));
+  const sock = createConnection(p.path + "/bus.sock");
+  sock.on("error", () => {});
+  t.after(() => sock.destroy());
+  const incoming = lines(sock);
+  sock.write(
+    JSON.stringify({ wire: 1, root: p.root, nonce: "sockabandon" }) + "\n",
+  );
+  await incoming.next(); // server proof
+  sock.write(
+    JSON.stringify({
+      token: p.token,
+      root: p.root,
+      cmd: { action: "wait", op: "sockwait", args: { timeout: "10" } },
+    }) + "\n",
+  );
+  await sleep(300);
+  call("a", "send", "@b", "sockdisc", "--op", "sockdisc");
+  // Inside the 1500 ms coalesce window: mail collected server-side,
+  // no response handed off yet.
+  await sleep(150);
+  sock.destroy(); // transport close only; test runner process survives
+  await sleep(500);
+  const retry = child("b", "wait", "--timeout", "5");
+  spawned.push(retry);
+  let out = "",
+    err = "";
+  retry.stdout?.on("data", (b: Buffer) => (out += String(b)));
+  retry.stderr?.on("data", (b: Buffer) => (err += String(b)));
+  const code = await ended(retry);
+  assert.equal(code, 0, err);
+  assert.match(out, /sockdisc/, "retry wait lost mail from closed socket");
+});
+
+// Tier2 slice B: confirm is an internal channel, not request data. A
+// crafted confirm arg through the normal invoke path behaves as a
+// plain snapshot and persists no delivered marks.
+test("crafted wait confirm arg persists no marks, standalone", () => {
+  const { dir, root, call, issue, init } = lab();
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  call("b", "listen", "on");
+  const mailId = val(call("a", "send", "@b", "crafted", "--op", "crafted"));
+  const p = profile.parse(json(dir + "/b"));
+  const store = open(root, val(init, "root"), false);
+  let r: ReturnType<typeof service>;
+  try {
+    r = service(store, {
+      root: p.root,
+      token: p.token,
+      cmd: {
+        action: "wait",
+        op: "craftedwait",
+        args: { confirm: mailId, timeout: "5" },
+      },
+    });
+  } finally {
+    store.close();
+  }
+  assert.equal(r.code, 0, JSON.stringify(r));
+  const ids = waitOut.parse(r.data).messages.map((m) => m.id);
+  assert.ok(ids.includes(mailId), "crafted wait did not act as snapshot");
+  // Normal wait still delivers the same mail: no durable mark landed.
+  const retry = waitOut.parse(call("b", "wait", "--timeout", "5"));
+  assert.ok(
+    retry.messages.some((m) => m.id === mailId),
+    "crafted confirm arg suppressed redelivery",
+  );
+});
 
 test("disconnect-mid-wait retry receives same mail, standalone", async (t) => {
   await exerciseDisconnect(t, "standalone");

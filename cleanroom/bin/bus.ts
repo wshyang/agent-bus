@@ -350,10 +350,18 @@ async function run() {
       // handle held while asleep), hint-dir events + 2 s backstop.
       return serviceWait(
         { token: c.token, root: c.root, cmd: command },
-        (r) => {
+        (r, confirm) => {
           const store = open(p, c.root, false);
           try {
-            return service(store, r);
+            return service(
+              store,
+              r,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              confirm ? { confirmWait: confirm } : undefined,
+            );
           } finally {
             store.close();
           }

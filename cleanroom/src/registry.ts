@@ -915,8 +915,10 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     args: z.strictObject({
       "timeout": z.string().min(1).optional(),
       "parent": z.string().min(1).optional(),
-      // Internal (tier2 slice B): serviceWait loop-exit confirm
-      // marks these ids delivered for the calling peer. Not a CLI
+      // Neutralized (tier2 slice B): accepted only so a crafted
+      // wait request behaves as a plain snapshot; never triggers
+      // durable mark persistence (serviceWait loop-exit uses the
+      // trusted internal channel, not request args). Not a CLI
       // flag; front doors never map it.
       "confirm": z.string().min(1).optional(),
     }),

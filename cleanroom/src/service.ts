@@ -410,17 +410,18 @@ function execute(store: Store, c: Context): Data {
   const p = required(c);
   switch (k) {
     case "wait": {
-      // Tier2 slice B: confirm-mode (serviceWait loop exit) marks
-      // exactly these ids delivered for the caller and persists via
-      // the wait tail below. Plain snapshots never persist marks:
-      // waitMail marks in-memory only (discarded with s), and the
-      // output is truncated to the wire-frame budget so a huge
-      // backlog cannot trip the service response limit here or the
-      // client frame limit (65536, wire.ts lines) downstream.
-      if (a["confirm"] !== undefined) {
-        const p = required(c);
+      // Tier2 slice B: confirm-mode (serviceWait loop exit, via the
+      // trusted internal argument only — request args never reach
+      // this branch) marks exactly these ids delivered for the
+      // caller and persists via the wait tail below. Plain
+      // snapshots never persist marks: waitMail marks in-memory
+      // only (discarded with s), and the output is truncated to the
+      // wire-frame budget so a huge backlog cannot trip the service
+      // response limit here or the client frame limit (65536,
+      // wire.ts lines) downstream.
+      if (c.confirmWait !== undefined) {
         p.seen = at;
-        for (const id of a["confirm"].split(",")) {
+        for (const id of c.confirmWait) {
           const m = c.s.messages.find((x) => x.id === id);
           if (
             m &&
@@ -573,6 +574,10 @@ function reclaimStalePacks(store: Store): void {
   }
 }
 
+// Tier2 slice B: internal-only confirm channel (serviceWait loop exit).
+// Never derived from request args: a crafted wait request carrying a
+// "confirm" arg is just a plain snapshot and persists nothing.
+export type ServiceInternal = { confirmWait?: readonly string[] };
 export function service(
   store: Store,
   raw: unknown,
@@ -580,6 +585,7 @@ export function service(
   clockNow: () => Clock = systemClock,
   attestedPid?: number,
   daemonGen = "",
+  internal?: ServiceInternal,
 ): Reply {
   // Task 2.4 (shape i'): set inside invoke at the verified-session
   // seen-touch; consumed by the catch below to re-persist the touch
@@ -615,7 +621,11 @@ export function service(
       "invalid access classification",
     );
     write = classified === "write";
-    waitConfirm = k === "wait" && a["confirm"] !== undefined;
+    check(
+      internal?.confirmWait === undefined || k === "wait",
+      "internal confirm only for wait",
+    );
+    waitConfirm = k === "wait" && internal?.confirmWait !== undefined;
     let changed = false;
     let pending: CommittedEvent[] = [];
     const invoke = (): Data => {
@@ -845,6 +855,7 @@ export function service(
         at,
         clock,
         mode: store.m.mode,
+        confirmWait: internal?.confirmWait,
         mail: [],
         access: Object.freeze({ canWrite: write }),
         hint(target, ref) {
@@ -884,10 +895,13 @@ export function service(
       if (k === "wait") {
         // Tier2 slice B: plain snapshots return without persisting
         // (their in-memory marks are discarded; serviceWait dedupes
-        // loop-locally and confirms at loop exit). Confirm-mode
-        // calls persist delivered marks + heartbeat seen here,
-        // without a receipt (op is a front-door constant; a receipt
-        // would replay the first snapshot forever). Not audited.
+        // loop-locally and confirms at loop exit via the internal
+        // channel). Confirm-mode calls persist delivered marks +
+        // heartbeat seen here, without a receipt (op is a
+        // front-door constant; a receipt would replay the first
+        // snapshot forever). Not audited. Server handoff is not a
+        // client ack: a lost response can only replay the hint
+        // (ack remains delivery authority, duplicate-safe).
         if (!waitConfirm) return output;
         const body = JSON.stringify(s);
         check(bytes(body) <= 8388608, "project capacity", 1);
@@ -1093,7 +1107,12 @@ const COALESCE_MS = 1500,
     ),
   });
 
-async function nap(ms: number, watchDir: string | undefined): Promise<void> {
+async function nap(
+  ms: number,
+  watchDir: string | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return;
   if (!watchDir || ms <= 0) {
     if (ms > 0) await sleep(ms);
     return;
@@ -1103,6 +1122,7 @@ async function nap(ms: number, watchDir: string | undefined): Promise<void> {
   const event = new Promise<void>((r) => {
     wake = r;
   });
+  signal?.addEventListener("abort", wake, { once: true });
   try {
     w = watch(watchDir, { persistent: false }, () => wake());
   } catch {
@@ -1119,14 +1139,16 @@ async function nap(ms: number, watchDir: string | undefined): Promise<void> {
   try {
     await Promise.race([sleep(ms), event]);
   } finally {
+    signal?.removeEventListener("abort", wake);
     w?.close();
   }
 }
 export async function serviceWait(
   raw: unknown,
-  snap: (r: unknown) => Reply,
+  snap: (r: unknown, confirm?: readonly string[]) => Reply,
   watchDir: string | undefined,
   parentPid?: number,
+  signal?: AbortSignal,
 ): Promise<Reply> {
   let timeoutMs = 30000,
     parent: string | undefined,
@@ -1149,6 +1171,11 @@ export async function serviceWait(
   const collected: Data[] = [],
     seenIds = new Set<string>();
   for (;;) {
+    // Tier2 slice B: managed transport close (socket gone, process
+    // may still be alive) aborts before confirm so a retry wait
+    // re-offers the same mail.
+    if (signal?.aborted)
+      return { code: 3, data: { error: "transport closed" } };
     if (parent) {
       try {
         owner(parent);
@@ -1199,29 +1226,28 @@ export async function serviceWait(
     await nap(
       Math.min(until - now, watchDir ? BACKSTOP_MS : MANAGED_POLL_MS),
       watchDir,
+      signal,
     );
   }
+  if (signal?.aborted)
+    return { code: 3, data: { error: "transport closed" } };
   if (collected.length) {
     // Tier2 slice B confirm-on-handoff: delivered marks durably
     // persist only now, for the bounded batch about to be returned
-    // — never per poll. Abandoned loops (disconnect, parent-gone,
-    // snap error, listen_off) return above without confirming, so
-    // a retry wait re-offers the same mail. Best-effort: a failed
-    // confirm only risks duplicate redelivery (delivered is a
-    // hint; ack remains the authority).
+    // — never per poll — through the trusted internal confirm
+    // channel (never request args). Abandoned loops (transport
+    // close, parent-gone, snap error, listen_off) return above
+    // without confirming, so a retry wait re-offers the same mail.
+    // Server handoff != client ack: confirm marks a hint that the
+    // response was handed to the transport, not that the client
+    // read it (ack remains delivery authority; a lost response
+    // only risks duplicate-safe redelivery). Best-effort: a failed
+    // confirm only re-offers on the next wait.
     try {
-      snap({
-        ...req,
-        cmd: {
-          ...req.cmd,
-          args: {
-            ...req.cmd.args,
-            confirm: collected
-              .map((m) => z.string().parse(m["id"]))
-              .join(","),
-          },
-        },
-      });
+      snap(
+        raw,
+        collected.map((m) => z.string().parse(m["id"])),
+      );
     } catch {
       /* unconfirmed; next wait re-offers */
     }
