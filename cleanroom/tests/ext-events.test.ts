@@ -53,6 +53,47 @@ test("gates fail closed on deny, throw, thenable and malformed verdicts", () => 
       allow: true,
     }));
     assert.deepEqual(runGates("mail.before_send", payload), deny);
+    // Async-throwing gate: deny, and the orphaned rejection must
+    // be swallowed (an unhandled rejection would kill the process).
+    clearEventsForTest();
+    registerGate("builtin:t", "mail.before_send", async () => {
+      throw new Error("async boom");
+    });
+    assert.deepEqual(runGates("mail.before_send", payload), deny);
+    // Proxy whose `get` trap throws during then-detection:
+    // deny, never escape runGates.
+    clearEventsForTest();
+    registerGate(
+      "builtin:t",
+      "mail.before_send",
+      () =>
+        new Proxy(
+          {},
+          {
+            get: () => {
+              throw new Error("get trap boom");
+            },
+          },
+        ),
+    );
+    assert.deepEqual(runGates("mail.before_send", payload), deny);
+    // Proxy whose `has` trap throws during verdict parsing:
+    // deny, never escape runGates.
+    clearEventsForTest();
+    registerGate(
+      "builtin:t",
+      "mail.before_send",
+      () =>
+        new Proxy(
+          {},
+          {
+            has: () => {
+              throw new Error("has trap boom");
+            },
+          },
+        ),
+    );
+    assert.deepEqual(runGates("mail.before_send", payload), deny);
     for (const bad of [{}, null, "allow", { allow: false }, { allow: "yes" }]) {
       clearEventsForTest();
       registerGate("builtin:t", "mail.before_send", () => bad);
@@ -127,6 +168,35 @@ test("notify delivery: load order, frozen payloads, swallowed throws logged", ()
       configurable: true,
       value: original,
     });
+    clearEventsForTest();
+  }
+});
+
+test("deliverCommitted survives uncopyable payload, later events deliver", () => {
+  clearEventsForTest();
+  try {
+    const seen: string[] = [];
+    registerNotify("nt", "mail.committed", (p) => {
+      seen.push("nt:" + p.id);
+    });
+    const evil: Record<string, unknown> = {};
+    Object.defineProperty(evil, "x", {
+      enumerable: true,
+      get: () => {
+        throw new Error("getter boom");
+      },
+    });
+    assert.doesNotThrow(() =>
+      deliverCommitted([
+        { event: "mail.committed", payload: evil },
+        {
+          event: "mail.committed",
+          payload: { id: "m-good", to: "claude:y" },
+        },
+      ]),
+    );
+    assert.deepEqual(seen, ["nt:m-good"]);
+  } finally {
     clearEventsForTest();
   }
 });

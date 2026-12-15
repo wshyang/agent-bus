@@ -108,13 +108,34 @@ export function runGates(
     } catch {
       return deny(g.owner);
     }
-    if (
-      v !== null &&
-      (typeof v === "object" || typeof v === "function") &&
-      "then" in v
-    )
+    let thenFn: unknown;
+    try {
+      thenFn =
+        v !== null &&
+        (typeof v === "object" || typeof v === "function")
+          ? Reflect.get(v, "then")
+          : undefined;
+    } catch {
       return deny(g.owner);
-    const parsed = verdictSchema.safeParse(v);
+    }
+    if (thenFn !== undefined) {
+      // Thenable gate: deny, and swallow its rejection — an
+      // orphaned rejected promise would crash the process.
+      try {
+        if (typeof thenFn === "function")
+          Reflect.apply(thenFn, v, [undefined, () => undefined]);
+      } catch {
+        // Broken thenable: deny either way.
+      }
+      return deny(g.owner);
+    }
+    let parsed: ReturnType<typeof verdictSchema.safeParse>;
+    try {
+      parsed = verdictSchema.safeParse(v);
+    } catch {
+      // Hostile verdict object (throwing traps): refuse.
+      return deny(g.owner);
+    }
     if (!parsed.success) return deny(g.owner);
     if (!parsed.data.allow) return parsed.data;
   }
@@ -144,7 +165,15 @@ function logFault(owner: string, event: string, e: unknown): void {
 
 export function deliverCommitted(events: readonly CommittedEvent[]): void {
   for (const { event, payload } of events) {
-    const frozen: Record<string, unknown> = { ...payload };
+    let frozen: Record<string, unknown>;
+    try {
+      frozen = { ...payload };
+    } catch (e) {
+      // Uncopyable payload (throwing getter): skip this event's
+      // delivery; the commit stands, later events still deliver.
+      logFault("deliverCommitted", event, e);
+      continue;
+    }
     try {
       deepFreeze(frozen, new Set());
     } catch {
