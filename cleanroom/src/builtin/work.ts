@@ -173,6 +173,13 @@ export function work(
       check(!taskRows(ctx).some((t) => t.run === run));
       const verifier = a["verifier"] ?? "";
       check(!verifier || queue.test(verifier), "queue verifier required");
+      // Managed queue fence (domain send) refuses queue: recipients,
+      // so a queue verifier could never receive review mail there —
+      // reject the unusable config at open instead of at transition.
+      check(
+        !(ctx.mode === "managed" && verifier.startsWith("queue:")),
+        "queue verifier unusable in managed mode",
+      );
       const request = a["request"] ?? "";
       check(
         !request ||

@@ -1034,8 +1034,8 @@ test("ticket-20 MCP over stdio, managed", async (t) => {
 // inside the handler, bypassing the outer args.to fence. The
 // kernel send must refuse it with the fence fault, admitted by
 // the transport (isError, not -32602), task state unchanged.
-test("tier2: managed MCP tasks_update queue verifier refused atomically", async (t) => {
-  const { args, call, child, dir } = lab("managed");
+test("tier2: managed swarm init refuses queue verifier at open", async (t) => {
+  const { call, child, dir, run } = lab("managed");
   const d = child("op", "daemon", "start");
   t.after(() => d.kill());
   await ready(d);
@@ -1060,45 +1060,22 @@ test("tier2: managed MCP tasks_update queue verifier refused atomically", async 
   register("lead", "agy:lead", "north", "dev");
   register("rev", "claude:rev", "south", "review");
   const epoch = String(call("lead", "leader", "claim")["epoch"]);
-  call(
+  // Managed queue fence refuses queue: recipients at the kernel
+  // send, so swarm init rejects a queue: verifier at open (code 2)
+  // instead of failing the in_review transition late.
+  const refused = run(
     "lead",
-    "swarm",
-    "init",
-    "demo",
-    "--epoch",
-    epoch,
-    "--verifier",
-    "queue:any/review",
+    ["swarm", "init", "demo", "--epoch", epoch, "--verifier", "queue:any/review"],
+    2,
   );
-  call("lead", "tasks", "add", "one", "--epoch", epoch);
-  const out = batch(
-    args,
-    "lead",
-    [
-      {
-        name: "tasks_update",
-        arguments: {
-          id: "one",
-          epoch,
-          state: "in_review",
-          revision: "r1",
-          op: "tier2-mcp-1",
-        },
-      },
-    ],
-    60000,
+  assert.equal(refused["error"], "queue verifier unusable in managed mode");
+  assert.equal(
+    run("lead", ["tasks", "add", "one", "--epoch", epoch], 2)["error"],
+    "no run",
   );
-  assert.equal(out.calls[0]?.code, null, "handler fault, not transport");
-  assert.equal(out.calls[0]?.isError, true);
-  assert.match(out.calls[0]?.text ?? "", /managed workflow disabled/);
-  const task = z
-    .object({
-      tasks: z.array(
-        z.object({ id: z.string(), state: z.string(), review: z.string() }),
-      ),
-    })
+  const tasks = z
+    .object({ tasks: z.array(z.object({ id: z.string() })) })
     .parse(call("lead", "tasks", "list"))
-    .tasks.find((x) => x.id === "one");
-  assert.equal(task?.state, "pending");
-  assert.equal(task?.review, "");
+    .tasks;
+  assert.equal(tasks.length, 0);
 });

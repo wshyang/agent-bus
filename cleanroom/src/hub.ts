@@ -110,15 +110,32 @@ export class Hub {
     this.starts.push(now);
     return s.ticket;
   }
-  put(k: string, ticket: string, now: number, raw: unknown) {
+  // Non-mutating ticket gate (tier2#2): callers validating before
+  // drift accounting must not consume the ticket on refusal.
+  checkTicket(k: string, ticket: string, now: number) {
     this.expire(now);
     const s = this.sources.get(k);
     check(
       s && ticket && ticket === s.ticket && now - s.last < 1000,
       "stale content ticket",
     );
+  }
+  parseEvents(raw: unknown) {
+    return event.array().max(128).parse(raw);
+  }
+  driftCopy(k: string) {
+    return this.sources.get(k)?.drift.slice() ?? null;
+  }
+  restoreDrift(k: string, copy: boolean[] | null) {
+    const s = this.sources.get(k);
+    if (s && copy) s.drift = copy;
+  }
+  put(k: string, ticket: string, now: number, raw: unknown) {
+    this.checkTicket(k, ticket, now);
+    const s = this.sources.get(k);
+    check(s, "stale content ticket");
+    const events = this.parseEvents(raw);
     s.ticket = "";
-    const events = event.array().max(128).parse(raw);
     const size = (x: unknown) => bytes(JSON.stringify(x));
     if (
       size([...s.events, ...events]) > 49152 ||

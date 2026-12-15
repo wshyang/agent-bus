@@ -54,22 +54,36 @@ export function observe(c: Context, root: string, events: Data[]): Data {
     // 4.4c held peers refuse fail-closed pre-put (no throw: the
     // refusal must persist with the snapshot in the write txn).
     if (p.hold) return { accepted: false, hold: true, error: "drift hold" };
+    // tier2#2: validate BEFORE drift accounting — a current unused
+    // ticket and schema-valid events — so expired/duplicate tickets
+    // and invalid samples never advance the durable hold ring. The
+    // ring sample is rolled back if the write itself fails.
+    hub.checkTicket(p.grant, q.ticket, now);
+    const events = hub.parseEvents(q.events);
     if (q.stats) {
       const len = Array.isArray(q.events) ? q.events.length : -1,
         size = bytes(JSON.stringify(q.events) ?? ""),
         bad =
           (q.stats.events !== undefined && q.stats.events !== len) ||
-          (q.stats.bytes !== undefined && q.stats.bytes !== size);
-      if (hub.drift(p.grant, bad)) {
-        const old = p.grant;
-        p.hold = true;
-        p.source = "";
-        p.grant = "";
-        hub.revoke(old);
-        return { accepted: false, hold: true, error: "drift hold" };
+          (q.stats.bytes !== undefined && q.stats.bytes !== size),
+        before = hub.driftCopy(p.grant);
+      try {
+        if (hub.drift(p.grant, bad)) {
+          const old = p.grant;
+          p.hold = true;
+          p.source = "";
+          p.grant = "";
+          hub.revoke(old);
+          return { accepted: false, hold: true, error: "drift hold" };
+        }
+        hub.put(p.grant, q.ticket, now, events);
+      } catch (e) {
+        hub.restoreDrift(p.grant, before);
+        throw e;
       }
+      return { accepted: true };
     }
-    hub.put(p.grant, q.ticket, now, q.events);
+    hub.put(p.grant, q.ticket, now, events);
     return { accepted: true };
   }
   if (cmd.action === "observe") {

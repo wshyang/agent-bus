@@ -16,9 +16,12 @@ test("bounded per-view content, independent revocation, stale capabilities", () 
   assert.throws(() =>
     h.put("p", token, now, [{ kind: "raw", text: "secret" }]),
   );
-  const next = h.reserve("p", now + 1000);
-  assert.ok(next);
-  h.put("p", next, now + 1000, [{ kind: "excerpt", text: "x" }]);
+  // tier2#2 parse-before-consume: the invalid put throws before
+  // consuming the ticket, so a corrected retry with the same
+  // ticket succeeds. (Reserving fresh instead would inject a
+  // gap: the still-outstanding ticket marks a skipped window.)
+  h.put("p", token, now, [{ kind: "excerpt", text: "x" }]);
+  const next = token;
   assert.deepEqual(h.request("p", "v", now + 1200)?.events, [
     { kind: "excerpt", text: "x" },
   ]);

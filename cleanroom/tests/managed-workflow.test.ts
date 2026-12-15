@@ -144,13 +144,15 @@ test("work/leader scenario in managed mode", async (t) => {
 // Tier2 nested-mail fence: tasks_update to in_review sends the
 // review mail to the swarm verifier resolved from state, not from
 // outer args — the pipeline fence (args.to only) cannot see it.
-// In managed mode with a queue: verifier the transition must be
-// refused with the fence fault (code 2, "managed workflow
-// disabled") and leave BOTH the task and the mail untouched.
+// In managed mode the queue fence refuses queue: recipients at
+// the kernel send, so a queue: verifier is unusable there —
+// swarm init rejects it at open (code 2) instead of letting the
+// in_review transition fail late.
 async function verifierScenario(
   mode: "standalone" | "managed",
   verifier: string,
   t: { after: (fn: () => void) => void },
+  initCode = 0,
 ) {
   const { call, run, child, dir, root, init } = lab(mode);
   if (mode === "managed") {
@@ -181,15 +183,27 @@ async function verifierScenario(
   register("a", "pi:q", "north", "dev");
   register("b", "claude:r", "south", "review");
   assert.equal(call("a", "leader", "claim")["epoch"], 1);
-  call(
+  const initRes = run(
     "a",
-    "swarm",
-    "init",
-    "demo",
-    "--epoch",
-    "1",
-    ...(verifier ? ["--verifier", verifier] : []),
+    [
+      "swarm",
+      "init",
+      "demo",
+      "--epoch",
+      "1",
+      ...(verifier ? ["--verifier", verifier] : []),
+    ],
+    initCode,
   );
+  if (initCode)
+    return {
+      call,
+      run,
+      task: () => undefined,
+      initRes,
+      root,
+      rootId: val(init, "root"),
+    };
   call("a", "tasks", "add", "x", "--epoch", "1");
   const task = () =>
     z
@@ -205,35 +219,26 @@ async function verifierScenario(
       })
       .parse(call("a", "tasks", "list"))
       .tasks.find((x) => x.id === "x");
-  return { call, run, task, root, rootId: val(init, "root") };
+  return {
+    call,
+    run,
+    task,
+    initRes,
+    root,
+    rootId: val(init, "root"),
+  };
 }
 
-test("managed tasks_update queue verifier refused atomically (CLI)", async (t) => {
-  const { run, task } = await verifierScenario(
+test("managed swarm init refuses queue verifier at open (CLI)", async (t) => {
+  const { run, initRes } = await verifierScenario(
     "managed",
     "queue:any/review",
     t,
-  );
-  assert.equal(task()?.["state"], "pending");
-  const refused = run(
-    "a",
-    [
-      "tasks",
-      "update",
-      "x",
-      "--epoch",
-      "1",
-      "--state",
-      "in_review",
-      "--revision",
-      "r1",
-    ],
     2,
   );
-  assert.equal(refused["error"], "managed workflow disabled");
-  // Task unchanged and no review mail exists to claim.
-  assert.equal(task()?.["state"], "pending");
-  assert.equal(task()?.["review"], "");
+  assert.equal(initRes["error"], "queue verifier unusable in managed mode");
+  // No run was opened: tasks cannot be added, nothing to claim.
+  assert.equal(run("a", ["tasks", "add", "x", "--epoch", "1"], 2)["error"], "no run");
   assert.equal(run("b", ["claim"], 1)["error"], "no claim");
 });
 
