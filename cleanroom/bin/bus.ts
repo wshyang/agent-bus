@@ -160,7 +160,7 @@ function prescan(argv: string[]) {
     // Env fallback (argv wins): AGENT_BUS_NO_EXTENSIONS=1 loads kernel only.
     noExtensions = process.env["AGENT_BUS_NO_EXTENSIONS"] === "1",
     first: string | undefined;
-  const bools = ["json", "nested", "tui", "auto-ack", "allow-offline", "no-extensions"];
+  const bools = ["json", "nested", "tui", "auto-ack", "allow-offline", "force", "no-extensions"];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i] ?? "";
     if (x === "--") {
@@ -244,6 +244,7 @@ async function run() {
     "tui",
     "auto-ack",
     "allow-offline",
+    "force",
     "no-extensions",
   ];
   const words: string[] = [];

@@ -41,6 +41,25 @@ async function scenario(
   assert.match(JSON.stringify(call("a", "lease", "list")), /src\/\*\*/);
   call("a", "lease", "renew", "src/**");
 
+  // 4.4a force-release (CLI-only, audited): leader may release
+  // another holder's exact-resource lease row; a non-leader peer
+  // may not, and the operator (owner profile, no peer row) may.
+  call("b", "lease", "acquire", "docs/**");
+  const forced = call("a", "lease", "release", "docs/**", "--force");
+  assert.equal(forced["forced"], true);
+  assert.match(JSON.stringify(forced["released"]), /"resource":"docs\/\*\*"/);
+  assert.doesNotMatch(JSON.stringify(call("a", "lease", "list")), /docs/);
+  run("b", ["lease", "release", "src/**", "--force"], 4);
+  assert.match(JSON.stringify(call("a", "lease", "list")), /src\/\*\*/);
+  call("b", "lease", "acquire", "docs/**");
+  assert.equal(
+    call("op", "lease", "release", "docs/**", "--force", "--project", "lab")[
+      "forced"
+    ],
+    true,
+  );
+  assert.doesNotMatch(JSON.stringify(call("a", "lease", "list")), /docs/);
+
   // Swarm and tasks: init, add with dependency, cycle refused, list.
   assert.equal(call("a", "swarm", "init", "demo", "--epoch", "1")["run"], "demo");
   call("a", "tasks", "add", "x", "--epoch", "1");

@@ -32,7 +32,16 @@ export function leaderBuiltin(
   const mono = ctx.clock.mono,
     at = ctx.clock.now,
     sc = stateScalars(ctx);
-  requiredPeer(ctx);
+  // Operator force-release (4.4a) has no peer row; other cases
+  // still require one here (and again in-case where needed).
+  if (
+    !(
+      k === "lease.release" &&
+      a["force"] === "true" &&
+      ctx.caller.kind === "owner"
+    )
+  )
+    requiredPeer(ctx);
   const core = ctx.core;
   switch (k) {
     case "leader.claim": {
@@ -87,6 +96,46 @@ export function leaderBuiltin(
     case "lease.check":
     case "lease.renew":
     case "lease.release": {
+      if (k === "lease.release" && a["force"] === "true") {
+        // 4.4a CLI-only: operator or current leader may release any
+        // holder's exact-resource lease row (row only, no workspace
+        // touch); service audit ref = returned id.
+        const operator = ctx.caller.kind === "owner",
+          me = peerRows(ctx).find((x) => x.id === ctx.caller.session),
+          leader = !!me && sc.lead === me.inc && sc.expires > mono;
+        check(operator || (me && !me.nested), "session required");
+        check(core, "core ops unavailable");
+        const resources = [...new Set((a["resource"] ?? "").split(","))],
+          items = leaseRows(ctx).filter((l) => l.expires > mono),
+          released: { resource: string; holder: string }[] = [];
+        check(resources.length <= 32);
+        for (const r of resources) {
+          check(
+            /^[\w*:./-]{1,160}$/.test(r) &&
+              !r.includes("..") &&
+              !r.startsWith("/"),
+            "invalid resource",
+          );
+          const held = items.filter((l) => l.resource === r);
+          check(held.length, "no lease", 4);
+          check(
+            operator || leader || held.every((l) => l.holder === me?.inc),
+            "lease conflict",
+            4,
+          );
+          for (const l of held) {
+            l.expires = 0;
+            released.push({ resource: l.resource, holder: l.holder });
+          }
+        }
+        core.section("leases").set(items.filter((l) => l.expires > mono));
+        return {
+          resources,
+          forced: true,
+          released,
+          id: released.map((l) => `${l.resource}@${l.holder}`).join(","),
+        };
+      }
       const p = requiredPeer(ctx),
         resources = [...new Set((a["resource"] ?? "").split(","))],
         items = leaseRows(ctx).filter((l) => l.expires > mono);

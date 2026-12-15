@@ -644,8 +644,11 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     owner: "builtin:leader",
     args: z.strictObject({
       "resource": z.string().min(1).optional(),
+      "force": z.literal("true").optional(),
+      "project": z.string().min(1).optional(),
     }),
-    positional: ["resource"],
+    positional: ["resource", "force", "project"],
+    flags: ["force"],
     access: "write",
   },
   {

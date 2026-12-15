@@ -53,7 +53,7 @@ export function catalogueFor(kind: Kind): Described[] {
 export function needsDescribe(action: string) {
   return registry.get(action) === undefined;
 }
-const bools = ["json", "nested", "tui", "auto-ack", "allow-offline", "no-extensions"];
+const bools = ["json", "nested", "tui", "auto-ack", "allow-offline", "force", "no-extensions"];
 export function mapArgv(
   argv: string[],
   catalogue: readonly Described[],

@@ -66,7 +66,7 @@ const FROZEN_FORMS: Record<string, string> = {
   "leader.checkpoint": "body epoch",
   "lease.acquire": "resource",
   "lease.renew": "resource",
-  "lease.release": "resource",
+  "lease.release": "resource force project",
   "lease.check": "resource",
   "lease.list": "",
   "swarm.init": "id epoch request verifier",

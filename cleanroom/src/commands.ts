@@ -64,6 +64,7 @@ export function parse(argv: string[]) {
       "tui",
       "auto-ack",
       "allow-offline",
+      "force",
       "no-extensions",
     ].includes(k);
     const v = rest.length ? rest.join("=") : flag ? "true" : argv[++i];
