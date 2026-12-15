@@ -104,13 +104,14 @@ test("mapArgv parity with standalone parse (slice G)", () => {
   );
   // Bare positional token never fills the internal tokenHash slot;
   // it lands on the next non-internal field (model).
-  const reg = mapArgv(
-    ["register", "s", "1", "p", "r", "v", "a", "true", "MODELX"],
-    cat,
-  );
+  const regArgv = ["register", "s", "1", "p", "r", "v", "a", "true", "MODELX"];
+  const reg = mapArgv(regArgv, cat);
   assert.ok(reg);
   assert.equal(reg.cmd.args["tokenHash"], undefined);
   assert.equal(reg.cmd.args["model"], "MODELX");
+  const regStandalone = parse(regArgv);
+  assert.equal(regStandalone.cmd.args["tokenHash"], undefined);
+  assert.equal(regStandalone.cmd.args["model"], "MODELX");
   // Happy path parity: same argv maps to the same args both ways.
   const argv = ["send", "@b", "hi", "--kind", "notice"];
   assert.deepEqual(mapArgv(argv, cat)?.cmd.args, parse(argv).cmd.args);

@@ -129,16 +129,22 @@ export function parse(argv: string[]) {
         ? forms[action]
         : fail("unsupported operation or disabled profile")
     )?.split(" ") ?? [];
+  // Internal fields (def.internal, today tokenHash/proofHash) are
+  // never CLI flags or positional fills — mirror managed mapArgv.
+  const internal = new Set([
+    ...(registry.get(action)?.internal ?? []),
+    "tokenHash",
+    "proofHash",
+  ]);
   for (const v of pos) {
-    const field = fields.find((k) => k && !Object.hasOwn(opts, k));
+    const field = fields.find(
+      (k) => k && !internal.has(k) && !Object.hasOwn(opts, k),
+    );
     check(field, "unexpected argument");
     opts[field] = v;
   }
   for (const k of Object.keys(opts))
-    check(
-      fields.includes(k) && !["tokenHash", "proofHash"].includes(k),
-      "unsupported flag " + k,
-    );
+    check(fields.includes(k) && !internal.has(k), "unsupported flag " + k);
   return {
     root,
     file,
