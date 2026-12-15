@@ -149,7 +149,9 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["state"],
     access: "write",
-    scopes: { adapter: "full" },
+    // Ticket 36: session+adapter CLI heartbeat (verified revival);
+    // no `mcp` flag, so MCP transport never gains heartbeat.
+    scopes: { adapter: "full", session: "full" },
   },
   {
     action: "deregister",

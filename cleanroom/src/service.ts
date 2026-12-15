@@ -379,7 +379,11 @@ function execute(store: Store, c: Context): Data {
         verified: c.caller.verified,
       };
     case "heartbeat":
-      check(who.kind === "adapter", "trusted host only");
+      check(
+        who.kind === "adapter" || who.kind === "session",
+        "trusted host only",
+      );
+      p.stopped = 0;
       p.seen = at;
       p.busy = z.enum(["idle", "busy"]).parse(a["state"] ?? "idle") === "busy";
       if (s.lead === p.inc && s.expires > c.clock.mono)
@@ -505,10 +509,15 @@ export function service(
         backfillStart(me, k);
       const caller = callerOf(who, me, attestedPid, store.m.mode);
       if (who.session) {
+        // Ticket 36: explicit verified heartbeat revives a stopped
+        // slot for session+adapter kinds only; all other actions
+        // (poll/read/MCP) still refuse stopped peers.
         check(
           me &&
             me.id === who.session &&
-            !me.stopped &&
+            (!me.stopped ||
+              (k === "heartbeat" &&
+                (who.kind === "session" || who.kind === "adapter"))) &&
             caller.verified &&
             verified(me),
           "stale binding",
