@@ -33,7 +33,7 @@ const FROZEN_FORMS: Record<string, string> = {
   "reply": "id body kind subject priority artifact fork",
   "post": "body subject kind priority artifact fork",
   "inbox": "auto-ack offset limit",
-  "board": "offset limit dump-frame tui",
+  "board": "offset limit dump-frame tui view",
   "thread": "id offset limit",
   "ack": "id",
   "claim": "",

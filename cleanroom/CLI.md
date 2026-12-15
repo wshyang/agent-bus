@@ -36,7 +36,7 @@ Synthetic syntax examples using the standalone README function
 printf 'What is the milestone?' | bus a send @two --kind query --subject 'Milestone' --op q1
 bus b inbox --offset 0 --limit 10
 bus b post 'Review @one' --op post1
-bus b board --dump-frame 80x24
+bus b board --dump-frame 80x24 --view board
 bus b wait --timeout 0
 bus a leader claim
 bus a lease acquire 'src/**,lock:docs'
@@ -53,7 +53,7 @@ bus a fanout '[{"to":"@two","body":"review"}]'
 
 A project recipient is project:demo. Board posts use board:demo. Direct addresses are native IDs or @alias. Queue form is queue:harness/role, with any as wildcard harness. Filters run before trust. Role names and external text do not create permissions. Message body bytes are limited to 4096 or 8192 for task.result, subject to 160. Leader changes default to normal. A project notice defaults to low. Lease, leader, session freshness and claim defaults are 1800, 120, 300 and 900 seconds respectively. There is no automatic model delivery.
 
-Pilot exit categories are 0 for success including empty inbox, 1 for operational unavailability, no claim or wait timeout, 2 for invalid, unsupported or unauthorized, 3 for missing wait parent, 4 for lease conflict, 5 for occupied leadership and 6 for stale epoch. Worktree exit 7 has no enabled path. --dump-frame uses bounded WIDTHxHEIGHT, 20–240 by 4–100. TUI is a snapshot. watch returns a finite event snapshot. Inbox lists at most 20 oldest unacknowledged selections per request. Explicit --auto-ack freezes the result and operation ID transactionally. After result pruning, retries report committed and unavailable. Do not use a new ID after an unknown submission. --out creates a new private profile. If issuance loses its local destination or response, rotate explicitly with a new owner operation and fresh --out file.
+Pilot exit categories are 0 for success including empty inbox, 1 for operational unavailability, no claim or wait timeout, 2 for invalid, unsupported or unauthorized, 3 for missing wait parent, 4 for lease conflict, 5 for occupied leadership and 6 for stale epoch. Worktree exit 7 has no enabled path. --dump-frame WIDTHxHEIGHT --view board|artifacts|locks is a one-shot snapshot dump to stdout (default view board; --tui alone is the 80x24 board snapshot): it issues only that view's reads once — board: board, peers, tasks.list; artifacts: those plus context.list; locks: leader.status, lease.list, tasks.list, peers — never wait, through the normal front door in both standalone and managed modes. WIDTHxHEIGHT is bounded 20–240 by 4–100 and validated before any read. A frame is a deterministic pure function of (snapshot, view, width, height, clock) — identical inputs render byte-identical frames — and below 40x12 it renders the too-small placeholder. watch returns a finite event snapshot. Inbox lists at most 20 oldest unacknowledged selections per request. Explicit --auto-ack freezes the result and operation ID transactionally. After result pruning, retries report committed and unavailable. Do not use a new ID after an unknown submission. --out creates a new private profile. If issuance loses its local destination or response, rotate explicitly with a new owner operation and fresh --out file.
 
 ## Extensions (operator front door)
 

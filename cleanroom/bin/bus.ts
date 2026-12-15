@@ -13,9 +13,7 @@ import {
   key,
   save,
   hash,
-  bounded,
   num,
-  projectFrame,
   type Profile,
   type Command,
   type Reply,
@@ -23,6 +21,7 @@ import {
 } from "../src/common.ts";
 import { credentials, init, open, repair, inspect } from "../src/storage.ts";
 import { service, serviceWait } from "../src/service.ts";
+import { dumpFrame } from "../src/views/dump.ts";
 import { daemon, rpc } from "../src/wire.ts";
 import { mcp } from "../src/mcp.ts";
 import { recoveryActions } from "../src/identity.ts";
@@ -390,23 +389,25 @@ async function run() {
     }
   } else check(!parsed.out, "unsupported --out");
   const dim = a["dump-frame"];
-  if (dim) check(/^\d+x\d+$/.test(dim), "invalid dimensions");
-  const r = await call(cmd);
-  if (!r.code && issued && parsed.out) save(parsed.out, issued);
-  if (!r.code && (dim || a["tui"])) {
-    const [w, h] = (dim ?? "80x24").split("x"),
-      width = num(w, 240, 20),
-      height = num(h, 100, 4);
-    const text = projectFrame(bounded(JSON.stringify(r.data), 200000)).replace(
-      /[^ -~]/g,
-      "?",
+  if (dim || a["tui"]) {
+    // One-shot dump-frame (7.3): renderFrame over the per-view read
+    // set through the normal front door (standalone service or
+    // managed RPC via call()); read-only, `wait` never issued.
+    // --tui alone is the 80x24 board snapshot.
+    check(!dim || /^\d+x\d+$/.test(dim), "invalid dimensions");
+    const [w, h] = (dim ?? "80x24").split("x");
+    const frame = await dumpFrame(
+      call,
+      a["view"] ?? "board",
+      num(w, 240, 20),
+      num(h, 100, 4),
+      () => Date.now(),
     );
-    for (let i = 0; i < height; i++)
-      process.stdout.write(
-        text.slice(i * width, i * width + width).padEnd(width) + "\n",
-      );
+    process.stdout.write(frame + "\n");
     return;
   }
+  const r = await call(cmd);
+  if (!r.code && issued && parsed.out) save(parsed.out, issued);
   output(r);
 }
 run().catch((e: unknown) => output(error(e)));
