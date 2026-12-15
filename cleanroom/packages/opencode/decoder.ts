@@ -1,25 +1,60 @@
-import { distinct, obj, ref, guard, visible, gap } from "./safe.ts";
+import {
+  distinct,
+  obj,
+  ref,
+  guard,
+  visible,
+  gap,
+  str,
+  type Event,
+} from "./safe.ts";
+
+/**
+ * Opencode file-record decoder (ticket 40 pin Option A, task 6.5).
+ * Input is the persisted JSONL record shape captured under
+ * .scratch/cleanroom-parity/assets/fixtures/opencode/: envelope
+ * {id, session_id, type, seq, data{content:[{type:"text",text} |
+ * {type:"reasoning",native,...}]}}. The live event-bus shape
+ * (session.text.ended, ticket 27) is NOT decoded here.
+ * Reasoning parts are dropped (owner pin). Unknown record types for
+ * this session gap() so drift counters see them; session headers
+ * carry no events. seq is the global per-session stream sequence:
+ * the first record sets the base, a jump emits one gap and resyncs.
+ */
 export function opencode(session: string) {
   const once = distinct();
-  let seq = 0;
+  let seq: number | null = null;
   return guard((x) => {
     if (!obj(x)) return gap();
-    if (x["type"] !== "session.text.ended") return [];
-    const segment = x["segmentID"],
-      msg = x["messageID"];
-    if (
-      !ref(session) ||
-      x["sessionID"] !== session ||
-      !ref(segment) ||
-      !ref(msg)
-    )
-      return gap();
-    const seen = once(JSON.stringify([segment, msg]), x);
+    const t = x["type"];
+    if (typeof t !== "string") {
+      // Session header record (id/slug/directory/...): no event.
+      return ref(x["id"]) && typeof x["directory"] === "string" ? [] : gap();
+    }
+    const sid = x["session_id"];
+    if (!ref(sid)) return gap();
+    if (sid !== session) return [];
+    if (t !== "assistant" && t !== "idle" && t !== "compaction") return gap();
+    const id = x["id"];
+    if (!ref(id)) return gap();
+    const s = x["seq"];
+    if (typeof s !== "number" || !Number.isInteger(s) || s < 1) return gap();
+    const seen = once(id, x);
     if (seen) return seen;
-    if (x["seq"] !== seq + 1) return gap();
-    seq++;
-    if (x["role"] !== "assistant" || x["visible"] !== true) return [];
-    return typeof x["text"] === "string" ? visible(x["text"]) : gap();
+    const out: Event[] = [];
+    if (seq !== null && s !== seq + 1) out.push(...gap());
+    seq = s;
+    if (t !== "assistant") return out;
+    const data = x["data"];
+    if (!obj(data)) return [...out, ...gap()];
+    const content = data["content"];
+    if (!Array.isArray(content)) return [...out, ...gap()];
+    const text = content
+      .flatMap((b) =>
+        obj(b) && b["type"] === "text" && str(b["text"]) ? [b["text"]] : [],
+      )
+      .join("\n");
+    return [...out, ...visible(text)];
   });
 }
 export const decoder = opencode;
