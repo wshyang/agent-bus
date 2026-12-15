@@ -124,24 +124,29 @@ test("Claude error precedence and isolated display batches", () => {
 test("OpenCode local explicit assistant, continuity, no part fallback", () => {
   const d = opencode("x"),
     e = {
-      type: "session.text.ended",
-      sessionID: "x",
-      segmentID: "s",
-      messageID: "m",
+      id: "m1",
+      session_id: "x",
+      type: "assistant",
       seq: 1,
-      visible: true,
-      role: "assistant",
-      text: "hello",
+      data: { content: [{ type: "text", text: "hello" }] },
     };
-  assert.deepEqual(d({ ...e, type: "message.part.updated" }), []);
+  assert.deepEqual(d({ ...e, id: "p1", type: "message.part.updated" }), [
+    { kind: "gap" },
+  ]);
   assert.deepEqual(d(e), [{ kind: "excerpt", text: "hello" }]);
   assert.deepEqual(d(e), []);
-  assert.deepEqual(d({ ...e, seq: 2, segmentID: "s2", role: "user" }), []);
-  assert.deepEqual(d({ ...e, seq: 3, segmentID: "s3" }), [
+  assert.deepEqual(
+    d({ id: "i2", session_id: "x", type: "idle", seq: 2, data: {} }),
+    [],
+  );
+  assert.deepEqual(d({ ...e, id: "m3", seq: 3 }), [
     { kind: "excerpt", text: "hello" },
   ]);
-  assert.deepEqual(d({ ...e, seq: 5, segmentID: "s5" }), [{ kind: "gap" }]);
-  assert.deepEqual(d({ ...e, sessionID: "no" }), [{ kind: "gap" }]);
+  assert.deepEqual(d({ ...e, id: "m5", seq: 5 }), [
+    { kind: "gap" },
+    { kind: "excerpt", text: "hello" },
+  ]);
+  assert.deepEqual(d({ ...e, id: "m6", session_id: "no" }), []);
 });
 test("Agy existing headless only, mismatched init, duplicates and omissions", () => {
   const d = agy("x"),
