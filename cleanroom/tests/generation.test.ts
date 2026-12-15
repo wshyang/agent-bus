@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { lab, ready, ended, cli, parse } from "./util.ts";
 
@@ -132,6 +132,76 @@ test("restart kills trust grants until re-granted", async (t) => {
     Array.isArray(regained["trust"]) && regained["trust"].length === 1,
     JSON.stringify(regained),
   );
+});
+
+// Task 3.4 (fc26): the generation transition sweeps ALL projects at
+// daemon startup (executor, pre-ready) — a project untouched since
+// the restart must not keep dead-generation trust (or leases) at rest,
+// even before any post-restart request names any project.
+test("daemon start sweeps untouched sibling project trust", async (t) => {
+  const { call, issue, child, root } = lab("managed");
+  let d = child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+  issue("a", "pi:a");
+  issue("c", "pi:c", "dev", "other");
+  issue("d", "pi:d", "dev", "other");
+  call("c", "trust.add", "pi:d");
+  call("op", "trust.project", "on", "other");
+  call("c", "lease", "acquire", "src/**");
+  assert.equal(call("c", "trust.list")["project"], true);
+
+  d.kill();
+  await ended(d);
+  d = child("op", "daemon", "start");
+  await ready(d);
+
+  // No request at all since ready: the startup sweep already ran.
+  const db = new DatabaseSync(join(root, "store"), { readOnly: true });
+  const rows = db.prepare("SELECT name, body FROM project ORDER BY name").all();
+  db.close();
+  const byName = new Map(
+    rows.map((r) => [String(r["name"]), JSON.parse(String(r["body"]))]),
+  );
+  const other = byName.get("other");
+  assert.ok(other, "other project row present");
+  assert.equal(other["trust"], false);
+  assert.equal(other["daemonGen"], byName.get("lab")["daemonGen"]);
+  assert.ok(other["daemonGen"].length > 0, "swept project stamped new gen");
+  assert.deepEqual(other["leases"], []);
+  const cTrust = other["peers"].find((p: { alias: string }) => p.alias === "c")["trust"];
+  assert.deepEqual(cTrust, []);
+});
+
+// Task 3.4 (fc26, standalone): persistence-by-design. No daemon
+// generation exists in standalone mode, so trust grants persist
+// across invocations: peer grants are inc-keyed (inert for a
+// re-registered sender) and a stopped sender is refused downstream
+// (stale binding); project trust is operator-toggled. Pinned here so
+// the semantics are explicit, not accidental.
+test("standalone trust persists across invocations (by design)", async () => {
+  const { call, run, issue } = lab("standalone");
+  issue("a", "pi:a");
+  issue("b", "pi:b");
+  call("a", "trust.add", "pi:b");
+  call("op", "trust.project", "on", "lab");
+  const before = call("a", "trust.list");
+  assert.ok(
+    Array.isArray(before["trust"]) && before["trust"].length === 1,
+    JSON.stringify(before),
+  );
+  assert.equal(before["project"], true);
+
+  // Stopped sender: grant entry persists (by design) but is inert —
+  // dispatch refuses the stopped session downstream.
+  call("b", "deregister");
+  assert.equal(run("b", ["send", "pi:a", "hi"], 2)["error"], "stale binding");
+  const after = call("a", "trust.list");
+  assert.ok(
+    Array.isArray(after["trust"]) && after["trust"].length === 1,
+    JSON.stringify(after),
+  );
+  assert.equal(after["project"], true);
 });
 
 test("restart keeps a leader whose holder re-verifies alive", async (t) => {
