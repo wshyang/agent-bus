@@ -137,7 +137,7 @@ ded96df7103459f9bbb400b3ef724b597fca38259403bee8f6fc5933d2803c7f  ./src/builtin/
 fc9f06c77a86b5d7750325ed813b904757f1edd6a93c359927bd8f780722f83d  ./src/builtin/model.ts
 f45b2b5bb8365043db99fa3e791cfbea2d706f605d8064e4820c28399c1a3270  ./src/builtin/trust.ts
 af1f69c51097df2977fec5185282896a0903467d7f3ba8b4f91e65da1d457f63  ./src/builtin/usage.ts
-b2350b54ea83ffbae01761a0d5a7170c314971edd3e8709de8f2bef79f4bb393  ./src/builtin/work.ts
+4a4d151d9493099797ed94b56a5218808c2e51cd078931aa88a2b3948ccbe20c  ./src/builtin/work.ts
 c7822d5eef6ed2f037499e1dad09a5b71f975279d0f35c676bb6a63e3dbb3b47  ./src/clock.ts
 f52e01ee637c0f7d71c45d3ab5432fe37ba0649035130a81de4702ca91279eb1  ./src/commands.ts
 0a8af5cd063870081c46a7463eccdbce5df26d68798d67cafaf9710ddc8b79d1  ./src/common.ts
@@ -148,10 +148,10 @@ f786325c6c38439dfba9bef11606e52d70c1c5eac54bd1037732425a70d219f0  ./src/executor
 0ca8b3b3955eee6b199cede6ad6a025617a840a60aeecbc9a6b2ed5f689d9f81  ./src/ext/context.ts
 df2aa03a7923715f7eaf56fdadfe7c44f5318fa281f65a17c992e77c4c76db48  ./src/ext/events.ts
 559ad8b0c4bc47b5c4fe191c1f9177507c48583519aad836e9516ca5b8cf2061  ./src/ext/load.ts
-9aac7ff178999a58d24dc02c8bda699fd0a32283ed729fb68d129a25fa28364e  ./src/hub.ts
+aaa7ddf89824a29e2e1818716834369b108f453556cc3ca54b15ee1fa5a115c4  ./src/hub.ts
 ac12595853b06436670d69b75459273d713060b675de6e7a5f222bc55b31d3e0  ./src/identity.ts
 08022993ff6a64b7eb2fe3df794e2fe6008fd1743cf8a4ef688c0c1d3fc69707  ./src/mcp.ts
-f5898d2c74238e15a39c657cd5c8096cb7c73c862ffdddb8080009f12cebf98f  ./src/observation.ts
+f66040d3411e00735ff75440cc13d8b31878df5c79b253550fc606d0210fd7a6  ./src/observation.ts
 64a8840d21b487bcd1264c45155b97e38c613d82268b7942bb0bdb68e1c0ddc8  ./src/registry.ts
 15ee01e0ec667c37b3dae7e91007881b7618da4573f4aca6091cf57fa3ffda42  ./src/service.ts
 ef85bd6dc1853d3cc8274a4ecfff7dc1b95a80c41ab2b422dd91e7870e555743  ./src/storage.ts
@@ -168,7 +168,7 @@ e70f55abc279fc6c90a65fd1c6459f6ba1d3b7220dda7156928a45cbd659c36a  ./tests/cli-do
 d87638f09a17c1843340f0f6cc376b7eab889ee5f1837c6515eaadd425ea5ac7  ./tests/clock.test.ts
 de422faf4ccab9316e5eb14ea8d207678c9c9ca66a66365b24ec4d91384dc4bf  ./tests/core.test.ts
 5815b1abe7a4916ef6878ac89020249fdd08d960fe2a65e2a55a1bb39c4e76a7  ./tests/describe.test.ts
-591f7de7dc75d12696a548e1d07d928e766007251a63a683b53300a20e9946bd  ./tests/drift.test.ts
+9c7ec709bd3a099ed510fa35dd06d53c21b8cc2cd6bae17829c0dce0ef969ef6  ./tests/drift.test.ts
 ae263ec5b48c9b53fec25d140cb11d6c5daf4473e331c336cc6c9b53f5130684  ./tests/dump-frame.test.ts
 17c3d85454481a7b11d55d563ecc340ac65b20ae5656fc9bd1990cd75ec04d4b  ./tests/e2e.test.ts
 0a30164a14eb7c8edfb697575d1f95526ad291d39720031a5dcc3b197e60f181  ./tests/evidence.test.ts
@@ -230,7 +230,7 @@ a9118c56e4eb080ae102227294f7422e7c70c1d2d5c6022139d48fda1272b096  ./tests/fixtur
 9e75be6c996a534e108ed94b6ebf1f734a5ed113528a2fc9e8187bf573c426d9  ./tests/fixtures/frames/scenarios.ts
 91a0eaa10ea2e7a433982ef8a1ff88c05ad9a39d194d2869924765ce605d922d  ./tests/fixtures/frames/too-small-39.txt
 34c478105ef856311dfbd5167e76548a9831a146c71b6fdd77adaa74b1a46528  ./tests/fixtures/frames/too-small.txt
-1faa6b66de4c59eab5cb37cbfdf8e9cf88724bf15be0e44163392c19e43afc0a  ./tests/follow.test.ts
+ab0ddfa15f67689b6b46171dc4f2efc16ec44ef7d2ae15e6ecca225929147d32  ./tests/follow.test.ts
 deba0e6f0d67785c690134debf9412a43f269fdeee227972fbc41cfe22a9cfa6  ./tests/frame.test.ts
 7d98f055ee7a6fa3e6f4676dad87e3c7f6917c3824a54e60bdf43303e7f37080  ./tests/generation.test.ts
 46bc5c21d4c68aa1e422ab0c8eff330dbceed01aec1b5e8889a643e1d63b43c5  ./tests/heartbeat.test.ts
@@ -239,10 +239,10 @@ f66ae67ba5f87c1843d1b732b2b1f48bd788002504cf828ebe1b3b94a3275872  ./tests/identi
 14663611996353e063af83936d0f19bd47a73a820028fb8dfc4c9c2b84873669  ./tests/kernel-only-inventory.test.ts
 8dfc7ebc027376dbf8e5fe3f4905b10960a94bbbb6a85502e6cbf86e94359c57  ./tests/live-policy.test.ts
 ed432e160a32886c7a3a954e8ad836634a401f802d91e444f398455260effba9  ./tests/logs.test.ts
-1f1c7a84b065c7a6976cb9b678cacfc090dce8f08c309f15cd20399dd8a9cf9f  ./tests/managed-workflow.test.ts
+5563da20289e78a653bee7f59df3f4214ab3844730382b0cab1d87a3a0a984c2  ./tests/managed-workflow.test.ts
 0c4d67006e2f022622abc559e1a305a376b03252cb54e718fbf2b015782bc89d  ./tests/managed.test.ts
 8c985644f634e84545f86e302fdf0e7ec40894b6b85fddecd67f93dbf0633b28  ./tests/manager.test.ts
-8939e8c406b4afe799a1b40e9f12ddbdf8e01657c31ec99e83e1263c454a7c86  ./tests/mcp.test.ts
+b06d1f163f49a535c9dc40b4f130c742d83ba5448479ed197a1fd8cb685049d2  ./tests/mcp.test.ts
 4904dd4d87c06e61301d804541a5e6b4808134b61e74e57cc0208be774b09204  ./tests/messaging-fork.test.ts
 995fb483b4173a0460a97109c2cf050e70aa96b160103f24120243ff97f1cf22  ./tests/no-extensions.test.ts
 b7def12e057ae161aa20f210432e71dfab89a5e3ce7c0a73baea2819d0fb0f77  ./tests/opencode-decoder.test.ts
