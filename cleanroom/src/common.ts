@@ -1,12 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
-  closeSync,
   readFileSync,
-  lstatSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -109,10 +112,38 @@ export function file(path: string, limit = 65536) {
   );
   return st;
 }
+// Scoped open (ticket 35): O_NOFOLLOW refuses a symlink swapped
+// in after any pathname checks, and the regular-file / nlink /
+// size checks run on fstat of the opened fd, so the bytes read
+// are the bytes checked. Callers still do their own containment
+// (realpath under an approved root) before calling.
+export function readScoped(path: string, limit: number) {
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+  );
+  try {
+    const st = fstatSync(fd);
+    check(st.isFile() && st.nlink === 1, "unsafe file");
+    check(st.size <= limit, "file exceeds cap");
+    const bytes = Buffer.alloc(st.size);
+    let off = 0;
+    while (off < st.size) {
+      const n = readSync(fd, bytes, off, st.size - off, off);
+      check(n > 0, "file changed during read");
+      off += n;
+    }
+    return { bytes, stat: st };
+  } finally {
+    closeSync(fd);
+  }
+}
 export function json(path: string): unknown {
   check(modeOk(file(path).mode), "private file required");
   return JSON.parse(
-    new TextDecoder("utf8", { fatal: true }).decode(readFileSync(path)),
+    new TextDecoder("utf8", { fatal: true }).decode(
+      readScoped(path, 65536).bytes,
+    ),
   );
 }
 export function save(path: string, value: unknown) {

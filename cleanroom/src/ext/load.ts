@@ -10,7 +10,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -29,6 +28,7 @@ import {
   id,
   json,
   modeOk,
+  readScoped,
   uidOk,
 } from "../common.ts";
 import {
@@ -204,7 +204,7 @@ function readStaged(
   pin: string,
 ): { manifest: Manifest; requires: readonly string[] } {
   check(safeDir(dir), "staged dir missing or unsafe");
-  const raw = readFileSync(join(dir, "extension.json"));
+  const raw = readScoped(join(dir, "extension.json"), MAX_FILE_BYTES).bytes;
   // The pin is the sha256 of the manifest bytes (the supervisor's
   // staging convention in bin/extensions.ts), rechecked every load.
   check(hash(raw) === pin, "digest mismatch");
@@ -225,7 +225,10 @@ function readStaged(
       st.isFile() && uidOk(st.uid) && st.size <= MAX_FILE_BYTES,
       `unsafe staged file: ${p}`,
     );
-    check(hash(readFileSync(join(dir, p))) === want, `digest mismatch: ${p}`);
+    check(
+      hash(readScoped(join(dir, p), MAX_FILE_BYTES).bytes) === want,
+      `digest mismatch: ${p}`,
+    );
   }
   return { manifest, requires: manifest.requires ?? [] };
 }
@@ -658,7 +661,7 @@ export type StagedInfo = {
 export function inspectStagedDir(dir: string): StagedInfo {
   const st = lstatSync(dir);
   check(st.isDirectory() && uidOk(st.uid), "staged dir missing or unsafe");
-  const raw = readFileSync(join(dir, "extension.json"));
+  const raw = readScoped(join(dir, "extension.json"), MAX_FILE_BYTES).bytes;
   const pin = hash(raw);
   const jsonText: unknown = JSON.parse(
     new TextDecoder("utf8", { fatal: true }).decode(raw),
@@ -676,7 +679,10 @@ export function inspectStagedDir(dir: string): StagedInfo {
       fst.isFile() && uidOk(fst.uid) && fst.size <= MAX_FILE_BYTES,
       `unsafe staged file: ${p}`,
     );
-    check(hash(readFileSync(join(dir, p))) === want, `digest mismatch: ${p}`);
+    check(
+      hash(readScoped(join(dir, p), MAX_FILE_BYTES).bytes) === want,
+      `digest mismatch: ${p}`,
+    );
   }
   return {
     name: manifest.name,
@@ -724,9 +730,16 @@ export function stageExternal(
   const tmp = join(base, `.tmp-${id()}`);
   mkdirSync(tmp, { mode: 0o700 });
   try {
-    writeFileSync(join(tmp, "extension.json"), readFileSync(join(source, "extension.json")), { mode: 0o400, flag: "wx" });
+    writeFileSync(
+      join(tmp, "extension.json"),
+      readScoped(join(source, "extension.json"), MAX_FILE_BYTES).bytes,
+      { mode: 0o400, flag: "wx" },
+    );
     for (const p of Object.keys(info.files))
-      writeFileSync(join(tmp, p), readFileSync(join(source, p)), { mode: 0o400, flag: "wx" });
+      writeFileSync(join(tmp, p), readScoped(join(source, p), MAX_FILE_BYTES).bytes, {
+        mode: 0o400,
+        flag: "wx",
+      });
     check(inspectStagedDir(tmp).digest === info.digest, "digest mismatch");
     chmodSync(tmp, 0o500);
     renameSync(tmp, dest);

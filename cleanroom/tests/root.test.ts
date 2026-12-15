@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -8,6 +9,8 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { cli, parse, temp } from "./util.ts";
@@ -53,6 +56,36 @@ test("default root is pinned to realpath /tmp/agent-bus-ts-<uid>", (t) => {
   );
   assert.equal(profilePath(profile), expected);
   assert.deepEqual(readdirSync(fakeTmp), []);
+});
+
+// Ticket 34 path-view pin: the constituent spelling
+// (/tmp/agent-bus-ts-<uid>/...) and the daemon realpath spelling
+// must name the same file (same dev:inode). On macOS /tmp is a
+// symlink to /private/tmp; on Linux the same realpath logic
+// collapses both spellings to one path, so the test is safe
+// there too. Skipped only when a live pinned root is in use.
+test("pinned root path-view: /tmp and realpath spellings share dev:inode", (t) => {
+  const uid = process.getuid?.();
+  if (uid === undefined) return t.skip("no uid on this platform");
+  const name = `agent-bus-ts-${uid}`,
+    pinned = `/tmp/${name}`,
+    expected = existsSync(pinned)
+      ? realpathSync(pinned)
+      : join(realpathSync("/tmp"), name);
+  if (existsSync(pinned) && readdirSync(expected).length)
+    return t.skip("pinned default root in use");
+  t.after(() => rmSync(expected, { recursive: true, force: true }));
+  mkdirSync(expected, { recursive: true, mode: 0o700 });
+  const nonce = `pathview-${process.pid}-${randomBytes(6).toString("hex")}.txt`;
+  writeFileSync(join(expected, nonce), "nonce-body\n");
+  const viaPinned = join(pinned, nonce),
+    viaReal = join(expected, nonce);
+  const a = statSync(viaPinned),
+    b = statSync(viaReal);
+  assert.equal(a.dev, b.dev);
+  assert.equal(a.ino, b.ino);
+  assert.equal(realpathSync(viaPinned), viaReal);
+  assert.equal(readFileSync(viaPinned, "utf8"), "nonce-body\n");
 });
 
 test("AGENT_BUS_TS_ROOT overrides the pinned default root", () => {

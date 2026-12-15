@@ -1,13 +1,11 @@
 import {
   closeSync,
+  constants,
   existsSync,
-  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
-  readSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -25,6 +23,7 @@ import {
   hash,
   modeOk,
   num,
+  readScoped,
   uidOk,
   type Data,
 } from "../common.ts";
@@ -90,7 +89,10 @@ function setPointer(ctx: Ctx, rows: ArtifactRow[], idRef: string) {
 
 function syncDir(p: string): void {
   try {
-    const fd = openSync(p, "r");
+    const fd = openSync(
+      p,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+    );
     try {
       fsyncSync(fd);
     } finally {
@@ -117,7 +119,10 @@ function publishArtifact(ctx: Ctx, body: string): string {
   const dir = storeDir(ctx.root, "artifacts"),
     dest = join(dir, sha);
   if (existsSync(dest)) {
-    check(hash(readFileSync(dest)) === sha, "artifact content mismatch");
+    check(
+      hash(readScoped(dest, PACK_MAX_FILE_BYTES).bytes) === sha,
+      "artifact content mismatch",
+    );
     return sha;
   }
   const tmp = join(dir, ".tmp-" + ctx.newId());
@@ -184,9 +189,11 @@ function packRoots(root: string): PackRoot[] {
   const defs: [string, PackRootKind][] = [
     [join(root, "artifacts"), "artifacts"],
     [join(root, "context-packs"), "packs"],
-    // MEDIUM5: narrowed from whole-home equivalence to the
-    // dedicated pack-sources subdir; settings/state under the
-    // home root are not pack sources.
+    // MEDIUM5 + ticket 35: narrowed from whole-home equivalence
+    // to the dedicated pack-sources subdir; settings/state under
+    // the home root are not pack sources. Dir-only convention:
+    // no settings.json key names pack roots, and an absent dir
+    // simply contributes no export root (realpath fails below).
     [join(homeBase, "pack-sources"), "export"],
   ];
   const out: PackRoot[] = [];
@@ -268,6 +275,7 @@ function readSource(ctx: Ctx, src: string): SourceFile {
   check(path.startsWith("/"), "pack source must be absolute or an artifact id");
   const st = lstatSync(path);
   check(!st.isSymbolicLink() && st.isFile(), "pack source symlink refused");
+  check(st.nlink === 1, "pack source hardlink refused");
   const real = realpathSync(path);
   const ent = packRoots(root).find(
     (r) => real === r.real || real.startsWith(r.real + "/"),
@@ -294,36 +302,23 @@ function readSource(ctx: Ctx, src: string): SourceFile {
     /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name),
     "pack file name invalid",
   );
-  // Stat-cap on the opened fd, then read that fd: the byte cap is
-  // enforced on the file actually read, not a path re-stat.
-  const fd = openSync(real, "r");
-  try {
-    const fst = fstatSync(fd);
-    check(fst.isFile(), "pack source not a file");
-    check(fst.size <= PACK_MAX_FILE_BYTES, "pack file exceeds cap");
-    const bytes = Buffer.alloc(fst.size);
-    let off = 0;
-    while (off < fst.size) {
-      const n = readSync(fd, bytes, off, fst.size - off, off);
-      check(n > 0, "pack source changed during read");
-      off += n;
-    }
-    if (ent.kind === "artifacts")
-      check(hash(bytes) === name, "artifact content mismatch");
-    // Pack path (MEDIUM5 residual): check the ACTUAL copied buffer
-    // against the matched manifest entry, so bytes copied into a
-    // new pack are bound to this entry's size/hash rather than a
-    // separate pathname re-read. This does not claim race-proofing
-    // beyond the same-UID trusted store model.
-    if (packEntry)
-      check(
-        bytes.length === packEntry.size && hash(bytes) === packEntry.hash,
-        "pack file digest mismatch",
-      );
-    return { name, bytes };
-  } finally {
-    closeSync(fd);
-  }
+  // Scoped open on the realpathed path (ticket 35): O_NOFOLLOW
+  // plus fstat regular-file/nlink-1/size-cap on the opened fd.
+  // The buffer copied below is the buffer checked here.
+  const { bytes } = readScoped(real, PACK_MAX_FILE_BYTES);
+  if (ent.kind === "artifacts")
+    check(hash(bytes) === name, "artifact content mismatch");
+  // Pack path (MEDIUM5 residual): check the ACTUAL copied buffer
+  // against the matched manifest entry, so bytes copied into a
+  // new pack are bound to this entry's size/hash rather than a
+  // separate pathname re-read. This does not claim race-proofing
+  // beyond the same-UID trusted store model.
+  if (packEntry)
+    check(
+      bytes.length === packEntry.size && hash(bytes) === packEntry.hash,
+      "pack file digest mismatch",
+    );
+  return { name, bytes };
 }
 
 // Temp-then-rename publish (ticket 21 Q11): stale temp dirs are
@@ -379,7 +374,9 @@ function verifyPack(ctx: Ctx, idRef: string, m: PackManifest): void {
     const p = join(dir, f.name),
       fst = file(p, PACK_MAX_FILE_BYTES);
     check(
-      modeOk(fst.mode) && fst.size === f.size && hash(readFileSync(p)) === f.hash,
+      modeOk(fst.mode) &&
+        fst.size === f.size &&
+        hash(readScoped(p, PACK_MAX_FILE_BYTES).bytes) === f.hash,
       "pack file digest mismatch",
     );
   }

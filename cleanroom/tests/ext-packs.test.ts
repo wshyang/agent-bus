@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { readScoped } from "../src/common.ts";
 import { lab, ready } from "./util.ts";
 
 type Lab = ReturnType<typeof lab>;
@@ -456,4 +458,78 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
     want,
   );
   packLoad(m);
+});
+
+// Ticket 35 scoped opens, deterministic race shape: pathname
+// checks pass on the real file, then the final component is a
+// symlink at open time (swapped after the checks). O_NOFOLLOW
+// refuses before any byte is read. A hardlinked file (nlink 2)
+// is refused by the fstat on the opened fd.
+test("readScoped refuses symlink-at-open and hardlink (ticket 35)", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "scoped510-")));
+  const target = join(dir, "real.txt");
+  writeFileSync(target, "scoped");
+  assert.equal(readScoped(target, 1024).bytes.toString(), "scoped");
+  assert.throws(() => readScoped(target, 2), /cap/);
+  symlinkSync(target, join(dir, "link.txt"));
+  assert.throws(() => readScoped(join(dir, "link.txt"), 1024), /ELOOP/);
+  linkSync(target, join(dir, "hard.txt"));
+  assert.throws(() => readScoped(join(dir, "hard.txt"), 1024), /unsafe file/);
+  // Same inode: the original name now also has nlink 2.
+  assert.throws(() => readScoped(target, 1024), /unsafe file/);
+});
+
+// Ticket 35 integration: an absent pack-sources dir grants no
+// export root (home files refuse), creating the dir is the whole
+// switch (positive control), and a hardlink inside it refuses.
+test("pack-sources absent grants nothing; hardlink refused (35)", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "extpack510-home-")));
+  chmodSync(home, 0o700);
+  const prev = process.env["AGENT_BUS_TS_HOME"];
+  process.env["AGENT_BUS_TS_HOME"] = home;
+  try {
+    const l = lab("standalone");
+    l.issue("a", "pi:x510");
+    writeFileSync(join(home, "home-note.md"), NOTE);
+    mkdirSync(join(home, "elsewhere"), { mode: 0o700 });
+    writeFileSync(join(home, "elsewhere", "note.md"), NOTE);
+    for (const src of [
+      join(home, "home-note.md"),
+      join(home, "elsewhere", "note.md"),
+    ])
+      assert.match(
+        JSON.stringify(l.run("a", ["context", "create", "--files", src], 2)),
+        /approved roots/,
+      );
+    const srcDir = join(home, "pack-sources");
+    mkdirSync(srcDir, { mode: 0o700 });
+    writeFileSync(join(srcDir, "note.md"), NOTE);
+    const ok = packOut.parse(
+      l.call(
+        "a",
+        "context",
+        "create",
+        "--files",
+        join(srcDir, "note.md"),
+        "--summary",
+        "510ok",
+      ),
+    );
+    assert.ok(ok.id.length > 0);
+    writeFileSync(join(srcDir, "real510.txt"), DATA);
+    linkSync(join(srcDir, "real510.txt"), join(srcDir, "hard510.txt"));
+    assert.match(
+      JSON.stringify(
+        l.run(
+          "a",
+          ["context", "create", "--files", join(srcDir, "hard510.txt")],
+          2,
+        ),
+      ),
+      /hardlink/,
+    );
+  } finally {
+    if (prev === undefined) delete process.env["AGENT_BUS_TS_HOME"];
+    else process.env["AGENT_BUS_TS_HOME"] = prev;
+  }
 });
