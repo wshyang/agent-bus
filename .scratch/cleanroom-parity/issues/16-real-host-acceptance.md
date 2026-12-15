@@ -23,3 +23,6 @@ Decided with the owner 2026-12-14 (options tables in session; inputs: harness ve
 - Canary evidence per host covers both standalone and managed mode.
 - Rejected: all-four joint gate (agy blocks forever), exact-version-only pins (claude churns weekly), any-version self-check (silent misdecode), legacy comparison gate, capturing every error class live (needs a real outage), alert-only revert.
 - New tickets: Capture claude hook payloads live, Capture the opencode event stream, Capture the agy headless stream, Check harness installability on pinned Linux.
+
+## Amendment owed 2026-12-15 (from ticket 40 owner ruling, relayed by pi session; confirmed by owner in claude session 2026-12-15)
+Both-mode canary evidence is per feature: content/Follow evidence is managed-only (process-local hub); messaging evidence stays both-mode via session-kind hooks. No other carve-out.
