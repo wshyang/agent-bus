@@ -409,8 +409,43 @@ function execute(store: Store, c: Context): Data {
   }
   const p = required(c);
   switch (k) {
-    case "wait":
-      return waitMail(c);
+    case "wait": {
+      // Tier2 slice B: confirm-mode (trusted internal argument only:
+      // standalone serviceWait loop exit, or managed wire commit after
+      // response handoff — never request args) marks exactly these ids
+      // delivered for the caller and persists via the wait tail below.
+      // Plain snapshots never persist marks: waitMail marks in-memory
+      // only (discarded with s), and the output is truncated to the
+      // wire-frame budget so a huge backlog cannot trip the service
+      // response limit here or the client frame limit (65536,
+      // wire.ts lines) downstream.
+      if (c.confirmWait !== undefined) {
+        p.seen = at;
+        for (const id of c.confirmWait) {
+          const m = c.s.messages.find((x) => x.id === id);
+          if (
+            m &&
+            !m.cancelled &&
+            m.recipients.includes(p.id) &&
+            !m.ack.includes(p.id) &&
+            !m.delivered.includes(p.id)
+          )
+            m.delivered.push(p.id);
+        }
+        return { messages: [] };
+      }
+      const out = waitMail(c),
+        list = z.array(result).parse(out["messages"]);
+      let size = 0;
+      const kept: Data[] = [];
+      for (const m of list) {
+        const b = bytes(JSON.stringify(m));
+        if (kept.length && size + b > WAIT_BATCH_BYTES) break;
+        kept.push(m);
+        size += b;
+      }
+      return { ...out, messages: kept };
+    }
     case "whoami":
       return {
         id: p.id,
@@ -539,6 +574,11 @@ function reclaimStalePacks(store: Store): void {
   }
 }
 
+// Tier2 slice B: internal-only confirm channel (standalone serviceWait
+// loop exit; managed wire commit after response handoff). Never derived
+// from request args: a crafted wait request carrying a "confirm" arg is
+// just a plain snapshot and persists nothing.
+export type ServiceInternal = { confirmWait?: readonly string[] };
 export function service(
   store: Store,
   raw: unknown,
@@ -546,11 +586,13 @@ export function service(
   clockNow: () => Clock = systemClock,
   attestedPid?: number,
   daemonGen = "",
+  internal?: ServiceInternal,
 ): Reply {
   // Task 2.4 (shape i'): set inside invoke at the verified-session
   // seen-touch; consumed by the catch below to re-persist the touch
   // after a failed write's transaction rolls it back.
-  let write = false;
+  let write = false,
+    waitConfirm = false;
   const pendingTouch: {
     current: { project: string; inc: string; at: number } | null;
   } = { current: null };
@@ -580,6 +622,11 @@ export function service(
       "invalid access classification",
     );
     write = classified === "write";
+    check(
+      internal?.confirmWait === undefined || k === "wait",
+      "internal confirm only for wait",
+    );
+    waitConfirm = k === "wait" && internal?.confirmWait !== undefined;
     let changed = false;
     let pending: CommittedEvent[] = [];
     const invoke = (): Data => {
@@ -650,7 +697,11 @@ export function service(
             (!me.stopped ||
               (k === "heartbeat" &&
                 (who.kind === "session" || who.kind === "adapter"))) &&
-            caller.verified &&
+            // Tier2 slice B: the trusted internal post-handoff commit
+            // can run after the short-lived client connection process
+            // exits; the snapshot it commits was already verified, so
+            // re-attestation is not required for waitConfirm only.
+            (waitConfirm || caller.verified) &&
             verified(me),
           "stale binding",
         );
@@ -809,6 +860,7 @@ export function service(
         at,
         clock,
         mode: store.m.mode,
+        confirmWait: internal?.confirmWait,
         mail: [],
         access: Object.freeze({ canWrite: write }),
         hint(target, ref) {
@@ -846,9 +898,17 @@ export function service(
       const encoded = JSON.stringify(output);
       check(bytes(encoded) < 200000, "response limit");
       if (k === "wait") {
-        // Kernel wait (4.1): persist delivered marks + heartbeat seen
-        // without a receipt (op is a front-door constant; a receipt
-        // would replay the first snapshot forever). Not audited.
+        // Tier2 slice B: plain snapshots return without persisting
+        // (their in-memory marks are discarded; serviceWait dedupes
+        // loop-locally). Standalone confirms at loop exit; managed
+        // wire commits only after response handoff. Confirm-mode calls
+        // persist delivered marks + heartbeat seen here, without a
+        // receipt (op is a front-door constant; a receipt would replay
+        // the first snapshot forever). Not audited. The mark is a
+        // transport-handoff hint, not a client ack: post-handoff client
+        // loss leaves the mail unacked/pull-visible and un-reoffered
+        // by wait (ack remains delivery authority).
+        if (!waitConfirm) return output;
         const body = JSON.stringify(s);
         check(bytes(body) <= 8388608, "project capacity", 1);
         db.prepare("INSERT OR REPLACE INTO project VALUES(?,?)").run(
@@ -953,7 +1013,7 @@ export function service(
       return output;
     };
     const data =
-      write || k === "wait" ? transaction(db, invoke) : invoke();
+      write || waitConfirm ? transaction(db, invoke) : invoke();
     // Tier2#6: staged pack publications (context.create --files)
     // rename into the final store only after COMMIT; concurrent
     // publishers (standalone processes) dedupe on the existing
@@ -1038,6 +1098,11 @@ export function service(
 const COALESCE_MS = 1500,
   BACKSTOP_MS = 2000,
   MANAGED_POLL_MS = 50,
+  // Tier2 slice B: bounded wait batches. 60000 < the 65536-byte wire
+  // frame limit (wire.ts lines/rpc) with wrapper headroom; snapshot
+  // truncation and loop aggregation both stop at this budget, and
+  // unconfirmed remainder stays eligible for the next wait.
+  WAIT_BATCH_BYTES = 60000,
   waitOut = z.strictObject({
     status: z.enum(["listen_off"]).optional(),
     messages: z.array(
@@ -1048,7 +1113,12 @@ const COALESCE_MS = 1500,
     ),
   });
 
-async function nap(ms: number, watchDir: string | undefined): Promise<void> {
+async function nap(
+  ms: number,
+  watchDir: string | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return;
   if (!watchDir || ms <= 0) {
     if (ms > 0) await sleep(ms);
     return;
@@ -1058,6 +1128,7 @@ async function nap(ms: number, watchDir: string | undefined): Promise<void> {
   const event = new Promise<void>((r) => {
     wake = r;
   });
+  signal?.addEventListener("abort", wake, { once: true });
   try {
     w = watch(watchDir, { persistent: false }, () => wake());
   } catch {
@@ -1074,27 +1145,43 @@ async function nap(ms: number, watchDir: string | undefined): Promise<void> {
   try {
     await Promise.race([sleep(ms), event]);
   } finally {
+    signal?.removeEventListener("abort", wake);
     w?.close();
   }
 }
 export async function serviceWait(
   raw: unknown,
-  snap: (r: unknown) => Reply,
+  snap: (r: unknown, confirm?: readonly string[]) => Reply,
   watchDir: string | undefined,
+  parentPid?: number,
+  signal?: AbortSignal,
 ): Promise<Reply> {
   let timeoutMs = 30000,
-    parent: string | undefined;
+    parent: string | undefined,
+    req: ReturnType<typeof request.parse>;
   try {
-    const { cmd } = request.parse(raw);
-    timeoutMs = num(cmd.args["timeout"] ?? "30", 300, 0) * 1000;
-    parent = cmd.args["parent"];
+    req = request.parse(raw);
+    timeoutMs = num(req.cmd.args["timeout"] ?? "30", 300, 0) * 1000;
+    // Tier2 slice B: managed callers pass the attested client pid
+    // (executor) so a client dying mid-poll aborts the loop before
+    // confirm; standalone dies with its own loop. An explicit
+    // --parent still wins when given.
+    parent =
+      req.cmd.args["parent"] ?? (parentPid ? String(parentPid) : undefined);
   } catch (e) {
     return error(e);
   }
   const deadline = systemClock().mono + timeoutMs;
-  let firstArrival: number | undefined;
-  const collected: Data[] = [];
+  let firstArrival: number | undefined,
+    collectedBytes = 0;
+  const collected: Data[] = [],
+    seenIds = new Set<string>();
   for (;;) {
+    // Tier2 slice B: managed transport close (socket gone, process
+    // may still be alive) aborts before confirm so a retry wait
+    // re-offers the same mail.
+    if (signal?.aborted)
+      return { code: 3, data: { error: "transport closed" } };
     if (parent) {
       try {
         owner(parent);
@@ -1109,9 +1196,28 @@ export async function serviceWait(
     if (out.status === "listen_off")
       return { code: 0, data: { status: "listen_off", messages: [] } };
     if (batch.length) {
-      collected.push(...batch.map((m) => result.parse(m)));
-      if (batch.some((m) => m.priority === "urgent")) break;
-      firstArrival ??= systemClock().mono;
+      // Snapshots no longer persist marks (tier2 slice B), so polls
+      // re-offer already-collected mail: dedupe loop-locally and
+      // cap the aggregate at the wire-frame budget. A full batch
+      // returns at once; the unconfirmed remainder is re-offered
+      // by the next wait.
+      let urgent = false,
+        full = false;
+      for (const m of batch) {
+        if (seenIds.has(m.id)) continue;
+        const rm = result.parse(m),
+          b = bytes(JSON.stringify(rm));
+        if (collected.length && collectedBytes + b > WAIT_BATCH_BYTES) {
+          full = true;
+          break;
+        }
+        seenIds.add(m.id);
+        collected.push(rm);
+        collectedBytes += b;
+        if (m.priority === "urgent") urgent = true;
+      }
+      if (urgent || full) break;
+      if (seenIds.size) firstArrival ??= systemClock().mono;
     }
     const now = systemClock().mono;
     if (
@@ -1126,9 +1232,34 @@ export async function serviceWait(
     await nap(
       Math.min(until - now, watchDir ? BACKSTOP_MS : MANAGED_POLL_MS),
       watchDir,
+      signal,
     );
   }
-  return collected.length
-    ? { code: 0, data: { messages: collected } }
-    : { code: 1, data: { messages: [] } };
+  if (signal?.aborted)
+    return { code: 3, data: { error: "transport closed" } };
+  if (collected.length) {
+    // Tier2 slice B: standalone (no signal) keeps its loop-exit
+    // commit unchanged. Managed (signal supplied by executor) returns
+    // the proposed batch WITHOUT marking; wire sends the trusted
+    // internal commit for this batch only after handing the response
+    // to a live socket. A socket close before handoff drops the
+    // response and cancels/discards this proposal, so a retry wait
+    // re-offers the same mail. Post-handoff ACK ambiguity remains an
+    // accepted residual: if the transport accepted the response and
+    // the client vanished before reading it, the handoff hint is
+    // durably marked (mail stays unacked/pull-visible; retry wait
+    // will not re-offer it; ack remains delivery authority).
+    if (!signal) {
+      try {
+        snap(
+          raw,
+          collected.map((m) => z.string().parse(m["id"])),
+        );
+      } catch {
+        /* unconfirmed; next wait re-offers */
+      }
+    }
+    return { code: 0, data: { messages: collected } };
+  }
+  return { code: 1, data: { messages: [] } };
 }

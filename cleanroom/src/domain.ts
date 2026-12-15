@@ -220,6 +220,9 @@ export type Context = {
   // fence in send() below. Optional only so direct unit-test
   // contexts omit it and keep standalone behaviour.
   mode?: "standalone" | "managed";
+  // Tier2 slice B: serviceWait loop-exit confirm ids, injected only
+  // through service()'s internal argument (never request args).
+  confirmWait?: readonly string[] | undefined;
   hint: (target: string, ref: string) => void;
   pledge: (target: string, ref: string) => void;
   consume: (target: string, ref: string) => void;
@@ -554,7 +557,8 @@ export function read(c: Context): Data {
 // unacked, not yet wait-delivered, and not low priority; marks the batch
 // delivered (never acked) and counts as a heartbeat. The async long-poll
 // loop lives in service.ts (serviceWait); persistence of these marks is
-// handled there too (service() special-cases action "wait").
+// handled via service()'s internal confirm channel (standalone loop exit;
+// managed wire commit after response handoff; never a request arg).
 export function waitMail(c: Context): Data {
   const p = required(c);
   // Listen-off gate (follow-up 4.1b): explicit wait reports listen_off

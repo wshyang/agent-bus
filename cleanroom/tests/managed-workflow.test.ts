@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { z } from "zod";
-import { lab, ready } from "./util.ts";
+import { lab, ready, val } from "./util.ts";
+import { open } from "../src/storage.ts";
+import { decode } from "../src/domain.ts";
 
 // Task 2.3 (ticket 9): builtin:work and builtin:leader defs flipped to
 // modes.managed=true. The same scenario must behave identically in
@@ -152,7 +154,7 @@ async function verifierScenario(
   t: { after: (fn: () => void) => void },
   initCode = 0,
 ) {
-  const { call, run, child, dir } = lab(mode);
+  const { call, run, child, dir, root, init } = lab(mode);
   if (mode === "managed") {
     const d = child("op", "daemon", "start");
     t.after(() => d.kill());
@@ -193,7 +195,15 @@ async function verifierScenario(
     ],
     initCode,
   );
-  if (initCode) return { call, run, task: () => undefined, initRes };
+  if (initCode)
+    return {
+      call,
+      run,
+      task: () => undefined,
+      initRes,
+      root,
+      rootId: val(init, "root"),
+    };
   call("a", "tasks", "add", "x", "--epoch", "1");
   const task = () =>
     z
@@ -209,7 +219,14 @@ async function verifierScenario(
       })
       .parse(call("a", "tasks", "list"))
       .tasks.find((x) => x.id === "x");
-  return { call, run, task, initRes };
+  return {
+    call,
+    run,
+    task,
+    initRes,
+    root,
+    rootId: val(init, "root"),
+  };
 }
 
 test("managed swarm init refuses queue verifier at open (CLI)", async (t) => {
@@ -266,4 +283,58 @@ test("managed tasks_update without queue verifier still works", async (t) => {
   assert.equal(task()?.["state"], "in_review");
   assert.equal(task()?.["revision"], "r1");
   assert.equal(run("b", ["claim"], 1)["error"], "no claim");
+});
+
+// Tier2 slice B bundle LOW: tasks.verify must refuse a
+// recovery-required review mail, matching claim (filter) and ack
+// (claimant path) — verify consumes the claim like ack, so a
+// stale-generation claimant cannot complete review bypassing the
+// recovery gate (holder releases via release-claim instead).
+test("tasks.verify refuses recovery review mail, standalone", async (t) => {
+  const { call, run, task, root, rootId } = await verifierScenario(
+    "standalone",
+    "queue:any/review",
+    t,
+  );
+  call(
+    "a",
+    "tasks",
+    "update",
+    "x",
+    "--epoch",
+    "1",
+    "--state",
+    "in_review",
+    "--revision",
+    "r1",
+  );
+  const reviewId = task()?.["review"];
+  assert.ok(reviewId, "review mail id recorded");
+  assert.equal(call("b", "claim")["id"], reviewId);
+  const setRecovery = (value: boolean) => {
+    const store = open(root, rootId, false);
+    try {
+      const row = store.db
+        .prepare("SELECT body FROM project WHERE name=?")
+        .get("lab");
+      const s = decode(z.string().parse(row?.["body"]));
+      const m = s.messages.find((x) => x.id === reviewId);
+      assert.ok(m, "review mail in state");
+      m.recovery = value;
+      store.db
+        .prepare("UPDATE project SET body=? WHERE name=?")
+        .run(JSON.stringify(s), "lab");
+    } finally {
+      store.close();
+    }
+  };
+  setRecovery(true);
+  const refused = run("b", ["tasks", "verify", "x", "approve", "r1"], 2);
+  assert.equal(refused["error"], "denied");
+  assert.equal(task()?.["state"], "in_review");
+  // Control: clearing recovery lets the same verify succeed, so
+  // the refusal above is the recovery gate specifically.
+  setRecovery(false);
+  call("b", "tasks", "verify", "x", "approve", "r1");
+  assert.equal(task()?.["state"], "done");
 });
