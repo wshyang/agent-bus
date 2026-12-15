@@ -151,8 +151,8 @@ fbf5bcc8b6a29858ac7238737eb490a198a6e401a589fa506e0c974a96568a2c  ./src/ext/load
 ac12595853b06436670d69b75459273d713060b675de6e7a5f222bc55b31d3e0  ./src/identity.ts
 c2e5538ea4facc9fb7a143160af4b44183f1279775c9b82791c0445d530e6e96  ./src/mcp.ts
 f5898d2c74238e15a39c657cd5c8096cb7c73c862ffdddb8080009f12cebf98f  ./src/observation.ts
-6981307d4faddfdfe5cb67a8221b2a18713d823bef8baa6b20187a4bf38e8c27  ./src/registry.ts
-dc3010cff498c691bf9a7c9c1b3ddac692c74e10ed02d4cd791167e8890793e7  ./src/service.ts
+12f3b113824929b749e955340edc599140f1670930dad1068faa46c5208496bf  ./src/registry.ts
+1c4094da8ba6dbb08dbec1c999d032f35537ada72b935842ff517df7b9ccca0f  ./src/service.ts
 51944f04d55a6567ab40e70efa6a826fad99eb32de609cc3152a2af262c8fa2b  ./src/storage.ts
 5dc93bd4c75d05911a2f564aa4ea9c2f7d94fdadb6d3f026f94fa0275fdc0dab  ./src/views/dump.ts
 9cab4bf5f8d1759572ec7187f3876562242f8d598f6e460a0d3ff79af4e5db37  ./src/views/render.ts
@@ -176,7 +176,7 @@ d439f57e03bf67d3e2f8088a4e9ad833ce532bb551fb120712e538a838e7349a  ./tests/ext-co
 bcba2984068fb54cecd9e8235f46e27044ad812f90ddd6b045c146f27d1435d9  ./tests/ext-events.test.ts
 99e5908eca6f567cc4c686687db472e6cb2b5603787370a70391ba0791e9a7b7  ./tests/ext-fixtures.test.ts
 900409533ff9a66226a09abe8f5f79f82722f25863f64864e45d853aa79ae0f2  ./tests/ext-freeze53.test.ts
-2464aee3da0699c81515b65d75cae8cb9b71f574b1ffc817b4ec439988ae9263  ./tests/ext-frontdoor.test.ts
+04389924a81e186e71e31b2bf280c34db4971046f1f23c27535902cd12f26c23  ./tests/ext-frontdoor.test.ts
 617da61bd0a47db32905e29dcd1aafb27cfacd7a117521dc7b033ccb920d1128  ./tests/ext-load.test.ts
 82260edc8aebb4764faa4137915e6f5b3b7508112cd1882dd875df04c18ca5e1  ./tests/ext-packs.test.ts
 8e8cf0c55513fb58edd64c0f70f218a112ca5bb2e4bac0963909c213f2d137f6  ./tests/ext-usage.test.ts
@@ -220,7 +220,7 @@ a9118c56e4eb080ae102227294f7422e7c70c1d2d5c6022139d48fda1272b096  ./tests/fixtur
 1faa6b66de4c59eab5cb37cbfdf8e9cf88724bf15be0e44163392c19e43afc0a  ./tests/follow.test.ts
 deba0e6f0d67785c690134debf9412a43f269fdeee227972fbc41cfe22a9cfa6  ./tests/frame.test.ts
 7d98f055ee7a6fa3e6f4676dad87e3c7f6917c3824a54e60bdf43303e7f37080  ./tests/generation.test.ts
-75ba280aa8eca5249fe1995deca62791714e862331f3f56aa59a703793d181ee  ./tests/heartbeat.test.ts
+5dc1101a43ecf478c5ddb028a206f910ea02c02106a83387ad615d69b04b3e76  ./tests/heartbeat.test.ts
 cc79295bb2c6fbebc67b688f13e63201863447d363ac00372de589115844c83c  ./tests/host.test.ts
 1db2a206fa63899a286bf102a1fc90368c0e0c31610d001c70a5fc51f0789512  ./tests/identity.test.ts
 14663611996353e063af83936d0f19bd47a73a820028fb8dfc4c9c2b84873669  ./tests/kernel-only-inventory.test.ts
@@ -240,7 +240,7 @@ bb0ceaf37e67fbd749e2ebd6ece2fb5b3d5f4b47e84efe8ad9aaf1e633c74c3f  ./tests/privac
 a6189877854ccfa11afdc65cf2ebc6ed25acb493619c953f1e855f21047bd670  ./tests/release.test.ts
 a4a5325e7b688c742f495a3a88d6e258abd38157b49ee631f54a3a0efab4929d  ./tests/root.test.ts
 7d92262f4bcf63a35b1527f42a6d2279554d10e63e01f2847b35fc7cdc72afa6  ./tests/single-access.test.ts
-012df1f5205357a5b6a8d9929b954c2bf6d64973fdb6f3af89d9ee7feeb533c8  ./tests/snapshot-proto.test.ts
+06df3940d4f6b1ff0ed89b8dc26d15423abff9c7dc2a1a442c242f4d082401d4  ./tests/snapshot-proto.test.ts
 ec36a1867208629d3a2ea64a87f4606279a3b18624d755826492dc92655220e8  ./tests/storage.test.ts
 870236cbbb7abfd910ec81582ae40c31fba782ea9ef6d3c7b83e921ef0347eea  ./tests/util.ts
 ba857a5737285e8b99c3448ed21ecefb2c95e951782795801a7d48ff46cd700d  ./tests/wait.test.ts
