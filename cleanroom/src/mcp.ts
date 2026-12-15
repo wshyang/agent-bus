@@ -328,8 +328,7 @@ export async function mcp(call: (cmd: Command) => Promise<Reply>, kind: Kind) {
       return [
         {
           ...t,
-          access:
-            typeof def.access === "function" ? def.access({}) : def.access,
+          access: registry.discoveryAccess(def),
         },
       ];
     });

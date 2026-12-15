@@ -1,0 +1,12 @@
+{
+  "name": "ext-standalone-false",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": [],
+  "files": {
+    "main.ts": "b3d627fb1716e1ade88d17f5a79556af7b40d274083880f4009466414544b27e"
+  }
+}

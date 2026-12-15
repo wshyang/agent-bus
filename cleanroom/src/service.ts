@@ -588,6 +588,14 @@ export function service(
           registry.permitsMode(k, "managed", a),
           "managed workflow disabled",
         );
+      else
+        // Tier2 bundle: the mode gate applies in BOTH modes — a
+        // standalone:false def must refuse standalone too, not
+        // only managed-only defs refusing managed.
+        check(
+          registry.permitsMode(k, "standalone", a),
+          "unsupported operation or disabled profile",
+        );
       const who = scope(store, token, a["project"] ?? "");
       // Single-access: read-form scope consumes the one threaded
       // classification instead of recomputing access(args).

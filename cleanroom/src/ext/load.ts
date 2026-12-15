@@ -326,6 +326,24 @@ async function loadExternal(
         }
       }
       const publishedScopes = Object.freeze(snapshot);
+      // Tier2#4 load contract: an extension access classifier must
+      // be total on {} args and return read/write. Discovery never
+      // executes classifiers (freezeDef caches one load-time
+      // classification, fail-closed), so a throwing callback is
+      // rejected HERE as a contained per-package skip instead of
+      // being left to down describe/status/tools-list later.
+      if (typeof def.access === "function") {
+        let classified: unknown;
+        try {
+          classified = def.access({});
+        } catch {
+          classified = undefined;
+        }
+        check(
+          classified === "read" || classified === "write",
+          `access classifier for ${def.action} must not throw on {} args and must return read/write`,
+        );
+      }
       stagedActions.add(def.action);
       const extHandler = def.handler;
       staged.push({

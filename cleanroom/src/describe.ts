@@ -41,8 +41,9 @@ export function catalogueFor(kind: Kind): Described[] {
       action: d.action,
       positional: [...d.positional],
       flags: [...(d.flags ?? [])],
-      access:
-        typeof d.access === "function" ? d.access({}) : d.access,
+      // Tier2#4: cached load-time classification; discovery never
+      // executes access callbacks.
+      access: registry.discoveryAccess(d),
       ...(d.mcp
         ? { tool: d.mcp.tool ?? d.action.replaceAll(".", "_") }
         : {}),

@@ -167,15 +167,18 @@ function prescan(argv: string[]) {
     file: string | undefined,
     // Env fallback (argv wins): AGENT_BUS_NO_EXTENSIONS=1 loads kernel only.
     noExtensions = process.env["AGENT_BUS_NO_EXTENSIONS"] === "1",
-    first: string | undefined;
+    first: string | undefined,
+    second: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i] ?? "";
     if (x === "--") {
       first ??= argv[i + 1];
+      second ??= argv[i + 2];
       break;
     }
     if (!x.startsWith("--")) {
       first ??= x;
+      second ??= x;
       continue;
     }
     const [k = "", ...rest] = x.slice(2).split("=");
@@ -189,7 +192,7 @@ function prescan(argv: string[]) {
     else if (k === "no-extensions") noExtensions = true;
     if (inline === undefined && !BOOL_FLAGS.includes(k) && !dashValue(argv[i + 1])) i++;
   }
-  return { root, file, noExtensions, first };
+  return { root, file, noExtensions, first, second };
 }
 function canonicalRoot(p: string) {
   if (existsSync(p)) return realpathSync(p);
@@ -246,10 +249,16 @@ async function run() {
     await loaded;
   }
   const local = ["init", "repair", "daemon", "mcp"].includes(pre.first ?? "");
+  // Tier1b#3: the local extensions front-door group
+  // (list/inspect/stage/enable/disable) reads/writes staged files
+  // and settings only — staged code is never imported or executed
+  // for it (invariant above). extensions.status is the group's
+  // one kernel read and still loads factories.
+  const extLocal = pre.first === "extensions" && pre.second !== "status";
   let preloaded: Profile | undefined;
   if (!local) {
     preloaded = credentials(p, f, entry, false);
-    if (preloaded.mode === "standalone") await ensureLoaded();
+    if (preloaded.mode === "standalone" && !extLocal) await ensureLoaded();
   }
   let describedCmd: Command | undefined;
   let describedBuiltins: string[] | undefined;

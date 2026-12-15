@@ -150,6 +150,18 @@ const EXCEPTIONS: Record<string, { category: string; rationale: string }> = {
     category: "expected-refusal",
     rationale: "asserts extension notify delivery kernel-only cannot emit",
   },
+  "access-throws fixture cannot break describe/status/tools-list (standalone)": {
+    category: "expected-refusal",
+    rationale: "asserts extension load-report skip kernel-only omits",
+  },
+  "access-throws fixture cannot break managed describe/status (daemon)": {
+    category: "expected-refusal",
+    rationale: "asserts extension load-report skip kernel-only omits",
+  },
+  "extensions local group executes no factories; status does (tier1b#3)": {
+    category: "expected-refusal",
+    rationale: "asserts staged-factory execution marker kernel-only never loads",
+  },
   // daemon-RPC-indirect: failure surfaces via daemon RPC reply
   // or scenario state, not a CLI unsupported refusal
   "publish drift: trip clears source, held refuses, rebind reverts": {

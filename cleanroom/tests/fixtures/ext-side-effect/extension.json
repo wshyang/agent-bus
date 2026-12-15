@@ -1,0 +1,12 @@
+{
+  "name": "ext-side-effect",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": [],
+  "files": {
+    "main.ts": "a3f00479816d74db8f3fe9fee4d5db7a69c6c69ef5df7056fe250a1c919938e6"
+  }
+}

@@ -52,6 +52,11 @@ export interface Registry {
   // Actual-args classification (HIGH3): function access resolved
   // with the real args; unknown action fails safe to "write".
   access(action: string, args: Args): Access;
+  // Discovery classification (tier2#4): snapshot taken ONCE at
+  // freezeDef with {} args, fail-closed to "write" on throw/
+  // invalid. Discovery readers use this and never execute access
+  // callbacks; execution classification stays per-args (access()).
+  discoveryAccess(def: CommandDef): Access;
   permitsMode(
     action: string,
     mode: "standalone" | "managed",
@@ -965,6 +970,32 @@ function resolveAccess(def: CommandDef, args: Args): Access {
   return typeof def.access === "function" ? def.access(args) : def.access;
 }
 
+// Discovery classification (tier2#4): access callbacks are
+// classified ONCE, here at freezeDef time, with {} args —
+// fail-closed to "write" on throw or invalid return. Discovery
+// readers (reads(), describe catalogue, MCP tools) consume this
+// cache and NEVER execute access callbacks, so an extension
+// classifier expecting required args cannot down discovery for
+// unrelated commands. Execution classification is unchanged:
+// resolveAccess with the real args at dispatch (registry.access).
+const discoveryCache = new WeakMap<CommandDef, Access>();
+function staticAccess(d: CommandDef): Access {
+  const hit = discoveryCache.get(d);
+  if (hit !== undefined) return hit;
+  // Defs not built by freezeDef (not registry members): static
+  // string only, write otherwise — never invoke the callback here.
+  return typeof d.access === "string" ? d.access : "write";
+}
+function classifyForDiscovery(d: CommandDef): Access {
+  if (typeof d.access === "string") return d.access;
+  try {
+    const v: unknown = d.access({});
+    return v === "read" || v === "write" ? v : "write";
+  } catch {
+    return "write";
+  }
+}
+
 // Snapshot hardening (sol MEDIUM): every def entering a registry is
 // copied with frozen modes + a frozen null-prototype scopes object,
 // so Object.prototype pollution / inherited props cannot manufacture
@@ -1000,11 +1031,13 @@ function freezeDef(d: CommandDef): CommandDef {
   if (Object.hasOwn(d.modes, "standalone"))
     modes.standalone = d.modes.standalone;
   if (Object.hasOwn(d.modes, "managed")) modes.managed = d.modes.managed;
-  return {
+  const out: CommandDef = {
     ...d,
     modes: Object.freeze(modes),
     scopes: Object.freeze(scopes),
   };
+  discoveryCache.set(out, classifyForDiscovery(d));
+  return out;
 }
 
 export function createRegistry(allDefs: readonly CommandDef[]): Registry {
@@ -1022,9 +1055,10 @@ export function createRegistry(allDefs: readonly CommandDef[]): Registry {
     reads: () =>
       new Set(
         frozen
-          .filter((d) => resolveAccess(d, {}) === "read")
+          .filter((d) => staticAccess(d) === "read")
           .map((d) => d.action),
       ),
+    discoveryAccess: (def) => staticAccess(def),
     access: (action, args) => {
       const def = byAction.get(action);
       return def ? resolveAccess(def, args) : "write";
@@ -1087,9 +1121,10 @@ export const registry: Registry = {
   reads: () =>
     new Set(
       liveDefs
-        .filter((d) => resolveAccess(d, {}) === "read")
+        .filter((d) => staticAccess(d) === "read")
         .map((d) => d.action),
     ),
+  discoveryAccess: (def) => staticAccess(def),
   access: (action, args) => {
     const def = liveByAction.get(action);
     return def ? resolveAccess(def, args) : "write";

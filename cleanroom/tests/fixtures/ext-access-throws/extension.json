@@ -1,0 +1,12 @@
+{
+  "name": "ext-access-throws",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "external",
+  "host": "inproc",
+  "entry": "main.ts",
+  "capabilities": [],
+  "files": {
+    "main.ts": "fdfad7b572d2fb7749cef01ffc751fcdd39ed7211a6dfc52ca151b0c59d2e79a"
+  }
+}
