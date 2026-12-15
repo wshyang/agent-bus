@@ -1,6 +1,6 @@
 # Tasks: phase-1 core extension kernel
 
-Groups follow the roadmap's draft checkpoint order (`.scratch/cleanroom-parity/assets/phase1-core-roadmap.md`). Ticket 25 may split them into separate changes. Tasks marked **[pending NN]** must not start until ticket NN resolves. Run the clean-room suite on macOS, outside the sandbox (`npm test` from `cleanroom/`), in both modes. Every adopted phase-1 inventory row gets a dual-mode scenario test (ticket 01 Q14).
+Groups follow the roadmap's draft checkpoint order (`.scratch/cleanroom-parity/assets/phase1-core-roadmap.md`). Ticket 25 Locked E (2026-12-15) split §6 harness tasks into the `phase1-harness-extensions` change (H); this change (K) keeps §§1–5, 7–8 plus kernel tasks 4.4a–c owed to H. Tasks marked **[pending NN]** must not start until ticket NN resolves. Run the clean-room suite on macOS, outside the sandbox (`npm test` from `cleanroom/`), in both modes. Every adopted phase-1 inventory row gets a dual-mode scenario test (ticket 01 Q14).
 
 ## 1. Registry refactor (no behaviour change)
 
@@ -38,9 +38,12 @@ Exit check: on darwin-arm64 the helper attests peer pids, the start-time rule re
 Exit check: managed long-poll and standalone hint-watch wait tests pass (ticket 14). MCP conformance is table-driven from the registry with a CLI-vs-MCP same-key race test and a wait test (ticket 20). Sandbox EPERM is reported as its own state.
 
 - [x] 4.1 Kernel `wait`: managed long-poll with 1500 ms coalescing and urgent immediate delivery. Standalone hint watch plus DB recheck plus 2 s backstop. Skip low mail, mark delivered, count as a heartbeat, and rotate the hint file (ticket 14). Verify: wait scenario tests in both modes.
-- [ ] 4.2 **[pending 36]** Decide the binding-check outcome for a verified request on a stale binding, and implement it in the kernel pipeline step. Verify: a stale-binding scenario test per the ticket 36 answer.
+- [x] 4.2 Decide the binding-check outcome for a verified request on a stale binding, and implement it in the kernel pipeline step. Verify: a stale-binding scenario test per the ticket 36 answer.
 - [x] 4.3 Set `mcp` metadata for the ticket 20 tool set (`send inbox ack status reply post board thread peers whoami listen quota_pause quota_resume wait block_list allowlist_list trust_list`), require `op` on writes, and allow standalone MCP (`bin/bus.ts:97-99`). Verify: the tool-list test equals the ticket 20 list, and MCP tests pass in both modes.
-- [ ] 4.4 **[pending 37]** Add `mcp` flags for the phase-1 workflow ops (claims, fanout, swarm/tasks, leader, leases) and pack/artifact tools that ticket 37 admits. Verify: the tool-list test equals the ticket 37 list.
+- [x] 4.4 Add `mcp` flags for the phase-1 workflow ops (claims, swarm/tasks, leader, lease reads) and pack/artifact tools that ticket 37 admits (27-tool list; lease writes and fanout follow 4.4a/4.4b). Verify: the tool-list test equals the ticket 37 list.
+- [ ] 4.4a Add CLI-only audited `lease release --force` (leader or operator, lease row only) before MCP lease writes (tickets 37/25). Verify: force-release scenario test; MCP lease writes absent until 4.4a lands.
+- [ ] 4.4b Per-slice `queue:` fence for `fanout` slices (ticket 37 owner ruling: feature wanted, gate first) before fanout joins MCP in 4.4. Verify: managed sandboxed-worker fanout-to-`queue:` refusal test.
+- [ ] 4.4c Kernel rollout admission + drift window (ticket 40 owner ruling): `publish` accepts a `stats` attribute (write-access when present, applied pre-visibility); kernel rolling-500/after-50/>1% drift guard sets hold and clears `p.source` in the same transaction with audit. Verify: drift/revert tests; H-change harness tasks depend on this.
 - [x] 4.5 Pin the default root to realpath `/tmp/agent-bus-ts-<uid>`, report EPERM as "blocked by sandbox" with a hint naming the MCP relay and `excludedCommands` (ticket 12), and write the `daemon_requests` rejection decision record. Verify: root and EPERM tests, and the decision record exists in `docs/adr/`.
 - [x] 4.6 Amend SPEC so "only four MCP tools" becomes the derived rule. Verify: spec diff review.
 
@@ -57,31 +60,25 @@ Exit check: one external fixture is loaded and exercised in both modes, every fa
 - [x] 5.7 Add `src/ext/events.ts`: post-commit notify delivery in load order, buffered emits dropped on rollback, swallowed and logged throws, and builtin-only fail-closed gates (`command.before`, `mail.before_send`). Verify: notify and gate fixture tests in both modes.
 - [x] 5.8 Narrow builtins off `privileged` in order `usage`, `context`, `trust`, `leader`, `messaging`, `work`, `model`, each onto `MailOps`/`CoreOps`. Verify: `npm test` is green after each builtin, and the `privileged` count decreases to 0.
 - [x] 5.9 Context packs in `builtin:context` per ticket 21 dispatched slice (content-hash ids, 0400 copies, caps, temp-then-rename publish, `context.fork` pack/alias/session/last/checkpoint dual-mode, `stage-artifact`). Verify: pack scenario tests in both modes. (send/handoff `--fork` attach Q13/Q14 not in this slice — follow-up messaging slice.)
-- [ ] 5.10 **[pending 35, 34]** Approved-root allowlist location, editors and defaults (35), and macOS path-view resolution across the sandbox boundary (34) for pack sources. Verify: approved-root tests per the answers.
+- [x] 5.10 Approved-root allowlist location, editors and defaults (35), and macOS path-view resolution across the sandbox boundary (34) for pack sources. Verify: approved-root tests per the answers.
 - [x] 5.11 Add the external fixture `tests/fixtures/ext-hello/` (own-state write and read, mail send) and the failing fixtures (factory throw, handler throw, async handler, bad apiVersion, worker host, digest mismatch, gate throw, external gate, action shadowing, project-local dir). Verify: dual-mode fixture tests pass.
 - [x] 5.12 Delete the `privileged` capability and type. Verify: the escape-hatch count test asserts 0 and that the API has no `privileged` export.
 - [x] 5.13 Update DESIGN.md and CLI.md for the extension seam and the `extensions` group. Verify: doc review.
 
-## 6. Harness extensions
+## 6. Harness extensions — moved to H change
 
-Exit check: pi passes its real-host canary per ticket 16 in both modes on macOS. claude and opencode reach canary or stay at hold with recorded reasons. agy is at hold with synthetic fixtures. Release evidence has per-host entries.
+Per ticket 25 Locked E, harness tasks 6.1–6.6 moved to `cleanroom/openspec/changes/phase1-harness-extensions/tasks.md`. Kernel prerequisites owed by K: 4.4c (rollout admission + drift window). 6.7 (release-evidence schema) stays here.
 
-- [ ] 6.1 **[pending 40]** Fix the harness extension contract: the bus-side vs host-side split, in-process vs supervisor parts, install and uninstall, the per-host allowlist, heartbeat outside model turns, decoder placement, inventory rows A1, A3-A11, and agy acceptability. Update `specs/harness-extensions` and the design D11 accordingly. Verify: ticket 40 answer reflected and `openspec validate --strict` passes.
-- [ ] 6.2 **[pending 40]** Per-host rollout state (`hold|canary`), drift guard (rolling 500, judged after 50, 1% threshold) and automatic revert to hold with audit (ticket 16). Verify: drift, revert and independent-gating tests.
-- [ ] 6.3 **[pending 40]** pi harness extension as the first witness on the chosen seams. Verify: real-host canary evidence in both modes, and the `packages/pi` supervisor test stays green.
-- [ ] 6.4 **[pending 40; needs T1 (26)]** claude harness extension, with live hook payload capture before canary. Verify: fixture 100% pass, corpus sweep within thresholds, privacy canary-phrase test.
-- [ ] 6.5 **[pending 40; needs T2 (27)]** opencode harness extension, with decoder fields corrected against the captured event stream. Verify: as in 6.4.
-- [ ] 6.6 **[pending 40]** agy harness extension at hold on synthetic fixtures, with canary promotion refused until 17 and 28 run. Verify: promotion refusal test, and release notes stating that agy is unverified.
 - [x] 6.7 Move `evidence/result.json` to per-host entries (host, verified versions, fixture pass, sweep counts, privacy pass, rollout state, both-mode runs), with Linux smoke marked deferred. Verify: evidence schema test.
 
 ## 7. TUI dump-frame + views
 
 Exit check: deterministic W x H dump frames for the board, artifacts and locks views pass the frame fixtures in both modes. No direct SQLite access and no `wait`.
 
-- [ ] 7.1 **[pending 31]** Fix the snapshot read set and per-poll request budget for `builtin:views`. Verify: a read-set test asserts the exact read commands issued per frame.
+- [x] 7.1 Fix the snapshot read set and per-poll request budget for `builtin:views`. Verify: a read-set test asserts the exact read commands issued per frame.
 - [x] 7.2 Add a pure render module in core (zod-only) (registration as `builtin:views` views `board`/`artifacts`/`locks` rides 7.1/7.3 wiring — split-tick amendment per sol re-review M6). The frame is a pure function of snapshot, UI state, W and H with an injected clock. Control sequences are stripped, provenance markers are shown, clipping is character- and width-safe, the floor is 40x12, and dump bounds are 20-240 x 4-100 (ticket 22). Verify: frame fixture tests, including too-small and malformed sizes.
-- [ ] 7.3 Wire `board --dump-frame WxH --view <name>` through the normal front door in both modes, using read commands only. Verify: dual-mode dump tests and a test asserting that `wait` is never called.
-- [ ] 7.4 Amend CLI.md TUI wording ("snapshot"), `--view` and the frame determinism rule. Verify: doc review.
+- [x] 7.3 Wire `board --dump-frame WxH --view <name>` through the normal front door in both modes, using read commands only. Verify: dual-mode dump tests and a test asserting that `wait` is never called.
+- [x] 7.4 Amend CLI.md TUI wording ("snapshot"), `--view` and the frame determinism rule. Verify: doc review.
 
 ## 8. Phase-1 integration check
 
