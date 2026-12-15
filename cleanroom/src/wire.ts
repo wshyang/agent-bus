@@ -123,7 +123,8 @@ export async function daemon(p: Profile, noExtensions = false) {
     pending.get(m.ref)?.(m.response);
     pending.delete(m.ref);
   });
-  let stopping = false;
+  let stopping = false,
+    failNextWaitWrite = process.env["AIR_TEST_WIRE_WRITE_FAULT"] === "1";
   worker.on("exit", () => {
     if (!stopping) process.exit(1);
   });
@@ -163,42 +164,68 @@ export async function daemon(p: Profile, noExtensions = false) {
       return;
     }
     const ref = id();
-    let done = false,
-      settle: ((v: Reply | undefined) => void) | undefined;
+    let finished = false,
+      resolveResponse: ((v: Reply | undefined) => void) | undefined;
     // Tier2 slice B: bind managed wait to the connection lifetime.
-    // Closing before handoff cancels the wait loop (or discards its
-    // finished proposal) so no delivery mark is committed.
-    const onClose = () => {
-      if (done) return;
-      done = true;
+    // Close/write settlement is one-shot: exactly one of commit or
+    // cancel, never both; close before handoff cancels the wait loop
+    // (or discards its finished proposal) so no delivery mark lands.
+    const finish = (committed: boolean) => {
+      if (finished) return;
+      finished = true;
+      socket.removeListener("close", onClose);
+      if (committed) {
+        // A complete frame was written to a live socket: commit only
+        // this wait batch through the trusted internal channel.
+        if (r.cmd.action === "wait") worker.postMessage({ ref, commit: true });
+        return;
+      }
       pending.delete(ref);
       worker.postMessage({ ref, cancel: true });
-      settle?.(undefined);
+      resolveResponse?.(undefined);
     };
+    const onClose = () => finish(false);
     const response = await new Promise<Reply | undefined>((resolve) => {
-      settle = resolve;
+      resolveResponse = resolve;
       pending.set(ref, (v) => resolve(v));
       socket.once("close", onClose);
-      if (socket.destroyed) onClose();
+      if (socket.destroyed) finish(false);
       else worker.postMessage({ ref, r, peerPid });
     });
-    if (!response) return;
-    if (done || socket.destroyed) {
-      onClose();
+    if (!response || finished) return;
+    if (socket.destroyed) {
+      finish(false);
       return;
     }
+    const frame = JSON.stringify(response) + "\n";
+    // Test-only fault injection: fail the write asynchronously AFTER
+    // write/end returns but BEFORE the frame flushes. Deterministic
+    // regression for the queued-vs-written handoff boundary.
+    const injected = failNextWaitWrite && r.cmd.action === "wait";
+    if (injected) failNextWaitWrite = false;
+    const complete = (err?: Error | null) => {
+      if (finished) return;
+      if (err || injected) {
+        socket.destroy();
+        finish(false);
+        return;
+      }
+      // post-handoff client loss before reading remains an accepted
+      // ACK ambiguity residual: the mark is a transport hint only.
+      finish(true);
+    };
     try {
-      socket.end(JSON.stringify(response) + "\n");
+      // Injected fault writes only a partial frame, then the async
+      // error settles cancel before the complete reply can flush.
+      const payload = injected ? frame.slice(0, 8) : frame;
+      socket.write(payload, (err?: Error | null) => complete(err));
+      socket.end();
+      if (injected)
+        setImmediate(() => complete(Error("injected write failure")));
     } catch {
-      onClose();
-      return;
+      socket.destroy();
+      finish(false);
     }
-    // Handoff happened on a live socket: commit only this wait batch
-    // through the trusted internal channel. Post-handoff client loss
-    // before reading remains an accepted ACK ambiguity residual.
-    if (r.cmd.action === "wait") worker.postMessage({ ref, commit: true });
-    done = true;
-    socket.removeListener("close", onClose);
   }
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {

@@ -442,6 +442,53 @@ test("managed wait proposes unmarked batch until handoff commit", async () => {
   }
 });
 
+// Tier2 slice B wire seam: commit is gated on completion of the full
+// socket write, not end() returning (queued). Injectable async/partial
+// write failure after end() returns must cancel WITHOUT committing;
+// retry re-offers the mail. Next successful full write commits once:
+// the following wait does not re-offer it.
+test("wire write failure after end() does not commit wait handoff", async (t) => {
+  const { call, issue, args } = lab("managed");
+  const spawned: ChildProcess[] = [];
+  t.after(() => {
+    for (const c of spawned) c.kill();
+  });
+  const d = spawn(process.execPath, args("op", "daemon", "start"), {
+    stdio: "pipe",
+    env: { ...process.env, AIR_TEST_WIRE_WRITE_FAULT: "1" },
+  });
+  spawned.push(d);
+  t.after(() => d.kill());
+  await ready(d);
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  call("b", "listen", "on");
+  val(call("a", "send", "@b", "wirefault", "--kind", "blocker", "--op", "wirefault"));
+  function waitChild(timeout: string) {
+    const c = spawn(process.execPath, args("b", "wait", "--timeout", timeout), {
+      stdio: "pipe",
+    });
+    spawned.push(c);
+    let out = "",
+      err = "";
+    c.stdout?.on("data", (b: Buffer) => (out += String(b)));
+    c.stderr?.on("data", (b: Buffer) => (err += String(b)));
+    return ended(c).then((code) => ({ code, out, err }));
+  }
+  const faulted = await waitChild("5");
+  assert.notEqual(
+    faulted.code,
+    0,
+    `injected partial write unexpectedly succeeded: ${faulted.out}${faulted.err}`,
+  );
+  const retry = await waitChild("5");
+  assert.equal(retry.code, 0, retry.err);
+  assert.match(retry.out, /wirefault/, "partial write committed marks; retry lost mail");
+  const after = await waitChild("1");
+  assert.equal(after.code, 1, after.out);
+  assert.match(after.err, /"messages":\[\]/);
+});
+
 test("disconnect-mid-wait retry receives same mail, standalone", async (t) => {
   await exerciseDisconnect(t, "standalone");
 });
