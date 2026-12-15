@@ -186,17 +186,23 @@ function checkManifest(data: ManifestData): Manifest {
       /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(p) && !p.includes(".."),
       `unsafe staged file path: ${p}`,
     );
-  return {
+  // Frozen loader-owned copies (task 5.3): api.manifest is handed
+  // to the factory and the handler closure re-reads
+  // s.manifest.capabilities at every dispatch, so aliasing the
+  // parsed arrays would let a retained api reference push
+  // undeclared capabilities (mail.send/state.own) into its own
+  // op surface after load.
+  return Object.freeze({
     name: data.name,
     version: data.version,
     apiVersion: API_VERSION,
     kind: data.kind,
     host: data.host,
     entry: data.entry,
-    capabilities: data.capabilities,
-    files: data.files,
-    ...(data.requires ? { requires: data.requires } : {}),
-  };
+    capabilities: Object.freeze([...data.capabilities]),
+    files: Object.freeze({ ...data.files }),
+    ...(data.requires ? { requires: Object.freeze([...data.requires]) } : {}),
+  });
 }
 
 function readStaged(
@@ -320,17 +326,24 @@ async function loadExternal(
         action: def.action,
         owner: s.name,
         args: def.args,
-        positional: def.positional ?? [],
-        ...(def.flags ? { flags: def.flags } : {}),
-        ...(def.internal ? { internal: def.internal } : {}),
+        positional: Object.freeze([...(def.positional ?? [])]),
+        ...(def.flags ? { flags: Object.freeze([...def.flags]) } : {}),
+        ...(def.internal ? { internal: Object.freeze([...def.internal]) } : {}),
         // HIGH3: omitted access defaults to write, never read — a
         // read-classified command runs outside the write txn and
         // its mutations would silently vanish (or worse, leak).
         access: def.access ?? "write",
-        modes: def.modes ?? { standalone: true, managed: true },
+        // Frozen snapshot (task 5.3), mirroring scopes: publishing
+        // def.modes by reference let a retained def flip
+        // modes.managed after load (permitsMode reads it live at
+        // dispatch). A function-valued managed is preserved.
+        modes: Object.freeze({
+          standalone: def.modes?.standalone ?? true,
+          managed: def.modes?.managed ?? true,
+        }),
         scopes: publishedScopes,
-        ...(def.mcp ? { mcp: def.mcp } : {}),
-        ...(def.cli ? { cli: def.cli } : {}),
+        ...(def.mcp ? { mcp: Object.freeze({ ...def.mcp }) } : {}),
+        ...(def.cli ? { cli: Object.freeze({ ...def.cli }) } : {}),
         handler: (c, args) => {
           // Args were validated by the kernel pipeline; parse again
           // here so the external handler sees its schema's output.
@@ -395,6 +408,9 @@ async function loadExternal(
     },
     log: NOOP_LOG,
   };
+  // Seal the handed-out surface (task 5.3): a retained api must
+  // not be rewired (manifest/registerCommand swap) after load.
+  Object.freeze(api);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
