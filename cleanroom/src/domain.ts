@@ -288,10 +288,18 @@ export function human(c: Context) {
 }
 export function leader(c: Context) {
   const p = required(c);
+  // R13 acceptance-only: both-numeric epoch spellings ("+1", "01")
+  // compare numerically; anything else falls back to stringwise
+  // (non-integer epochs stay refused as stale, R14).
+  const arg = c.cmd.args["epoch"] ?? "",
+    stored = String(c.s.epoch),
+    isNum = (s: string) => /^\+?\d+$/.test(s),
+    epochOk =
+      isNum(stored) && isNum(arg)
+        ? Number(stored) === Number(arg)
+        : stored === arg;
   check(
-    c.s.lead === p.inc &&
-      c.s.expires > c.clock.mono &&
-      String(c.s.epoch) === c.cmd.args["epoch"],
+    c.s.lead === p.inc && c.s.expires > c.clock.mono && epochOk,
     "stale epoch",
     6,
   );

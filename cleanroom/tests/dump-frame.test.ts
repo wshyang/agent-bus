@@ -313,6 +313,10 @@ test("R13: +5-style integer argv accepted; junk/negative/non-integer-epoch refus
   assert.ok(Array.isArray(inbox["messages"]));
   l.run("b", ["inbox", "--limit", "5x"], 2);
   l.run("b", ["inbox", "--limit", "-1"], 2);
+  // Epoch acceptance-only numeric compare (coordinator ruling):
+  // "+1"/"01" spellings of the live epoch 1 are accepted.
+  l.run("a", ["leader", "checkpoint", "cp-plus", "--epoch", "+1"]);
+  l.run("a", ["leader", "checkpoint", "cp-zero", "--epoch", "01"]);
   // Non-integer epoch: refused as stale epoch (domain code 6).
   l.run("a", ["leader", "checkpoint", "cp", "--epoch", "abc"], 6);
   l.run("a", ["leader", "checkpoint", "cp", "--epoch", "1x"], 6);

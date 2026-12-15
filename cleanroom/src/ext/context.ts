@@ -683,11 +683,16 @@ export function leaderPeer(
   epoch: string | undefined,
 ): Peer {
   const me = requiredPeer(ctx),
-    sc = stateScalars(ctx);
+    sc = stateScalars(ctx),
+    arg = epoch ?? "",
+    stored = String(sc.epoch),
+    isNum = (s: string) => /^\+?\d+$/.test(s),
+    epochOk =
+      isNum(stored) && isNum(arg)
+        ? Number(stored) === Number(arg)
+        : stored === arg;
   check(
-    sc.lead === me.inc &&
-      sc.expires > ctx.clock.mono &&
-      String(sc.epoch) === epoch,
+    sc.lead === me.inc && sc.expires > ctx.clock.mono && epochOk,
     "stale epoch",
     6,
   );
