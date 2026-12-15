@@ -52,6 +52,10 @@ port.on("message", (v: unknown) => {
       r,
       (raw) => service(store, raw, undefined, undefined, peerPid, generation),
       undefined,
+      // Tier2 slice B: attested client pid doubles as the wait
+      // parent-liveness signal — a client that dies mid-poll aborts
+      // the loop BEFORE delivery marks confirm (see serviceWait).
+      peerPid,
     )
       .then((response) => port.postMessage({ ref, response }))
       .catch((e: unknown) => port.postMessage({ ref, response: error(e) }));

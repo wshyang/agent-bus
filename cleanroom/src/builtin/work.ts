@@ -233,6 +233,7 @@ export function work(
               m.claim === me.inc &&
               m.until > mono &&
               !m.cancelled &&
+              !m.recovery &&
               independent(me, old) &&
               !me.paused &&
               !me.nested,

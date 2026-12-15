@@ -409,8 +409,42 @@ function execute(store: Store, c: Context): Data {
   }
   const p = required(c);
   switch (k) {
-    case "wait":
-      return waitMail(c);
+    case "wait": {
+      // Tier2 slice B: confirm-mode (serviceWait loop exit) marks
+      // exactly these ids delivered for the caller and persists via
+      // the wait tail below. Plain snapshots never persist marks:
+      // waitMail marks in-memory only (discarded with s), and the
+      // output is truncated to the wire-frame budget so a huge
+      // backlog cannot trip the service response limit here or the
+      // client frame limit (65536, wire.ts lines) downstream.
+      if (a["confirm"] !== undefined) {
+        const p = required(c);
+        p.seen = at;
+        for (const id of a["confirm"].split(",")) {
+          const m = c.s.messages.find((x) => x.id === id);
+          if (
+            m &&
+            !m.cancelled &&
+            m.recipients.includes(p.id) &&
+            !m.ack.includes(p.id) &&
+            !m.delivered.includes(p.id)
+          )
+            m.delivered.push(p.id);
+        }
+        return { messages: [] };
+      }
+      const out = waitMail(c),
+        list = z.array(result).parse(out["messages"]);
+      let size = 0;
+      const kept: Data[] = [];
+      for (const m of list) {
+        const b = bytes(JSON.stringify(m));
+        if (kept.length && size + b > WAIT_BATCH_BYTES) break;
+        kept.push(m);
+        size += b;
+      }
+      return { ...out, messages: kept };
+    }
     case "whoami":
       return {
         id: p.id,
@@ -550,7 +584,8 @@ export function service(
   // Task 2.4 (shape i'): set inside invoke at the verified-session
   // seen-touch; consumed by the catch below to re-persist the touch
   // after a failed write's transaction rolls it back.
-  let write = false;
+  let write = false,
+    waitConfirm = false;
   const pendingTouch: {
     current: { project: string; inc: string; at: number } | null;
   } = { current: null };
@@ -580,6 +615,7 @@ export function service(
       "invalid access classification",
     );
     write = classified === "write";
+    waitConfirm = k === "wait" && a["confirm"] !== undefined;
     let changed = false;
     let pending: CommittedEvent[] = [];
     const invoke = (): Data => {
@@ -846,9 +882,13 @@ export function service(
       const encoded = JSON.stringify(output);
       check(bytes(encoded) < 200000, "response limit");
       if (k === "wait") {
-        // Kernel wait (4.1): persist delivered marks + heartbeat seen
+        // Tier2 slice B: plain snapshots return without persisting
+        // (their in-memory marks are discarded; serviceWait dedupes
+        // loop-locally and confirms at loop exit). Confirm-mode
+        // calls persist delivered marks + heartbeat seen here,
         // without a receipt (op is a front-door constant; a receipt
         // would replay the first snapshot forever). Not audited.
+        if (!waitConfirm) return output;
         const body = JSON.stringify(s);
         check(bytes(body) <= 8388608, "project capacity", 1);
         db.prepare("INSERT OR REPLACE INTO project VALUES(?,?)").run(
@@ -953,7 +993,7 @@ export function service(
       return output;
     };
     const data =
-      write || k === "wait" ? transaction(db, invoke) : invoke();
+      write || waitConfirm ? transaction(db, invoke) : invoke();
     // Tier2#6: staged pack publications (context.create --files)
     // rename into the final store only after COMMIT; concurrent
     // publishers (standalone processes) dedupe on the existing
@@ -1038,6 +1078,11 @@ export function service(
 const COALESCE_MS = 1500,
   BACKSTOP_MS = 2000,
   MANAGED_POLL_MS = 50,
+  // Tier2 slice B: bounded wait batches. 60000 < the 65536-byte wire
+  // frame limit (wire.ts lines/rpc) with wrapper headroom; snapshot
+  // truncation and loop aggregation both stop at this budget, and
+  // unconfirmed remainder stays eligible for the next wait.
+  WAIT_BATCH_BYTES = 60000,
   waitOut = z.strictObject({
     status: z.enum(["listen_off"]).optional(),
     messages: z.array(
@@ -1081,19 +1126,28 @@ export async function serviceWait(
   raw: unknown,
   snap: (r: unknown) => Reply,
   watchDir: string | undefined,
+  parentPid?: number,
 ): Promise<Reply> {
   let timeoutMs = 30000,
-    parent: string | undefined;
+    parent: string | undefined,
+    req: ReturnType<typeof request.parse>;
   try {
-    const { cmd } = request.parse(raw);
-    timeoutMs = num(cmd.args["timeout"] ?? "30", 300, 0) * 1000;
-    parent = cmd.args["parent"];
+    req = request.parse(raw);
+    timeoutMs = num(req.cmd.args["timeout"] ?? "30", 300, 0) * 1000;
+    // Tier2 slice B: managed callers pass the attested client pid
+    // (executor) so a client dying mid-poll aborts the loop before
+    // confirm; standalone dies with its own loop. An explicit
+    // --parent still wins when given.
+    parent =
+      req.cmd.args["parent"] ?? (parentPid ? String(parentPid) : undefined);
   } catch (e) {
     return error(e);
   }
   const deadline = systemClock().mono + timeoutMs;
-  let firstArrival: number | undefined;
-  const collected: Data[] = [];
+  let firstArrival: number | undefined,
+    collectedBytes = 0;
+  const collected: Data[] = [],
+    seenIds = new Set<string>();
   for (;;) {
     if (parent) {
       try {
@@ -1109,9 +1163,28 @@ export async function serviceWait(
     if (out.status === "listen_off")
       return { code: 0, data: { status: "listen_off", messages: [] } };
     if (batch.length) {
-      collected.push(...batch.map((m) => result.parse(m)));
-      if (batch.some((m) => m.priority === "urgent")) break;
-      firstArrival ??= systemClock().mono;
+      // Snapshots no longer persist marks (tier2 slice B), so polls
+      // re-offer already-collected mail: dedupe loop-locally and
+      // cap the aggregate at the wire-frame budget. A full batch
+      // returns at once; the unconfirmed remainder is re-offered
+      // by the next wait.
+      let urgent = false,
+        full = false;
+      for (const m of batch) {
+        if (seenIds.has(m.id)) continue;
+        const rm = result.parse(m),
+          b = bytes(JSON.stringify(rm));
+        if (collected.length && collectedBytes + b > WAIT_BATCH_BYTES) {
+          full = true;
+          break;
+        }
+        seenIds.add(m.id);
+        collected.push(rm);
+        collectedBytes += b;
+        if (m.priority === "urgent") urgent = true;
+      }
+      if (urgent || full) break;
+      if (seenIds.size) firstArrival ??= systemClock().mono;
     }
     const now = systemClock().mono;
     if (
@@ -1128,7 +1201,31 @@ export async function serviceWait(
       watchDir,
     );
   }
-  return collected.length
-    ? { code: 0, data: { messages: collected } }
-    : { code: 1, data: { messages: [] } };
+  if (collected.length) {
+    // Tier2 slice B confirm-on-handoff: delivered marks durably
+    // persist only now, for the bounded batch about to be returned
+    // — never per poll. Abandoned loops (disconnect, parent-gone,
+    // snap error, listen_off) return above without confirming, so
+    // a retry wait re-offers the same mail. Best-effort: a failed
+    // confirm only risks duplicate redelivery (delivered is a
+    // hint; ack remains the authority).
+    try {
+      snap({
+        ...req,
+        cmd: {
+          ...req.cmd,
+          args: {
+            ...req.cmd.args,
+            confirm: collected
+              .map((m) => z.string().parse(m["id"]))
+              .join(","),
+          },
+        },
+      });
+    } catch {
+      /* unconfirmed; next wait re-offers */
+    }
+    return { code: 0, data: { messages: collected } };
+  }
+  return { code: 1, data: { messages: [] } };
 }

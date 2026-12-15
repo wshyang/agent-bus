@@ -915,6 +915,10 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     args: z.strictObject({
       "timeout": z.string().min(1).optional(),
       "parent": z.string().min(1).optional(),
+      // Internal (tier2 slice B): serviceWait loop-exit confirm
+      // marks these ids delivered for the calling peer. Not a CLI
+      // flag; front doors never map it.
+      "confirm": z.string().min(1).optional(),
     }),
     positional: ["timeout", "parent"],
     access: "read",

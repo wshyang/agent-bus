@@ -164,6 +164,141 @@ async function exerciseListenOff(t: TestContext, mode: string) {
   assert.doesNotMatch(delivered.out, /listen_off/);
 }
 
+// Tier2 slice B: delivery marks must not become durable before the
+// response is handed off. A client that disconnects mid-coalesce
+// (mail already arrived server-side) retries wait and must receive
+// the same mail — marks from the abandoned poll must not suppress it.
+async function exerciseDisconnect(t: TestContext, mode: string) {
+  const { child, call, issue } = lab(mode);
+  const spawned: ChildProcess[] = [];
+  t.after(() => {
+    for (const c of spawned) c.kill();
+  });
+  if (mode === "managed") {
+    const d = child("op", "daemon", "start");
+    t.after(() => d.kill());
+    await ready(d);
+  }
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  call("b", "listen", "on");
+  const first = child("b", "wait", "--timeout", "10");
+  spawned.push(first);
+  await sleep(300);
+  // Send with same-op retry: under heavy host load the managed rpc
+  // can report outcome-unknown after commit (receipt replay makes
+  // the retry safe); inbox check covers the committed-anyway case.
+  let sentOk = false;
+  for (let i = 0; i < 4 && !sentOk; i++) {
+    try {
+      call("a", "send", "@b", "disc1", "--op", "disc1");
+      sentOk = true;
+    } catch {
+      try {
+        if (JSON.stringify(call("b", "inbox")).includes("disc1"))
+          sentOk = true;
+      } catch {
+        /* retry */
+      }
+    }
+  }
+  assert.ok(sentOk, "send disc1 never landed");
+  // Inside the 1500 ms coalesce window: mail has arrived and been
+  // polled server-side, but no response has been handed off yet.
+  // Kill ASAP after send receipt (receipt itself is delayed under
+  // host load, eating into the window).
+  await sleep(150);
+  first.kill();
+  await ended(first);
+  // Let any server-side loop settle (managed worker polls parent
+  // liveness; standalone loop died with the client process).
+  await sleep(3000);
+  const retry = child("b", "wait", "--timeout", "5");
+  spawned.push(retry);
+  let out = "",
+    err = "";
+  retry.stdout?.on("data", (b: Buffer) => (out += String(b)));
+  retry.stderr?.on("data", (b: Buffer) => (err += String(b)));
+  const code = await ended(retry);
+  assert.equal(code, 0, err);
+  assert.match(out, /disc1/, "retry wait lost mail from abandoned wait");
+}
+
+// Tier2 slice B: an oversized backlog drains in bounded batches.
+// Each wait response must fit the 65536-byte wire frame (the client
+// rpc refuses larger frames), batches must not duplicate, and the
+// union over successive waits must cover every sent id.
+async function exerciseOversized(t: TestContext, mode: string) {
+  const { child, call, issue } = lab(mode);
+  const spawned: ChildProcess[] = [];
+  t.after(() => {
+    for (const c of spawned) c.kill();
+  });
+  if (mode === "managed") {
+    const d = child("op", "daemon", "start");
+    t.after(() => d.kill());
+    await ready(d);
+  }
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  call("b", "listen", "on");
+  const sent = new Set<string>();
+  for (let i = 0; i < 40; i++) {
+    // Same-op retry on outcome-unknown (rpc 5 s timer under host
+    // load): receipt replay returns the committed id unchanged.
+    let id = "";
+    for (let k = 0; k < 4 && !id; k++) {
+      try {
+        id = z
+          .object({ id: z.string() })
+          .parse(
+            call("a", "send", "@b", `${i}:` + "x".repeat(2000), "--op", `ov${i}`),
+          ).id;
+      } catch {
+        /* retry same op */
+      }
+    }
+    assert.ok(id, `send ov${i} never landed`);
+    sent.add(id);
+  }
+  const received = new Set<string>();
+  let waits = 0;
+  while (received.size < sent.size && waits < 8) {
+    const c = child("b", "wait", "--timeout", "5");
+    spawned.push(c);
+    let out = "",
+      err = "";
+    c.stdout?.on("data", (b: Buffer) => (out += String(b)));
+    c.stderr?.on("data", (b: Buffer) => (err += String(b)));
+    const code = await ended(c);
+    assert.equal(code, 0, err);
+    assert.ok(
+      Buffer.byteLength(out) < 65536,
+      `wait response exceeded wire frame: ${Buffer.byteLength(out)}`,
+    );
+    for (const m of waitOut.parse(JSON.parse(out)).messages) {
+      assert.ok(!received.has(m.id), `duplicate delivery of ${m.id}`);
+      received.add(m.id);
+    }
+    waits++;
+  }
+  assert.ok(waits >= 2, `backlog drained in ${waits} wait(s), want >= 2`);
+  assert.deepEqual(received, sent, "drained ids differ from sent ids");
+}
+
+test("disconnect-mid-wait retry receives same mail, standalone", async (t) => {
+  await exerciseDisconnect(t, "standalone");
+});
+test("disconnect-mid-wait retry receives same mail, managed", async (t) => {
+  await exerciseDisconnect(t, "managed");
+});
+test("oversized backlog drains in bounded batches, standalone", async (t) => {
+  await exerciseOversized(t, "standalone");
+});
+test("oversized backlog drains in bounded batches, managed", async (t) => {
+  await exerciseOversized(t, "managed");
+});
+
 test("listen-off wait gate, standalone", async (t) => {
   await exerciseListenOff(t, "standalone");
 });
