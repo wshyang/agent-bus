@@ -4,7 +4,7 @@ The CLI compatibility table supplies command groups, selected option names, defa
 
 Run `node bin/bus.ts --help` for the parser field inventory. Dots in command keys mean subcommands separated by a space. The inventory includes internal fields and gated operations. Prefer named flags for non-leading values. --root, --profile, --json, --op and --out can appear before or after the command. --json is redundant. Output is JSON to stdout on success except for a terminal dump. Machine errors go to stderr. Protocol bridges own their stdout. No implicit flag pass-through. IDs are scoped to the principal and root. Operator credentials, session credentials and adapter credentials are distinct.
 
-The table below is generated from the command registry (`src/registry.ts`): standalone/managed availability derives from each def's `modes` (including predicates such as `send` to a `queue:` recipient), the credential columns from `scopes`, and the MCP column from the def's `mcp` flag. Do not hand-edit rows to freeze today's fence: regenerate or review the table against the derived fence (`registry.fenced(...)`) whenever defs change, so the rows always reflect the registry rather than a remembered snapshot.
+The hand table below is hand-reviewed: its availability and credential cells source the live settings-filtered catalogue (kernel + enabled builtins + loaded extensions, installed via `installRegistry` in `src/ext/load.ts`) and front-door/service fences — NOT the static defs alone (most defs default to both modes with owner+session scopes, so Partial/Disabled/Fenced cells are not modes-derived). The generated inventory after the hand table IS derived from the registry defs (merged `modes`/`scopes`) intersected with the MCP transport contracts in `src/mcp.ts`; regenerate it with `node scripts/gen-cli.ts` (enforced by `npm run check`) and never hand-edit between its markers.
 
 | Operation | Standalone | Managed CLI / Unix | MCP |
 | --- | --- | --- | --- |
@@ -12,14 +12,14 @@ The table below is generated from the command registry (`src/registry.ts`): stan
 | register, rotate, revoke | Operator | Operator | No |
 | whoami, peers, listen on/off, quota pause/resume, deregister | Session | Session | whoami, peers, listen, quota_pause, quota_resume |
 | heartbeat | Session + adapter CLI only (verified revival) | Session + adapter CLI only | No — never MCP |
-| status, inbox, send, ack | Session | Session or adapter | Yes — legacy four, listed first |
+| status, inbox, send, ack | Session | Session or adapter¹ | Yes — legacy four, listed first |
 | reply, post, board, thread, wait, inbox --auto-ack | Session | Session, explicit pull | reply, post, board, thread, wait |
 | block, allowlist, individual trust | Recipient | Recipient | block_list, allowlist_list, trust_list only |
 | trust project | Operator | Operator | No |
-| context create/show/list, stage-artifact | Project text snapshot | Same | No |
-| claim, release-claim, fanout, cancel | Partial role queues | Session | No |
-| leader claim/status/checkpoint/release/transfer, lease acquire/renew/release/list/check | Fenced pilot | Session | No |
-| swarm init/status/close, tasks add/list/update/verify | Pilot | Session | No |
+| context create/show/list/fork, stage-artifact | Project text snapshot | Same | stage-artifact, context_show, context_list, context_fork |
+| claim, release-claim, fanout, cancel | Partial role queues | Session | claim, release-claim, cancel |
+| leader claim/status/checkpoint/release/transfer, lease acquire/renew/release/list/check | Fenced pilot | Session | leader_status, leader_claim, leader_transfer, leader_release, leader_checkpoint, lease_check, lease_list |
+| swarm init/status/close, tasks add/list/update/verify | Pilot | Session | swarm_init, swarm_status, swarm_close, tasks_add, tasks_list, tasks_update, tasks_verify |
 | monitor, escalations, archive, watch, usage report/summary | Partial snapshots | Partial snapshots | No |
 | recover, prune | Caller scope | Caller scope | No |
 | grant adapter, grant view, observe, content, view revoke | Disabled | Operator | No |
@@ -28,7 +28,99 @@ The table below is generated from the command registry (`src/registry.ts`): stan
 | extensions status | Operator | Operator | No |
 | daemon start, daemon status | Status informational | Foreground, informational status | No |
 | model | Desired state only, no applied-host validation | Disabled | No |
+| attest.mint (internal) | Caller scope | Caller scope | No |
 | worktree, wave landing, headless, cleanup, GC, other unsupported forms | Refused | Refused | No |
+
+¹ Managed mode refuses a `queue:` recipient for every def taking `to` (the `permitsMode` predicate in `src/registry.ts`); the `queue:any/dev` example below is standalone syntax.
+
+Generated registry inventory (every def's merged scopes/modes and MCP tool; do not hand-edit between the markers):
+
+<!-- gen-cli:start -->
+| Registry action | Scopes (merged) | Standalone | Managed | MCP tool |
+|---|---|---|---|---|
+| ack | owner=full, session=full, adapter=full | yes | yes | ack |
+| allowlist.add | owner=full, session=full | yes | yes | No |
+| allowlist.list | owner=full, session=full | yes | yes | allowlist_list |
+| allowlist.off | owner=full, session=full | yes | yes | No |
+| allowlist.remove | owner=full, session=full | yes | yes | No |
+| allowlist.set | owner=full, session=full | yes | yes | No |
+| archive | owner=full, session=full | yes | yes | No |
+| attest.mint | owner=full, session=full, adapter=full | yes | yes | No |
+| block.add | owner=full, session=full | yes | yes | No |
+| block.list | owner=full, session=full | yes | yes | block_list |
+| block.remove | owner=full, session=full | yes | yes | No |
+| board | owner=full, session=full | yes | yes | board |
+| cancel | owner=full, session=full | yes | yes | cancel |
+| claim | owner=full, session=full | yes | yes | claim |
+| content | owner=full, session=full | yes | yes | No |
+| context.create | owner=full, session=full | yes | yes | No |
+| context.fork | owner=full, session=full | yes | yes | context_fork |
+| context.list | owner=full, session=full | yes | yes | context_list |
+| context.show | owner=full, session=full | yes | yes | context_show |
+| demand | owner=full, session=full, adapter=full | yes | yes | No |
+| deregister | owner=full, session=full | yes | yes | No |
+| describe | owner=full, session=full, adapter=full, view=full | yes | yes | No |
+| escalations | owner=full, session=full | yes | yes | No |
+| extensions.status | owner=full, session=full | yes | yes | No |
+| fanout | owner=full, session=full | yes | yes | No |
+| grant.adapter | owner=full, session=full | yes | yes | No |
+| grant.view | owner=full, session=full | yes | yes | No |
+| heartbeat | owner=full, session=full, adapter=full | yes | yes | No |
+| inbox | owner=full, session=full, adapter=read-form | yes | yes | inbox |
+| leader.checkpoint | owner=full, session=full | yes | yes | leader_checkpoint |
+| leader.claim | owner=full, session=full | yes | yes | leader_claim |
+| leader.release | owner=full, session=full | yes | yes | leader_release |
+| leader.status | owner=full, session=full | yes | yes | leader_status |
+| leader.transfer | owner=full, session=full | yes | yes | leader_transfer |
+| lease.acquire | owner=full, session=full | yes | yes | No |
+| lease.check | owner=full, session=full | yes | yes | lease_check |
+| lease.list | owner=full, session=full | yes | yes | lease_list |
+| lease.release | owner=full, session=full | yes | yes | No |
+| lease.renew | owner=full, session=full | yes | yes | No |
+| listen | owner=full, session=full | yes | yes | listen |
+| model.applied | owner=full, session=full | yes | no | No |
+| model.cleared | owner=full, session=full | yes | no | No |
+| model.failed | owner=full, session=full | yes | no | No |
+| model.set | owner=full, session=full | yes | no | No |
+| monitor | owner=full, session=full | yes | yes | No |
+| observe | owner=full, session=full | yes | yes | No |
+| peers | owner=full, session=full | yes | yes | peers |
+| post | owner=full, session=full | yes | yes | post |
+| projection | owner=full, session=full, view=full | yes | yes | No |
+| prune | owner=full, session=full | yes | yes | No |
+| publish | owner=full, session=full, adapter=full | yes | yes | No |
+| quota.pause | owner=full, session=full | yes | yes | quota_pause |
+| quota.resume | owner=full, session=full | yes | yes | quota_resume |
+| recover | owner=full, session=full | yes | yes | No |
+| register | owner=full, session=full | yes | yes | No |
+| release-claim | owner=full, session=full | yes | yes | release-claim |
+| reply | owner=full, session=full | yes | yes | reply |
+| revoke | owner=full, session=full | yes | yes | No |
+| rotate | owner=full, session=full | yes | yes | No |
+| send | owner=full, session=full, adapter=full | yes | yes | send |
+| signal | owner=full, session=full, adapter=full | yes | yes | No |
+| stage-artifact | owner=full, session=full | yes | yes | stage-artifact |
+| status | owner=full, session=full, adapter=full | yes | yes | status |
+| swarm.close | owner=full, session=full | yes | yes | swarm_close |
+| swarm.init | owner=full, session=full | yes | yes | swarm_init |
+| swarm.status | owner=full, session=full | yes | yes | swarm_status |
+| tasks.add | owner=full, session=full | yes | yes | tasks_add |
+| tasks.list | owner=full, session=full | yes | yes | tasks_list |
+| tasks.update | owner=full, session=full | yes | yes | tasks_update |
+| tasks.verify | owner=full, session=full | yes | yes | tasks_verify |
+| thread | owner=full, session=full | yes | yes | thread |
+| trust.add | owner=full, session=full | yes | yes | No |
+| trust.deny | owner=full, session=full | yes | yes | No |
+| trust.list | owner=full, session=full | yes | yes | trust_list |
+| trust.project | owner=full, session=full | yes | yes | No |
+| trust.revoke | owner=full, session=full | yes | yes | No |
+| usage.report | owner=full, session=full | yes | yes | No |
+| usage.summary | owner=full, session=full | yes | yes | No |
+| view.revoke | owner=full, session=full | yes | yes | No |
+| wait | owner=full, session=full | yes | yes | wait |
+| watch | owner=full, session=full | yes | yes | No |
+| whoami | owner=full, session=full, adapter=full | yes | yes | whoami |
+<!-- gen-cli:end -->
 
 Synthetic syntax examples using the standalone README function
 
