@@ -82,4 +82,4 @@ Exit check: deterministic W x H dump frames for the board, artifacts and locks v
 
 ## 8. Phase-1 integration check
 
-- [ ] 8.1 Run the full suite and the dual-mode inventory scenarios on macOS, with all builtins plus the external fixture loaded, and again with `--no-extensions`. Verify: both runs are green except for commands expected to be unsupported, and the escape-hatch count is 0.
+- [x] 8.1 Run the full suite and the dual-mode inventory scenarios on macOS, with all builtins plus the external fixture loaded, and again with `--no-extensions`. Verify: both runs are green except for commands expected to be unsupported, and the escape-hatch count is 0.
