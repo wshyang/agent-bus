@@ -197,6 +197,42 @@ test("service: stopped session heartbeat revives (stopped cleared, seen refreshe
   assert.equal(run("a", "inbox", "in36b", {}).code, 0);
 });
 
+test("service: wrong-token heartbeat cannot revive stopped session (ticket 36)", () => {
+  const { dir, root, issue, init } = lab();
+  issue("a", "pi:x");
+  const clock = { now: Date.now(), mono: monoNow() };
+  const run = (
+    action: string,
+    op: string,
+    args: Record<string, string>,
+    token?: string,
+  ) => {
+    const prof = profile.parse(json(dir + "/a")),
+      s = open(root, val(init, "root"), false);
+    try {
+      return service(
+        s,
+        {
+          root: prof.root,
+          token: token ?? prof.token,
+          cmd: { action, op, args },
+        },
+        { scope: 5000, total: 50000 },
+        () => clock,
+      );
+    } finally {
+      s.close();
+    }
+  };
+  assert.equal(run("deregister", "dgw", {}).code, 0);
+  // Unverified heartbeat neither revives nor clears the stopped flag.
+  assert.equal(run("heartbeat", "hbw", { state: "idle" }, "wrong-token-value").code, 2);
+  assert.ok(storedPeer(root, val(init, "root"), "a").stopped > 0);
+  // Same-incarnation verified heartbeat still revives afterwards.
+  assert.equal(run("heartbeat", "hbw2", { state: "idle" }).code, 0);
+  assert.equal(storedPeer(root, val(init, "root"), "a").stopped, 0);
+});
+
 test("managed CLI: stopped adapter heartbeat revives; view heartbeat refused (ticket 36)", async (t) => {
   const { call, child, dir, issue, root, init, run } = lab("managed");
   const d = child("op", "daemon", "start");
