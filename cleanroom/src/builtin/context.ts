@@ -28,6 +28,7 @@ import {
   type Data,
 } from "../common.ts";
 import type { CommandContext } from "../ext/api.ts";
+import { registerPendingPublish } from "../storage.ts";
 
 type Ctx = CommandContext;
 import {
@@ -371,27 +372,12 @@ function publishPack(
     for (const f of files)
       writeFileSync(join(tmp, f.name), f.bytes, { mode: 0o400, flag: "wx" });
     syncDir(tmp);
-    try {
-      renameSync(tmp, dest);
-    } catch (e) {
-      const code: unknown =
-        e instanceof Error ? Reflect.get(e, "code") : undefined;
-      if (code !== "ENOTEMPTY" && code !== "EEXIST") throw e;
-      // Concurrent publisher won the rename: accept the dest only
-      // when digest-equal under the show-time verifyPack rules.
-      verifyPack(ctx, idRef, {
-        summary: "",
-        creators: [],
-        files: files.map((f) => ({
-          name: f.name,
-          size: f.bytes.length,
-          hash: hash(f.bytes),
-        })),
-      });
-      rmSync(tmp, { recursive: true, force: true });
-      syncDir(base);
-      return;
-    }
+    // Tier2#6: stage only. The final rename runs in service.ts
+    // after the write transaction commits (a concurrent publisher
+    // winning that rename is deduped there — the content-addressed
+    // dest is identical by construction); a rejected create
+    // discards this staged dir instead of orphaning the final store.
+    registerPendingPublish(ctx, { tmp, dest });
   } catch (e) {
     rmSync(tmp, { recursive: true, force: true });
     throw e;

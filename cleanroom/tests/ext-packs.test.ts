@@ -10,6 +10,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -19,6 +20,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { DatabaseSync } from "node:sqlite";
 import { readScoped } from "../src/common.ts";
 import { ended, lab, ready } from "./util.ts";
 
@@ -692,3 +694,121 @@ test("pack-sources symlink spellings refused (35 residuals)", () => {
     else process.env["AGENT_BUS_TS_HOME"] = prev;
   }
 });
+
+// Tier2#6 (pack publication atomicity): the pack rename used to land
+// in the final content store before the project-capacity check and
+// SQLite commit, so a rejected create left a permanent orphan pack
+// directory. Publication is now staged and renamed only after commit;
+// a failed invoke discards the staged dir.
+test("rejected pack create leaves no orphan in final store", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "extpack-atomic-")));
+  chmodSync(home, 0o700);
+  const prev = process.env["AGENT_BUS_TS_HOME"];
+  process.env["AGENT_BUS_TS_HOME"] = home;
+  try {
+    const srcDir = join(home, "pack-sources");
+    mkdirSync(srcDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(srcDir, "note.md"), NOTE);
+    const oneFile = (summary: string) =>
+      sha(
+        JSON.stringify({
+          kind: "context.pack",
+          summary,
+          files: [{ hash: sha(NOTE), name: "note.md", size: NOTE.length }],
+        }),
+      );
+
+    // (a) Project-capacity rejection (post-handler commit seam).
+    const l = lab("standalone");
+    l.issue("a", "pi:x");
+    packOut.parse(
+      l.call("a", "context", "create", "--files", join(srcDir, "note.md"), "--summary", "Base"),
+    );
+    const db = new DatabaseSync(join(l.root, "store"));
+    const row = db.prepare("SELECT body FROM project WHERE name='lab'").get();
+    assert.ok(row);
+    const state = JSON.parse(String(row["body"]));
+    const capRef = oneFile("PadCap");
+    // Pad the artifacts section to just under the 8MiB project cap so
+    // the pack manifest row pushes the committed body over it.
+    const room = 8388608 - 400 - String(row["body"]).length;
+    state["artifacts"].push({
+      id: sha("pad"),
+      kind: "stage-artifact",
+      body: "x".repeat(room),
+      author: "a",
+    });
+    db.prepare("UPDATE project SET body=? WHERE name='lab'").run(
+      JSON.stringify(state),
+    );
+    db.close();
+    const rejected = l.run(
+      "a",
+      ["context", "create", "--files", join(srcDir, "note.md"), "--summary", "PadCap"],
+      1,
+    );
+    assert.equal(rejected["error"], "project capacity");
+    assert.equal(existsSync(join(baseOf(l.root), capRef)), false);
+    assert.deepEqual(
+      readdirSync(baseOf(l.root)).filter((n) => n.startsWith(".tmp-")),
+      [],
+    );
+
+    // (b) Reserve-capacity rejection (post-stage commit failure).
+    const l2 = lab("standalone");
+    l2.issue("a", "pi:x");
+    const db2 = new DatabaseSync(join(l2.root, "store"));
+    db2.exec(
+      "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM cnt WHERE n < 50001) INSERT INTO receipt SELECT 'seed'||n, 'op'||n, 'fp', NULL, 1 FROM cnt",
+    );
+    db2.close();
+    const reserveRef = oneFile("ReserveCap");
+    const rejected2 = l2.run(
+      "a",
+      ["context", "create", "--files", join(srcDir, "note.md"), "--summary", "ReserveCap"],
+      1,
+    );
+    assert.equal(rejected2["error"], "reserve capacity");
+    assert.equal(existsSync(join(baseOf(l2.root), reserveRef)), false);
+    assert.deepEqual(
+      readdirSync(baseOf(l2.root)).filter((n) => n.startsWith(".tmp-")),
+      [],
+    );
+
+    // (c) Shared pack referenced by two projects survives the
+    // stale-orphan reclaim; a planted unreferenced stale dir goes.
+    const l3 = lab("standalone");
+    l3.issue("a", "pi:x");
+    l3.issue("c", "pi:z", "dev", "other");
+    const shared = packOut.parse(
+      l3.call("a", "context", "create", "--files", join(srcDir, "note.md"), "--summary", "Shared"),
+    );
+    const shared2 = packOut.parse(
+      l3.call("c", "context", "create", "--files", join(srcDir, "note.md"), "--summary", "Shared"),
+    );
+    assert.equal(shared2.id, shared.id);
+    const packBase = baseOf(l3.root);
+    const orphan = join(packBase, sha("orphan-no-row"));
+    mkdirSync(join(orphan), { mode: 0o700 });
+    writeFileSync(join(orphan, "note.md"), NOTE, { mode: 0o400 });
+    const past = new Date(Date.now() - 120000);
+    utimesSync(orphan, past, past);
+    utimesSync(join(packBase, shared.id), past, past);
+    packOut.parse(
+      l3.call("a", "context", "create", "--files", join(srcDir, "note.md"), "--summary", "Trigger"),
+    );
+    assert.equal(existsSync(orphan), false, "unreferenced stale pack reclaimed");
+    assert.equal(existsSync(join(packBase, shared.id)), true, "shared pack survives");
+    assert.deepEqual(
+      showOut.parse(l3.call("c", "context", "show", shared.id)).files,
+      [{ name: "note.md", size: NOTE.length, hash: sha(NOTE) }],
+    );
+  } finally {
+    if (prev === undefined) delete process.env["AGENT_BUS_TS_HOME"];
+    else process.env["AGENT_BUS_TS_HOME"] = prev;
+  }
+});
+
+function baseOf(root: string): string {
+  return join(root, "context-packs");
+}
