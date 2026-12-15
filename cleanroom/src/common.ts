@@ -307,7 +307,10 @@ export function bounded(s: string, n: number) {
 }
 export function num(v: string | undefined, max: number, min = 1) {
   check(
-    v && /^\d+$/.test(v) && Number(v) <= max && Number(v) >= min,
+    // R13 (P6 orig-wins): optional leading "+" accepted, as
+    // Python int() argparse values were; whitespace/underscore
+    // int() forms deliberately not adopted.
+    v && /^\+?\d+$/.test(v) && Number(v) <= max && Number(v) >= min,
     "invalid integer",
   );
   return Number(v);

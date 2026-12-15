@@ -421,7 +421,8 @@ async function run() {
             (e) => e.name === "builtin:views" && e.state === "loaded",
           ) ?? false);
     check(viewsOn, "builtin:views disabled");
-    check(!dim || /^\d+x\d+$/.test(dim), "invalid dimensions");
+    // R13: leading "+" per dimension accepted (num() applies the same rule).
+    check(!dim || /^\+?\d+x\+?\d+$/.test(dim), "invalid dimensions");
     const [w, h] = (dim ?? "80x24").split("x");
     const frame = await dumpFrame(
       call,

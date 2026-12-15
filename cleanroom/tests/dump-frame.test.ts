@@ -299,6 +299,25 @@ test("standalone: dump-frame renders snapshot views, reads only", () => {
   assert.equal(badView.status, 2, badView.stderr);
 });
 
+// R13 (P6 orig-wins): integer argv accepts a leading "+" via
+// num() — dump-frame dimensions and inbox limit — while junk
+// and negative values stay refused. R14 paired here: a
+// non-integer epoch is refused (never silently accepted).
+test("R13: +5-style integer argv accepted; junk/negative/non-integer-epoch refused", () => {
+  const l = lab();
+  seed(l);
+  const plus = frameOf(l, "board", "+80x24");
+  assert.equal(plus.status, 0, plus.stderr);
+  assert.equal(plus.stdout.replace(/\n$/, "").split("\n").length, 24);
+  const inbox = l.call("b", "inbox", "--limit", "+5");
+  assert.ok(Array.isArray(inbox["messages"]));
+  l.run("b", ["inbox", "--limit", "5x"], 2);
+  l.run("b", ["inbox", "--limit", "-1"], 2);
+  // Non-integer epoch: refused as stale epoch (domain code 6).
+  l.run("a", ["leader", "checkpoint", "cp", "--epoch", "abc"], 6);
+  l.run("a", ["leader", "checkpoint", "cp", "--epoch", "1x"], 6);
+});
+
 test("managed: dump-frame via describe-first RPC, reads only", async (t) => {
   const l = lab("managed");
   const d = l.child("op", "daemon", "start");
