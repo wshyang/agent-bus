@@ -66,6 +66,35 @@ test("synthetic CLI goldens, immutable replay, scoped ACK and board", () => {
         : o;
   assert.deepEqual(stripSeen(JSON.parse(viaLink.stdout)), stripSeen(call("a", "status")));
 });
+// R12 (P5 orig-wins, strict): dash-leading separate-token option
+// values are refused as missing by parse() (and mirrored in the
+// bin prescan); inline `--flag=-5` form and normal values pass
+// through to downstream validation unchanged; no negative-number
+// exception for option values.
+test("R12: dash-leading option values rejected strict", () => {
+  const { dir, root, issue, call } = lab();
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  const cli2 = (args: string[]) =>
+    spawnSync(process.execPath, [cli, "--root", root, "--profile", dir + "/a", ...args], {
+      encoding: "utf8",
+      timeout: 8000,
+    });
+  const flagAsValue = cli2(["inbox", "--limit", "--offset"]);
+  assert.equal(flagAsValue.status, 2);
+  assert.match(flagAsValue.stderr, /missing option/);
+  const negative = cli2(["inbox", "--limit", "-5"]);
+  assert.equal(negative.status, 2);
+  assert.match(negative.stderr, /missing option/);
+  const inline = cli2(["inbox", "--limit=-5"]);
+  assert.equal(inline.status, 2);
+  assert.match(inline.stderr, /invalid integer/);
+  const missing = cli2(["inbox", "--limit"]);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /missing option/);
+  assert.ok(Array.isArray(call("b", "inbox", "--limit", "5")["messages"]));
+});
+
 test("two independent processes race for one role claim", async () => {
   const { issue, call, child } = lab();
   issue("a", "pi:x");

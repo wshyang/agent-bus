@@ -180,10 +180,14 @@ function prescan(argv: string[]) {
     }
     const [k = "", ...rest] = x.slice(2).split("=");
     const inline = rest.length ? rest.join("=") : undefined;
-    if (k === "root") root = inline ?? argv[i + 1];
-    else if (k === "profile") file = inline ?? argv[i + 1];
+    // R12 mirror: a dash-leading separate token is NOT consumed
+    // as a value (parse() refuses it as missing); inline unchanged.
+    const dashValue = (s: string | undefined) =>
+      s !== undefined && s.startsWith("-") && s.length > 1;
+    if (k === "root") root = inline ?? (dashValue(argv[i + 1]) ? undefined : argv[i + 1]);
+    else if (k === "profile") file = inline ?? (dashValue(argv[i + 1]) ? undefined : argv[i + 1]);
     else if (k === "no-extensions") noExtensions = true;
-    if (inline === undefined && !BOOL_FLAGS.includes(k)) i++;
+    if (inline === undefined && !BOOL_FLAGS.includes(k) && !dashValue(argv[i + 1])) i++;
   }
   return { root, file, noExtensions, first };
 }

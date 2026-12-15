@@ -83,6 +83,12 @@ export function parse(argv: string[]) {
     const flag = BOOL_FLAGS.includes(k);
     const v = rest.length ? rest.join("=") : flag ? "true" : argv[++i];
     check(v && (!flag || v === "true"), "missing option");
+    // R12 (P5 orig-wins, strict): a separate-token option value
+    // may not be dash-leading -- `--flag --other` is a missing
+    // value, not a value of "--other". Inline `--flag=-x` form
+    // unchanged; no negative-number exception (option values only).
+    if (!rest.length && !flag)
+      check(!(v.startsWith("-") && v.length > 1), "missing option");
     opts[k] = v;
   }
   function take(k: string) {
