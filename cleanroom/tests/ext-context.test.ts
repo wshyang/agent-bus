@@ -644,6 +644,24 @@ test("stage-artifact rootless ctx fails closed", () => {
   assert.equal(lstatSync(stored).mode & 0o077, 0);
 });
 
+// Lifetime (sol-HIGH): after close(), retained op callbacks
+// refuse before any effect — a handler retaining ctx.mail.send
+// past return cannot mutate the draft afterwards.
+test("op context closed refuses retained callbacks", () => {
+  const { c } = fakeCtx();
+  const built = buildContext(c, {
+    owner: "ext.t",
+    mode: "standalone",
+    capabilities: ["mail.send"],
+    write: true,
+  });
+  built.close();
+  assert.throws(
+    () => built.context.mail?.send({ to: "pi:b", body: "late" }),
+    /op context closed/,
+  );
+});
+
 test("handler context fixture, standalone", async (t) => {
   await exercise(t, "standalone");
 });

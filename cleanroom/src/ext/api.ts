@@ -45,7 +45,10 @@ export type ExtensionCommandDef<
   A extends z.ZodType<Readonly<Record<string, string | undefined>>> =
     z.ZodType<Readonly<Record<string, string | undefined>>>,
 > = Omit<CommandDef<A>, "owner" | "handler"> & {
-  handler(ctx: CommandContext, args: z.infer<A>): Data;
+  // Promise<Data> is admitted at the type level so a real async
+  // handler can be written (and regression-tested); the loader
+  // refuses thenable results as extension faults at runtime.
+  handler(ctx: CommandContext, args: z.infer<A>): Data | Promise<Data>;
 };
 
 export interface ExtensionApi {

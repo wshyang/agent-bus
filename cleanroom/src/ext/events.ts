@@ -96,6 +96,52 @@ function deny(owner: string): GateVerdict {
   return { allow: false, reason: "gate refused: " + owner };
 }
 
+// Thenable containment (tasks 5.7/F1 + sol MEDIUM): ONE shared
+// classification for gates, notify delivery and the loader.
+// Only a genuine Promise is ever observed (rejection logged and
+// swallowed, same {notify,event,error} shape as notify faults).
+// Any other thenable shape is REFUSED by callers WITHOUT invoking
+// its arbitrary `then` method — synthetic thenables (including
+// nested/multi-level ones returning further thenables or
+// promises) are unsupported by design, so no unbounded
+// unwrapping loop and no discarded-return orphan can exist.
+export type ThenClass = "promise" | "thenable" | "none";
+
+export function classifyThen(ret: unknown): ThenClass {
+  if (ret instanceof Promise) return "promise";
+  if (
+    ret === null ||
+    (typeof ret !== "object" && typeof ret !== "function")
+  )
+    return "none";
+  try {
+    return Reflect.get(ret, "then") !== undefined ? "thenable" : "none";
+  } catch {
+    // Throwing trap on inspection: treat as hostile thenable.
+    return "thenable";
+  }
+}
+
+export function observePromise(
+  ret: unknown,
+  owner: string,
+  event: string,
+  // Loader path passes a silent swallow: its stderr IS the
+  // single-JSON-error protocol surface, so the refusal reply
+  // (not a log line) is the observable fault there. Gates/
+  // notify run in-daemon, where logFault's line is correct.
+  onFault: (e: unknown) => void = (e) => logFault(owner, event, e),
+): void {
+  if (!(ret instanceof Promise)) return;
+  try {
+    const thenFn: unknown = Reflect.get(Promise.prototype, "then");
+    if (typeof thenFn === "function")
+      Reflect.apply(thenFn, ret, [undefined, onFault]);
+  } catch {
+    // Observation itself must never fault the caller.
+  }
+}
+
 export function runGates(
   event: GateEvent,
   payload: Readonly<Record<string, string>>,
@@ -108,43 +154,12 @@ export function runGates(
     } catch {
       return deny(g.owner);
     }
-    let thenFn: unknown;
-    try {
-      thenFn =
-        v !== null &&
-        (typeof v === "object" || typeof v === "function")
-          ? Reflect.get(v, "then")
-          : undefined;
-    } catch {
-      return deny(g.owner);
-    }
-    if (thenFn !== undefined) {
-      // Thenable gate: deny (fail-closed, like every other gate
-      // failure), and swallow its rejection — an orphaned rejected
-      // promise would crash the process. Capture the apply result
-      // too: a synthetic thenable may ignore the handlers and
-      // RETURN a rejected promise, which must not go unobserved.
-      try {
-        if (typeof thenFn === "function") {
-          const ret: unknown = Reflect.apply(thenFn, v, [
-            undefined,
-            () => undefined,
-          ]);
-          if (
-            ret !== null &&
-            (typeof ret === "object" || typeof ret === "function")
-          ) {
-            const retThen: unknown = Reflect.get(ret, "then");
-            if (typeof retThen === "function")
-              Reflect.apply(retThen, ret, [
-                undefined,
-                (e: unknown) => logFault(g.owner, event, e),
-              ]);
-          }
-        }
-      } catch {
-        // Broken thenable: deny either way.
-      }
+    // Thenable gate: deny (fail-closed, like every other gate
+    // failure). A genuine Promise's rejection is observed+logged;
+    // a synthetic thenable is refused without invoking its then.
+    const cls = classifyThen(v);
+    if (cls !== "none") {
+      if (cls === "promise") observePromise(v, g.owner, event);
       return deny(g.owner);
     }
     let parsed: ReturnType<typeof verdictSchema.safeParse>;
@@ -201,17 +216,10 @@ export function deliverCommitted(events: readonly CommittedEvent[]): void {
       if (r.event !== event) continue;
       try {
         const ret: unknown = r.h(frozen, NOOP_LOG);
-        if (
-          ret !== null &&
-          (typeof ret === "object" || typeof ret === "function")
-        ) {
-          const thenFn: unknown = Reflect.get(ret, "then");
-          if (typeof thenFn === "function")
-            Reflect.apply(thenFn, ret, [
-              undefined,
-              (e: unknown) => logFault(r.owner, event, e),
-            ]);
-        }
+        // Shared containment: genuine Promise rejections are
+        // logged+swallowed; synthetic thenables are not invoked.
+        if (classifyThen(ret) === "promise")
+          observePromise(ret, r.owner, event);
       } catch (e) {
         logFault(r.owner, event, e);
       }

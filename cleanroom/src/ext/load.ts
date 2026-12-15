@@ -48,7 +48,12 @@ import {
   type NotifyEvent,
 } from "./api.ts";
 import { buildContext } from "./context.ts";
-import { NOTIFY_EVENTS, registerNotifyRaw } from "./events.ts";
+import {
+  NOTIFY_EVENTS,
+  classifyThen,
+  observePromise,
+  registerNotifyRaw,
+} from "./events.ts";
 
 // Deadline scope (M5-remainder, cooperative only): the timer
 // applies only when it wins the Promise.race — it can fire only
@@ -362,14 +367,28 @@ async function loadExternal(
             write: c.access?.canWrite ?? false,
           });
           c.emitted = built.emitted;
-          const r: unknown = extHandler(built.context, def.args.parse(args));
+          let r: unknown;
+          try {
+            r = extHandler(built.context, def.args.parse(args));
+          } finally {
+            // Lifetime (sol-HIGH): the op context dies with the
+            // invocation — sync throw, normal return, and refused
+            // async return alike. Retained callbacks invoked
+            // later hit the closed check in op() instead of
+            // mutating the transaction draft post-return.
+            built.close();
+          }
           // A thenable counts as an extension fault (design D6):
           // refuse inside the transaction so nothing is stored.
-          if (
-            r !== null &&
-            (typeof r === "object" || typeof r === "function") &&
-            "then" in r
-          )
+          // A genuine Promise's rejection is observed first
+          // (an orphaned rejection would kill the managed writer);
+          // silently here — the refusal reply below is the fault
+          // surface, stderr stays single-JSON. A synthetic
+          // thenable is refused without invoking then.
+          const cls = classifyThen(r);
+          if (cls === "promise")
+            observePromise(r, s.name, def.action, () => undefined);
+          if (cls !== "none")
             fail(`extension fault: ${s.name} handler returned a promise`);
           // A rejected op rolls the whole transaction back (design
           // D3), even if the handler caught it and returned normally.

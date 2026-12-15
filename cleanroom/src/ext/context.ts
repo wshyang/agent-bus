@@ -47,6 +47,11 @@ export type Emitted = { event: NotifyEvent; payload: unknown };
 export interface BuiltContext {
   context: CommandContext;
   emitted: Emitted[];
+  // Lifetime (sol-HIGH): closes the op context. After close,
+  // every op (incl. retained callbacks invoked post-return)
+  // refuses before any effect. Callers close in a finally
+  // around handler invocation, success or failure alike.
+  close(): void;
   // Set when any op was rejected (design D3: the transaction rolls
   // back whole). The loader wrapper refuses the call if the handler
   // caught the rejection and returned normally.
@@ -226,9 +231,14 @@ export function buildContext(
     isBuiltin = owner.startsWith("builtin:"),
     emitted: Emitted[] = [];
   let failed: string | null = null;
+  let closed = false;
   // Run one op: a rejection marks the context failed (whole-
   // transaction rollback) and propagates as the op's fault.
+  // The closed check comes first, so retained closures invoked
+  // after the handler returned (timers, orphaned async
+  // continuations) can never mutate the draft post-return.
   const op = <T>(fn: () => T): T => {
+    check(!closed, "op context closed");
     try {
       return fn();
     } catch (e) {
@@ -512,6 +522,9 @@ export function buildContext(
   return {
     context: full,
     emitted,
+    close: () => {
+      closed = true;
+    },
     get failed() {
       return failed;
     },

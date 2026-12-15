@@ -22,9 +22,9 @@ import { rpc } from "../src/wire.ts";
 // ext-hello is the happy path (own-state write/read, mail send/read)
 // exercised in both modes; the ext-* failing fixtures each trip one
 // loader or invoke refusal (factory throw, handler throw,
-// thenable-shape result -- a sync {then:true} return, not a real
-// async handler; src/ext/load.ts duck-types `"then" in r`, so the
-// refusal branch is the same one a Promise trips), bad apiVersion,
+// thenable result -- since sol-HIGH a REAL async handler whose
+// rejection the loader must observe; src/ext/load.ts classifyThen
+// refuses any thenable inside the transaction), bad apiVersion,
 // worker host, bogus manifest digest, digest mutation after enable
 // (standalone test below), external gate (factory), handler gate
 // registration (the spec's true builtin gate-throw clause is
@@ -239,6 +239,27 @@ async function scenario(
     const r = run("a", argv, exit);
     assert.match(JSON.stringify(r), reason, argv.join(" "));
   }
+  // sol-HIGH async containment (both modes): the faults loop got
+  // the printed exit-2 refusal above, proving the process/worker
+  // survived the real async handler's rejection. The fixture's
+  // delayed retained-callback send must not leak, and the next
+  // command succeeds.
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(
+    JSON.stringify(call("b", "ext-hello.inbox")).includes(
+      "retained-callback leak",
+    ),
+    false,
+  );
+  const again = String(
+    call("a", "ext-hello.send", "pi:b", "after-async")["id"],
+  );
+  assert.ok(again.length > 0);
+  assert.match(
+    JSON.stringify(call("b", "ext-hello.inbox")),
+    /after-async/,
+  );
+
   // Skipped extensions expose no action at all. For
   // ext-send-shadow this includes its own legitimately-prefixed
   // ping, registered before the refused `send` (whole extension

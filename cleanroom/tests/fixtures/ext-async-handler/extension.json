@@ -5,8 +5,10 @@
   "kind": "external",
   "host": "inproc",
   "entry": "main.ts",
-  "capabilities": [],
+  "capabilities": [
+    "mail.send"
+  ],
   "files": {
-    "main.ts": "d4de94cc07d3cf9d3d215ff3e32465fb29dba7124eaa15eed565f845f25d8458"
+    "main.ts": "394302594e818169a20c09f04e8cebaab0678ac6370809bbecd6df1590a1b60d"
   }
 }

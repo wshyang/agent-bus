@@ -1,21 +1,31 @@
 import type { ExtensionApi } from "../../../src/ext/api.ts";
 
-// Failing fixture (task 5.11): thenable-shape result (NOT a real
-// Promise or async handler). The handler returns a plain object
-// bearing a `then` key; the loader wrapper faults any thenable
-// result ("handler returned a promise") inside the transaction.
-// A real Promise cannot be written here: handler results are
-// typed JSON records, and the runtime check is key presence
-// (src/ext/load.ts duck-types `"then" in r`), so { then: true }
-// exercises the same refusal branch a Promise would.
+// Failing fixture (tasks 5.11 + sol-HIGH async-fault containment):
+// a REAL async handler. The loader wrapper must refuse the
+// thenable result inside the transaction ("handler returned a
+// promise"), OBSERVE the rejection (an orphaned rejected Promise
+// kills the managed writer), and close the op context on return
+// so the delayed retained-callback mail.send below can neither
+// take effect nor leak into a later command. The callback swallows
+// its own refusal; the observable contract is: no leak mail, the
+// worker stays up, and the next command succeeds.
 export default (api: ExtensionApi) => {
   api.registerCommand({
     action: "ext-async-handler.ping",
     args: api.z.strictObject({}),
     positional: [],
-    access: "read",
+    access: "write",
     modes: { standalone: true, managed: true },
     scopes: { owner: "full", session: "full" },
-    handler: () => ({ then: true }),
+    handler: async (ctx) => {
+      setTimeout(() => {
+        try {
+          ctx.mail?.send({ to: "pi:b", body: "retained-callback leak" });
+        } catch {
+          // Closed-context refusal: the expected post-fix outcome.
+        }
+      }, 10);
+      throw new Error("fixture async boom");
+    },
   });
 };

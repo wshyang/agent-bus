@@ -252,7 +252,14 @@ function execute(store: Store, c: Context): Data {
       write: c.access?.canWrite ?? false,
     });
     c.emitted = built.emitted;
-    const out = def.narrow(built.context, c.cmd.args, c.cmd.action);
+    let out: Data;
+    try {
+      out = def.narrow(built.context, c.cmd.args, c.cmd.action);
+    } finally {
+      // Lifetime (sol-HIGH): close the builtin op context with
+      // the invocation, success or failure alike (see load.ts).
+      built.close();
+    }
     if (built.failed !== null) fail(built.failed);
     return out;
   }
@@ -710,6 +717,10 @@ export function service(
               )
               .map((p) => p.grant)
           : [];
+      // Lifetime (sol-HIGH): kernel callbacks (hint/pledge/
+      // consume) require a live invocation; retained closures
+      // invoked after execute() returns refuse before any SQL.
+      let alive = true;
       const ctx: Context = {
         s,
         me,
@@ -722,6 +733,7 @@ export function service(
         mail: [],
         access: Object.freeze({ canWrite: write }),
         hint(target, ref) {
+          check(alive, "op context closed");
           check(write, "read context rejects mutating op: hint");
           db.prepare("INSERT INTO hint(target,ref) VALUES(?,?)").run(
             target,
@@ -729,6 +741,7 @@ export function service(
           );
         },
         pledge(target, ref) {
+          check(alive, "op context closed");
           check(write, "read context rejects mutating op: pledge");
           db.prepare("INSERT OR IGNORE INTO pledge VALUES(?,?,?)").run(
             who.project,
@@ -737,14 +750,20 @@ export function service(
           );
         },
         consume(target, ref) {
+          check(alive, "op context closed");
           check(write, "read context rejects mutating op: consume");
           db.prepare(
             "DELETE FROM pledge WHERE project=? AND item=? AND recipient=?",
           ).run(who.project, ref, target);
         },
       };
-      const output = result.parse(execute(store, ctx)),
-        encoded = JSON.stringify(output);
+      let output: ReturnType<typeof result.parse>;
+      try {
+        output = result.parse(execute(store, ctx));
+      } finally {
+        alive = false;
+      }
+      const encoded = JSON.stringify(output);
       check(bytes(encoded) < 200000, "response limit");
       if (k === "wait") {
         // Kernel wait (4.1): persist delivered marks + heartbeat seen

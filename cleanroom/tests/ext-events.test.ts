@@ -201,35 +201,39 @@ test("deliverCommitted survives uncopyable payload, later events deliver", () =>
   }
 });
 
-test("gate synthetic rejecting thenable: denied, rejection logged+swallowed", async () => {
+// Decision semantics (sol MEDIUM replacing the F1 capture
+// shape): a synthetic (non-Promise) thenable gate is REFUSED
+// (deny, fail-closed parity) WITHOUT invoking its arbitrary
+// `then` — so no rejection is ever created, nested thenable
+// shapes included. Unsupported synthetic-return behaviour is
+// by design; genuine Promises are observed+logged instead
+// (covered by the async-throwing gate in the gates test).
+test("gate synthetic thenable refused without invoking then (REFUSED, no unhandled rejection)", async () => {
   clearEventsForTest();
-  const lines: string[] = [];
-  const original = process.stderr.write;
-  Object.defineProperty(process.stderr, "write", {
-    configurable: true,
-    value: (chunk: unknown) => {
-      lines.push(String(chunk));
-      return true;
-    },
-  });
   try {
-    // Synthetic thenable: ignores the handlers and RETURNS a
-    // rejected promise (the F1 discarded-return hole). The gate
-    // is refused fail-closed; the rejection is logged, not fatal.
+    let invoked = false;
     registerGate("builtin:t", "mail.before_send", () => ({
-      then: () => Promise.reject(new Error("synthetic boom")),
+      then: () => {
+        invoked = true;
+        return Promise.reject(new Error("synthetic boom"));
+      },
+    }));
+    assert.deepEqual(runGates("mail.before_send", { to: "claude:y" }), deny);
+    clearEventsForTest();
+    // Double-nested shape (then returns another thenable): also
+    // refused at the first level, never unwrapped or invoked.
+    registerGate("builtin:t", "mail.before_send", () => ({
+      then: () => {
+        invoked = true;
+        return {
+          then: () => Promise.reject(new Error("nested boom")),
+        };
+      },
     }));
     assert.deepEqual(runGates("mail.before_send", { to: "claude:y" }), deny);
     await new Promise((r) => setTimeout(r, 20));
-    assert.match(
-      lines.join(""),
-      /"notify":"builtin:t".*"event":"mail\.before_send".*"error":"synthetic boom"/,
-    );
+    assert.equal(invoked, false);
   } finally {
-    Object.defineProperty(process.stderr, "write", {
-      configurable: true,
-      value: original,
-    });
     clearEventsForTest();
   }
 });
