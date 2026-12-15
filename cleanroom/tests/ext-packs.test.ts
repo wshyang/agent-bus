@@ -647,3 +647,48 @@ test("pack-sources absent grants nothing; hardlink refused (35)", () => {
     else process.env["AGENT_BUS_TS_HOME"] = prev;
   }
 });
+
+// Slice-35 residuals: symlink components refuse in every spelling
+// — symlink file inside the root, symlinked dir inside the root
+// pointing at a real subdir, a symlinked alias outside the root
+// spelled into it, and a symlinked home-base parent — while a
+// direct legit file still creates and shows.
+test("pack-sources symlink spellings refused (35 residuals)", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "extpack35-home-")));
+  chmodSync(home, 0o700);
+  const prev = process.env["AGENT_BUS_TS_HOME"];
+  process.env["AGENT_BUS_TS_HOME"] = home;
+  try {
+    const l = lab("standalone");
+    l.issue("a", "pi:x35");
+    const srcDir = join(home, "pack-sources");
+    mkdirSync(join(srcDir, "sub"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(srcDir, "real.txt"), NOTE);
+    writeFileSync(join(srcDir, "sub", "deep.txt"), DATA);
+    const refuse = (p: string) =>
+      assert.match(
+        JSON.stringify(l.run("a", ["context", "create", "--files", p], 2)),
+        /symlink/,
+      );
+    symlinkSync(join(srcDir, "real.txt"), join(srcDir, "linkfile.txt"));
+    refuse(join(srcDir, "linkfile.txt"));
+    symlinkSync(join(srcDir, "sub"), join(srcDir, "linkdir"), "dir");
+    refuse(join(srcDir, "linkdir", "deep.txt"));
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "extpack35-out-")));
+    symlinkSync(srcDir, join(outside, "alias"), "dir");
+    refuse(join(outside, "alias", "real.txt"));
+    symlinkSync(home, join(outside, "linkhome"), "dir");
+    process.env["AGENT_BUS_TS_HOME"] = join(outside, "linkhome");
+    refuse(join(outside, "linkhome", "pack-sources", "real.txt"));
+    process.env["AGENT_BUS_TS_HOME"] = home;
+    const ok = packOut.parse(
+      l.call("a", "context", "create", "--files", join(srcDir, "sub", "deep.txt"), "--summary", "35ok"),
+    );
+    assert.deepEqual(showOut.parse(l.call("a", "context", "show", ok.id)).files, [
+      { name: "deep.txt", size: DATA.length, hash: sha(DATA) },
+    ]);
+  } finally {
+    if (prev === undefined) delete process.env["AGENT_BUS_TS_HOME"];
+    else process.env["AGENT_BUS_TS_HOME"] = prev;
+  }
+});

@@ -210,7 +210,12 @@ function packRoots(root: string): PackRoot[] {
     }
     let rootSymlink = false;
     try {
-      rootSymlink = lstatSync(lex).isSymbolicLink();
+      // Any symlink component in the root path itself (final
+      // component or an ancestor, e.g. a symlinked home base)
+      // makes the root unapproved: realpath must be the lexical
+      // path, the same canonical-root rule storage enforces.
+      rootSymlink =
+        lstatSync(lex).isSymbolicLink() || real !== resolve(lex);
     } catch {
       continue;
     }
@@ -219,11 +224,17 @@ function packRoots(root: string): PackRoot[] {
   return out;
 }
 
-// Reject any symlink component at or below the lexical root
-// when the caller spelled the path under that root.
+// Reject any symlink component at or below the lexical root.
+// The spelled path must be lexically under the root: a realpath
+// under the root reached through a symlink spelled elsewhere
+// (outside alias dir, macOS /tmp firmlink spelling) is refused
+// here, not silently skipped.
 function checkNoSymlinkComponents(lexRoot: string, lexPath: string): void {
   const rel = relative(lexRoot, lexPath);
-  if (!rel || rel === ".." || rel.startsWith(".." + sep)) return;
+  check(
+    !!rel && rel !== ".." && !rel.startsWith(".." + sep),
+    "pack source symlink refused",
+  );
   let cur = lexRoot;
   check(!lstatSync(cur).isSymbolicLink(), "pack source symlink refused");
   for (const part of rel.split(sep)) {
