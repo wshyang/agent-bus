@@ -28,7 +28,11 @@ const UNSUPPORTED: Record<"standalone" | "managed", string> = {
   managed: "unknown command",
 };
 
-type Reply = { status: number | null; error?: string; crashed: boolean };
+type Reply = {
+  status: number | null;
+  error?: string | undefined;
+  crashed: boolean;
+};
 
 function rawCall(argv: string[], envExtra?: Record<string, string>): Reply {
   const r = spawnSync(process.execPath, argv, {
@@ -95,7 +99,7 @@ function classify(
 }
 
 function modeScopedOut(
-  def: (typeof registry.all)[number],
+  def: ReturnType<typeof registry.all>[number],
   mode: "standalone" | "managed",
 ): boolean {
   return mode === "standalone"
@@ -107,7 +111,7 @@ function runLeg(
   violations: string[],
   leg: string,
   mode: "standalone" | "managed",
-  argsOf: (def: (typeof registry.all)[number]) => string[],
+  argsOf: (def: ReturnType<typeof registry.all>[number]) => string[],
   envExtra?: Record<string, string>,
 ) {
   for (const def of registry.all()) {
@@ -126,6 +130,16 @@ function runLeg(
     );
   }
 }
+
+test("catalogue non-vacuous: 82 defs = 31 kernel / 51 builtin (task 8.1)", () => {
+  const defs = registry.all();
+  assert.equal(defs.length, 82);
+  assert.equal(defs.filter((d) => d.owner === "kernel").length, 31);
+  assert.equal(
+    defs.filter((d) => d.owner.startsWith("builtin:")).length,
+    51,
+  );
+});
 
 test("kernel-only inventory: standalone leg (argv-injected --no-extensions)", () => {
   const violations: string[] = [];
