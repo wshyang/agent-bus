@@ -48,14 +48,11 @@ test("synthetic CLI goldens, immutable replay, scoped ACK and board", () => {
   // dev:inode) names the same state -- canonical identity, not
   // string equality -- so status succeeds and answers identically.
   symlinkSync(root, dir + "/link");
-  const viaLink = spawnSync(process.execPath, [
-    cli,
-    "--root",
-    dir + "/link",
-    "--profile",
-    dir + "/a",
-    "status",
-  ]);
+  const viaLink = spawnSync(
+    process.execPath,
+    [cli, "--root", dir + "/link", "--profile", dir + "/a", "status"],
+    { encoding: "utf8" },
+  );
   assert.equal(viaLink.status, 0, viaLink.stderr);
   const stripSeen = (o: unknown): unknown =>
     Array.isArray(o)
