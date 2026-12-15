@@ -26,8 +26,8 @@ d7f37d369179a41aa20f3e693fc98c3364f2bbe5232c8a9c99c69ac4e1be201e  ./adapters/web
 89c06b5857db395fe8fdc4077e00d0dc36679597c06de14bff617c6edabd37a5  ./adapters/web/layout.ts
 7a054957d3604a9a558a90fcc6e9e89bfe473d70e282852c3570ca4709cab61d  ./adapters/web/main.ts
 61a2f1b70eebc7e4b1cff93b465a928b1e50e792bc43f8d260b70a92bc673790  ./bin/build.ts
-209db4cc096c54bd204fed15b4348a838a0b0a446443fb9b43fcb29861af674a  ./bin/bus.ts
-2a031780fa9d335b5604e4952ebec1efa54ec5f072b5270c33581ce776c4e5da  ./bin/extensions.ts
+f6f4d9f3df4e9779a85e1da057cb8c1b0074a7f8763c13c25bb4b5ed8b43063b  ./bin/bus.ts
+9c052e3571080e875dd35d4d50c3c10de8c2ed1ca97fc1a8e5546d9f10afd769  ./bin/extensions.ts
 3b8b85247d316ce56f69849f1dd4c2016de2df65448ce63492a337e70fe71fe5  ./bin/skill-manager.ts
 0abe81b39d6aff08fd23e825e8599b928ddbfb1c7463bd607ca2e0d1fa899535  ./docs/adr/0001-in-process-extensions.md
 2139565eb454329eead3cb42b7f43d9efc571e3e491123ceab7a36f1eacf138d  ./docs/adr/0002-no-daemon-requests.md
@@ -147,7 +147,7 @@ f786325c6c38439dfba9bef11606e52d70c1c5eac54bd1037732425a70d219f0  ./src/executor
 9811046d10957dc18402a61ac67fdba7844c694efbb9e8f1dc64dcbefc257d4e  ./src/ext/api.ts
 0ca8b3b3955eee6b199cede6ad6a025617a840a60aeecbc9a6b2ed5f689d9f81  ./src/ext/context.ts
 df2aa03a7923715f7eaf56fdadfe7c44f5318fa281f65a17c992e77c4c76db48  ./src/ext/events.ts
-a28f509a7fe99378ccae902724b35e40f43b701d40ff50f037c1ea16ed108929  ./src/ext/load.ts
+559ad8b0c4bc47b5c4fe191c1f9177507c48583519aad836e9516ca5b8cf2061  ./src/ext/load.ts
 9aac7ff178999a58d24dc02c8bda699fd0a32283ed729fb68d129a25fa28364e  ./src/hub.ts
 ac12595853b06436670d69b75459273d713060b675de6e7a5f222bc55b31d3e0  ./src/identity.ts
 08022993ff6a64b7eb2fe3df794e2fe6008fd1743cf8a4ef688c0c1d3fc69707  ./src/mcp.ts
@@ -179,11 +179,11 @@ f91475cf5a2b92dad20145b51fcaba7950ec8dc25e7e5dbb4c752aca881fc45f  ./tests/ext-di
 8167666cc606229ac697da0a82749c0ef3cba912d0f9584262113a6c7297e5b8  ./tests/ext-events.test.ts
 815250ed7ad8b48fc2c858e8033d63df547f0230d9cc3b735a1d7c4defe93321  ./tests/ext-fixtures.test.ts
 900409533ff9a66226a09abe8f5f79f82722f25863f64864e45d853aa79ae0f2  ./tests/ext-freeze53.test.ts
-04389924a81e186e71e31b2bf280c34db4971046f1f23c27535902cd12f26c23  ./tests/ext-frontdoor.test.ts
+229093b12608beb12a7ca0adddf065e94b5eb889b18b18bce2a714c9be860b66  ./tests/ext-frontdoor.test.ts
 617da61bd0a47db32905e29dcd1aafb27cfacd7a117521dc7b033ccb920d1128  ./tests/ext-load.test.ts
 1eaf5f96883c280bd1a07396ab5d2a5bee1ad36e278d9429898ae2b13e4551bd  ./tests/ext-packs.test.ts
 8e8cf0c55513fb58edd64c0f70f218a112ca5bb2e4bac0963909c213f2d137f6  ./tests/ext-usage.test.ts
-b305109b26b7f72b0af9314b24fc42c0a3b5400b1aac195623cd32e78fe4def3  ./tests/extensions.test.ts
+788284697c1d9fb5b18079155aa6a6e3d70f19c572d912972e57baf99d250ad1  ./tests/extensions.test.ts
 d6303d21b3912000fc064a800f17a784c47d64c941687ba31103c52f2fdd4994  ./tests/fixtures/context/extension.json
 318b2fd77f4b9fcecf781cd7fe0ac0dd5610704e8287c1b639df7887ff43b0a0  ./tests/fixtures/context/main.ts
 3c31cdc826f3d98f1fb25b280657db39d4f908beec67d3cdc0abd354439e3530  ./tests/fixtures/ext-access-throws/extension.json
