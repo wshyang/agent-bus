@@ -116,8 +116,16 @@ export function file(path: string, limit = 65536) {
 // in after any pathname checks, and the regular-file / nlink /
 // size checks run on fstat of the opened fd, so the bytes read
 // are the bytes checked. Callers still do their own containment
-// (realpath under an approved root) before calling.
-export function readScoped(path: string, limit: number) {
+// (realpath under an approved root) before calling. When
+// `expected` is given (identity captured from a validated
+// lstat), the opened fd must be that same file: a replacement
+// swapped in between the check and the open is refused and
+// nothing is returned.
+export function readScoped(
+  path: string,
+  limit: number,
+  expected?: { dev: number; ino: number },
+) {
   const fd = openSync(
     path,
     constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
@@ -125,6 +133,11 @@ export function readScoped(path: string, limit: number) {
   try {
     const st = fstatSync(fd);
     check(st.isFile() && st.nlink === 1, "unsafe file");
+    if (expected)
+      check(
+        st.dev === expected.dev && st.ino === expected.ino,
+        "file identity changed",
+      );
     check(st.size <= limit, "file exceeds cap");
     const bytes = Buffer.alloc(st.size);
     let off = 0;

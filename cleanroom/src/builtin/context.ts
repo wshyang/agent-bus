@@ -304,8 +304,14 @@ function readSource(ctx: Ctx, src: string): SourceFile {
   );
   // Scoped open on the realpathed path (ticket 35): O_NOFOLLOW
   // plus fstat regular-file/nlink-1/size-cap on the opened fd.
-  // The buffer copied below is the buffer checked here.
-  const { bytes } = readScoped(real, PACK_MAX_FILE_BYTES);
+  // The buffer copied below is the buffer checked here. The
+  // opened fd is also bound to the identity captured by the
+  // validated lstat above (st), so a file swapped in between
+  // that check and the open is refused, not published.
+  const { bytes } = readScoped(real, PACK_MAX_FILE_BYTES, {
+    dev: st.dev,
+    ino: st.ino,
+  });
   if (ent.kind === "artifacts")
     check(hash(bytes) === name, "artifact content mismatch");
   // Pack path (MEDIUM5 residual): check the ACTUAL copied buffer

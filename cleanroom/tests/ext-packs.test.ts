@@ -479,6 +479,23 @@ test("readScoped refuses symlink-at-open and hardlink (ticket 35)", () => {
   assert.throws(() => readScoped(target, 1024), /unsafe file/);
 });
 
+// Identity binding (5.10 tier2): when the caller passes the
+// dev/ino captured from its validated lstat, readScoped refuses
+// a different file opened under the checked pathname (the swap
+// between check and open shape) and returns nothing, while the
+// validated file itself still reads.
+test("readScoped binds opened identity to validated lstat", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "scoped510-id-")));
+  const a = join(dir, "a.txt"),
+    b = join(dir, "b.txt");
+  writeFileSync(a, "validated");
+  writeFileSync(b, "swapped-in");
+  const stA = lstatSync(a);
+  const want = { dev: stA.dev, ino: stA.ino };
+  assert.equal(readScoped(a, 1024, want).bytes.toString(), "validated");
+  assert.throws(() => readScoped(b, 1024, want), /identity/);
+});
+
 // Ticket 35 integration: an absent pack-sources dir grants no
 // export root (home files refuse), creating the dir is the whole
 // switch (positive control), and a hardlink inside it refuses.

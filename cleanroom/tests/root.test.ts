@@ -10,6 +10,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -58,28 +59,19 @@ test("default root is pinned to realpath /tmp/agent-bus-ts-<uid>", (t) => {
   assert.deepEqual(readdirSync(fakeTmp), []);
 });
 
-// Ticket 34 path-view pin: the constituent spelling
-// (/tmp/agent-bus-ts-<uid>/...) and the daemon realpath spelling
-// must name the same file (same dev:inode). On macOS /tmp is a
-// symlink to /private/tmp; on Linux the same realpath logic
-// collapses both spellings to one path, so the test is safe
-// there too. Skipped only when a live pinned root is in use.
+// Ticket 34 path-view pin: the /tmp spelling and the realpath
+// spelling must name the same file (same dev:inode). On macOS
+// /tmp is a symlink to /private/tmp; on Linux the same realpath
+// logic collapses both spellings to one path, so the test is
+// safe there too. The nonce file sits DIRECTLY under /tmp under
+// a unique name, and cleanup unlinks only that file: the shared
+// per-user pinned root is never created, entered, or removed.
 test("pinned root path-view: /tmp and realpath spellings share dev:inode", (t) => {
-  const uid = process.getuid?.();
-  if (uid === undefined) return t.skip("no uid on this platform");
-  const name = `agent-bus-ts-${uid}`,
-    pinned = `/tmp/${name}`,
-    expected = existsSync(pinned)
-      ? realpathSync(pinned)
-      : join(realpathSync("/tmp"), name);
-  if (existsSync(pinned) && readdirSync(expected).length)
-    return t.skip("pinned default root in use");
-  t.after(() => rmSync(expected, { recursive: true, force: true }));
-  mkdirSync(expected, { recursive: true, mode: 0o700 });
-  const nonce = `pathview-${process.pid}-${randomBytes(6).toString("hex")}.txt`;
-  writeFileSync(join(expected, nonce), "nonce-body\n");
-  const viaPinned = join(pinned, nonce),
-    viaReal = join(expected, nonce);
+  const nonce = `pathview-${process.pid}-${randomBytes(6).toString("hex")}.txt`,
+    viaPinned = join("/tmp", nonce),
+    viaReal = join(realpathSync("/tmp"), nonce);
+  t.after(() => unlinkSync(viaPinned));
+  writeFileSync(viaPinned, "nonce-body\n");
   const a = statSync(viaPinned),
     b = statSync(viaReal);
   assert.equal(a.dev, b.dev);
