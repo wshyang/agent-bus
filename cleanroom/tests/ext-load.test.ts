@@ -124,6 +124,26 @@ const NARROW = [
   "",
 ].join(NL);
 
+// Tier2 HIGH 1: retains its def so the test can mutate
+// def.scopes after load; the published scopes must be an
+// immutable loader-owned snapshot, unaffected by that mutation.
+const MUTATER = [
+  "export default (api) => {",
+  "  const def = {",
+  '    action: "mutate.ext.ping",',
+  "    args: api.z.strictObject({}),",
+  "    positional: [],",
+  '    access: "read",',
+  "    modes: { standalone: true, managed: true },",
+  '    scopes: { owner: "full", session: "full" },',
+  "    handler: () => ({ ok: true }),",
+  "  };",
+  "  globalThis.__extDef = def;",
+  "  api.registerCommand(def);",
+  "};",
+  "",
+].join(NL);
+
 const GATER = [
   "export default (api) => {",
   '  api.gate("mail.before_send", () => ({ allow: true }));',
@@ -164,6 +184,7 @@ test("loader settings, checks, isolation and freeze", async () => {
     gater: stage(home, "gater.ext", {}, { "main.ts": GATER }),
     widener: stage(home, "widener.ext", {}, { "main.ts": WIDENER }),
     narrow: stage(home, "narrow.ext", {}, { "main.ts": NARROW }),
+    mutate: stage(home, "mutate.ext", {}, { "main.ts": MUTATER }),
   };
   writeFileSync(
     join(home, "settings.json"),
@@ -180,6 +201,7 @@ test("loader settings, checks, isolation and freeze", async () => {
         `gater.ext@${pins.gater}`,
         `widener.ext@${pins.widener}`,
         `narrow.ext@${pins.narrow}`,
+        `mutate.ext@${pins.mutate}`,
         "unpinned.ext",
       ],
     }),
@@ -229,6 +251,35 @@ test("loader settings, checks, isolation and freeze", async () => {
   assert.equal(registry.permitsScope("narrow.ext.ping", "owner", {}), true);
   assert.equal(registry.permitsScope("narrow.ext.ping", "session", {}), false);
   assert.equal(registry.permitsScope("narrow.ext.ping", "adapter", {}), false);
+
+  // Post-validation mutation (6.1 tier2): published scopes are a
+  // frozen loader-owned snapshot, so mutating the retained
+  // def.scopes after load cannot widen dispatch grants (adapter
+  // stays denied; owner/session grants unchanged).
+  assert.equal(state("mutate.ext"), "loaded");
+  const mutDef = z
+    .custom<{ scopes: Record<string, string | undefined> }>(
+      (v) => typeof v === "object" && v !== null,
+    )
+    .parse(Reflect.get(globalThis, "__extDef"));
+  const published = registry.get("mutate.ext.ping")?.scopes;
+  assert.ok(published);
+  assert.equal(Object.isFrozen(published), true);
+  assert.notEqual(published, mutDef.scopes);
+  assert.deepEqual({ ...published }, { owner: "full", session: "full" });
+  mutDef.scopes["adapter"] = "full";
+  mutDef.scopes["view"] = "full";
+  mutDef.scopes["owner"] = undefined;
+  mutDef.scopes["session"] = "read-form";
+  assert.deepEqual({ ...published }, { owner: "full", session: "full" });
+  assert.equal(registry.permitsScope("mutate.ext.ping", "adapter", {}), false);
+  assert.equal(registry.permitsScope("mutate.ext.ping", "view", {}), false);
+  assert.equal(registry.permitsScope("mutate.ext.ping", "owner", {}), true);
+  assert.equal(registry.permitsScope("mutate.ext.ping", "session", {}), true);
+  assert.equal(registry.allowed("adapter").has("mutate.ext.ping"), false);
+  assert.throws(() => {
+    published["adapter"] = "full";
+  }, TypeError);
 
   // Factory failure drops its staged registrations; dependents skip.
   assert.equal(state("thrower.ext"), "skipped");

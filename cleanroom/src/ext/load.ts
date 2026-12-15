@@ -281,17 +281,34 @@ async function loadExternal(
       // the approved catalogue and is refused at load (the whole
       // extension is skipped by the caller). Equal (owner/session
       // full) and narrower (read-form, subsets) pass.
-      for (const [kind, grant] of Object.entries(def.scopes ?? {})) {
-        if (grant === undefined) continue;
-        check(
-          kind === "owner" || kind === "session",
-          `external scope widening refused: ${def.action} declares ${kind} scope`,
-        );
-        check(
-          grant === "full" || grant === "read-form",
-          `external scope widening refused: ${def.action} declares invalid ${kind} grant`,
-        );
+      // Validate into, and publish, the same loader-owned frozen
+      // snapshot: copying only validated owner/session grants
+      // (other kinds / undefined dropped) means post-validation
+      // mutation of the extension's def.scopes cannot widen the
+      // dispatch grants service.ts trusts from the registry.
+      const rawScopes = def.scopes;
+      const snapshot: Partial<
+        Record<"owner" | "session", "full" | "read-form">
+      > =
+        rawScopes == null
+          ? { owner: "full", session: "full" }
+          : {};
+      if (rawScopes != null) {
+        for (const [kind, grant] of Object.entries(rawScopes)) {
+          if (grant === undefined) continue;
+          check(
+            kind === "owner" || kind === "session",
+            `external scope widening refused: ${def.action} declares ${kind} scope`,
+          );
+          check(
+            grant === "full" || grant === "read-form",
+            `external scope widening refused: ${def.action} declares invalid ${kind} grant`,
+          );
+          if (kind === "owner") snapshot.owner = grant;
+          else snapshot.session = grant;
+        }
       }
+      const publishedScopes = Object.freeze(snapshot);
       stagedActions.add(def.action);
       const extHandler = def.handler;
       staged.push({
@@ -306,7 +323,7 @@ async function loadExternal(
         // its mutations would silently vanish (or worse, leak).
         access: def.access ?? "write",
         modes: def.modes ?? { standalone: true, managed: true },
-        scopes: def.scopes ?? { owner: "full", session: "full" },
+        scopes: publishedScopes,
         ...(def.mcp ? { mcp: def.mcp } : {}),
         ...(def.cli ? { cli: def.cli } : {}),
         handler: (c, args) => {
