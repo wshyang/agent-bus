@@ -415,7 +415,12 @@ function execute(store: Store, c: Context): Data {
       );
       p.stopped = 0;
       p.seen = at;
-      p.busy = z.enum(["idle", "busy"]).parse(a["state"] ?? "idle") === "busy";
+      // I27: orig --status online|idle|busy; online records not-busy
+      // (no distinct status field — busy bool is the cleanroom state).
+      // Paused is deliberately untouched (I28: hb never lifts pause).
+      p.busy =
+        z.enum(["idle", "busy", "online"]).parse(a["state"] ?? "idle") ===
+        "busy";
       if (s.lead === p.inc && s.expires > c.clock.mono)
         s.expires = c.clock.mono + LEADER_TTL;
       return { seen: at };

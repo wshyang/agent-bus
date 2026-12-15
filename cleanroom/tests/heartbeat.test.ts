@@ -198,6 +198,40 @@ test("service: stopped session heartbeat revives (stopped cleared, seen refreshe
   assert.equal(run("a", "inbox", "in36b", {}).code, 0);
 });
 
+test("service: heartbeat accepts online status, records not-busy (I27)", () => {
+  const { dir, root, issue, init } = lab();
+  issue("a", "pi:x");
+  const clock = { now: Date.now(), mono: monoNow() };
+  const run = (
+    action: string,
+    op: string,
+    args: Record<string, string>,
+  ) => {
+    const prof = profile.parse(json(dir + "/a")),
+      s = open(root, val(init, "root"), false);
+    try {
+      return service(
+        s,
+        { root: prof.root, token: prof.token, cmd: { action, op, args } },
+        { scope: 5000, total: 50000 },
+        () => clock,
+      );
+    } finally {
+      s.close();
+    }
+  };
+  assert.equal(run("heartbeat", "hbOn1", { state: "busy" }).code, 0);
+  assert.equal(storedPeer(root, val(init, "root"), "a").busy, true);
+  clock.now += 1000;
+  const hb = run("heartbeat", "hbOn2", { state: "online" });
+  assert.equal(hb.code, 0, JSON.stringify(hb.data));
+  const p = storedPeer(root, val(init, "root"), "a");
+  assert.equal(p.busy, false);
+  assert.equal(p.seen, clock.now);
+  assert.equal(p.stopped, 0);
+  assert.notEqual(run("heartbeat", "hbOn3", { state: "bogus" }).code, 0);
+});
+
 test("service: wrong-token heartbeat cannot revive stopped session (ticket 36)", () => {
   const { dir, root, issue, init } = lab();
   issue("a", "pi:x");
