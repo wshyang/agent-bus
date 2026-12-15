@@ -93,6 +93,18 @@ test("R12: dash-leading option values rejected strict", () => {
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /missing option/);
   assert.ok(Array.isArray(call("b", "inbox", "--limit", "5")["messages"]));
+  // Verifier-suggested cases (R12 ruling record):
+  const viewValue = cli2(["dump-frame", "--view", "--limit", "5"]);
+  assert.equal(viewValue.status, 2);
+  assert.match(viewValue.stderr, /missing option/);
+  const profileValue = spawnSync(
+    process.execPath,
+    [cli, "--root", root, "--profile", "--root", "x", "status"],
+    { encoding: "utf8", timeout: 8000 },
+  );
+  assert.equal(profileValue.status, 2);
+  const passThrough = cli2(["--", "status"]);
+  assert.equal(passThrough.status, 0, passThrough.stderr);
 });
 
 test("two independent processes race for one role claim", async () => {
