@@ -2,7 +2,7 @@
 import { join, resolve } from "node:path";
 import { realpathSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { parse, forms, validate } from "../src/commands.ts";
+import { BOOL_FLAGS, parse, forms, validate } from "../src/commands.ts";
 import {
   allowUnpinned,
   check,
@@ -160,7 +160,6 @@ function prescan(argv: string[]) {
     // Env fallback (argv wins): AGENT_BUS_NO_EXTENSIONS=1 loads kernel only.
     noExtensions = process.env["AGENT_BUS_NO_EXTENSIONS"] === "1",
     first: string | undefined;
-  const bools = ["json", "nested", "tui", "auto-ack", "allow-offline", "force", "no-extensions"];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i] ?? "";
     if (x === "--") {
@@ -176,7 +175,7 @@ function prescan(argv: string[]) {
     if (k === "root") root = inline ?? argv[i + 1];
     else if (k === "profile") file = inline ?? argv[i + 1];
     else if (k === "no-extensions") noExtensions = true;
-    if (inline === undefined && !bools.includes(k)) i++;
+    if (inline === undefined && !BOOL_FLAGS.includes(k)) i++;
   }
   return { root, file, noExtensions, first };
 }
@@ -238,15 +237,6 @@ async function run() {
   // here. The local front-door extensions group (list/inspect/
   // stage/enable/disable) keeps the static parse; its one kernel
   // read, `extensions status`, goes through the queried catalogue.
-  const boolFlags = [
-    "json",
-    "nested",
-    "tui",
-    "auto-ack",
-    "allow-offline",
-    "force",
-    "no-extensions",
-  ];
   const words: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i] ?? "";
@@ -259,7 +249,7 @@ async function run() {
       continue;
     }
     const [k = "", ...rest] = x.slice(2).split("=");
-    if (!rest.length && !boolFlags.includes(k)) i++;
+    if (!rest.length && !BOOL_FLAGS.includes(k)) i++;
   }
   // Fix-A recovery: heartbeat/send/post/reply parse on the fixed static contract without describe (describe-liveness would refuse a zero-start/expired caller before backfill); daemon still enforces enabled catalogue + scope.
   if (

@@ -10,6 +10,20 @@ import { onRegistryInstall, registry } from "./registry.ts";
 export const forms: Record<string, string> = registry.forms();
 const liveReads = new Set(registry.reads());
 export const reads: ReadonlySet<string> = liveReads;
+// Single source for valueless boolean options (task 1.3): the registry
+// bool flags plus the parse()-consumed front-door flags json /
+// no-extensions. bin/bus.ts and src/describe.ts import this list
+// instead of keeping copies; tests/bool-flags.test.ts pins it exactly
+// to derived registry.flags ∪ {json, no-extensions}.
+export const BOOL_FLAGS: readonly string[] = [
+  "json",
+  "nested",
+  "tui",
+  "auto-ack",
+  "allow-offline",
+  "force",
+  "no-extensions",
+];
 export function validate(cmd: Command) {
   const { action, args } = cmd;
   const def = registry.get(action);
@@ -58,15 +72,7 @@ export function parse(argv: string[]) {
     const [k = "", ...rest] = x.slice(2).split("=");
     name.parse(k);
     check(!Object.hasOwn(opts, k), "duplicate option");
-    const flag = [
-      "json",
-      "nested",
-      "tui",
-      "auto-ack",
-      "allow-offline",
-      "force",
-      "no-extensions",
-    ].includes(k);
+    const flag = BOOL_FLAGS.includes(k);
     const v = rest.length ? rest.join("=") : flag ? "true" : argv[++i];
     check(v && (!flag || v === "true"), "missing option");
     opts[k] = v;

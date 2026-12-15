@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { check, command, id, name, type Command } from "./common.ts";
+import { BOOL_FLAGS } from "./commands.ts";
 import { registry, type Kind } from "./registry.ts";
 
 // Kernel `describe` surface (task 5.5, design D9; task F2/H3):
@@ -53,7 +54,9 @@ export function catalogueFor(kind: Kind): Described[] {
 export function needsDescribe(action: string) {
   return registry.get(action) === undefined;
 }
-const bools = ["json", "nested", "tui", "auto-ack", "allow-offline", "force", "no-extensions"];
+// Valueless flags in pass 1 also include bool flags declared by
+// catalogue (external) defs, so a leading external flag cannot eat
+// the action token (task 1.3 S2); pass 2 honors the resolved def.
 export function mapArgv(
   argv: string[],
   catalogue: readonly Described[],
@@ -65,6 +68,10 @@ export function mapArgv(
   cmd: Command;
 } | undefined {
   // Pass 1: leading positionals (action tokens), skipping flag values.
+  const leadBools = new Set([
+    ...BOOL_FLAGS,
+    ...catalogue.flatMap((d) => d.flags),
+  ]);
   const lead: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i] ?? "";
@@ -77,7 +84,7 @@ export function mapArgv(
       continue;
     }
     const [k = "", ...rest] = x.slice(2).split("=");
-    if (!rest.length && !bools.includes(k)) i++;
+    if (!rest.length && !leadBools.has(k)) i++;
   }
   const first = lead[0],
     second = lead[1];
@@ -107,12 +114,8 @@ export function mapArgv(
     check(!Object.hasOwn(opts, k), "duplicate option");
     let v: string | undefined;
     if (rest.length) v = rest.join("=");
-    else if (bools.includes(k)) v = "true";
-    else if (
-      def.flags.includes(k) &&
-      (argv[i + 1] === undefined || (argv[i + 1] ?? "").startsWith("--"))
-    )
-      v = "true";
+    else if (BOOL_FLAGS.includes(k)) v = "true";
+    else if (def.flags.includes(k)) v = "true";
     else v = argv[++i];
     check(v, "missing option");
     opts[k] = v;
