@@ -19,20 +19,11 @@
     },
     "strict_ts_files": 77
   },
-  "hosts": [
+  "platform_runs": [
     {
-      "host": "darwin-arm64",
+      "platform": "darwin-arm64",
+      "evidence_scope": "platform-dev-suite",
       "base_ref": "6281e31dfcbc8a6295463d3ddab53e6a4960413f",
-      "verified_versions": [],
-      "fixture_pass": true,
-      "sweep_counts": null,
-      "privacy_pass": true,
-      "rollout": "hold",
-      "both_mode_runs": {
-        "standalone": "pass",
-        "managed": "pass"
-      },
-      "linux_smoke": "not-applicable",
       "tests": {
         "tests": 146,
         "pass": 146,
@@ -41,20 +32,69 @@
         "skipped": 0,
         "todo": 0
       },
-      "strict_ts_files": 130
+      "strict_ts_files": 130,
+      "linux_smoke": "not-applicable",
+      "dev_suite": {
+        "fixture_pass": true,
+        "sweep_counts": null,
+        "privacy_pass": true,
+        "both_mode_runs": {
+          "standalone": "pass",
+          "managed": "pass"
+        }
+      }
     },
     {
-      "host": "linux-x86_64",
+      "platform": "linux-x86_64",
+      "evidence_scope": "platform-dev-suite",
       "base_ref": null,
+      "tests": null,
+      "strict_ts_files": null,
+      "linux_smoke": "deferred",
+      "dev_suite": {
+        "fixture_pass": null,
+        "sweep_counts": null,
+        "privacy_pass": null,
+        "both_mode_runs": null
+      }
+    }
+  ],
+  "harness_acceptance": [
+    {
+      "harness": "pi",
+      "rollout": "hold",
       "verified_versions": [],
       "fixture_pass": null,
       "sweep_counts": null,
       "privacy_pass": null,
+      "both_mode_runs": null
+    },
+    {
+      "harness": "claude",
       "rollout": "hold",
-      "both_mode_runs": null,
-      "linux_smoke": "deferred",
-      "tests": null,
-      "strict_ts_files": null
+      "verified_versions": [],
+      "fixture_pass": null,
+      "sweep_counts": null,
+      "privacy_pass": null,
+      "both_mode_runs": null
+    },
+    {
+      "harness": "opencode",
+      "rollout": "hold",
+      "verified_versions": [],
+      "fixture_pass": null,
+      "sweep_counts": null,
+      "privacy_pass": null,
+      "both_mode_runs": null
+    },
+    {
+      "harness": "agy",
+      "rollout": "hold",
+      "verified_versions": [],
+      "fixture_pass": null,
+      "sweep_counts": null,
+      "privacy_pass": null,
+      "both_mode_runs": null
     }
   ]
 }
