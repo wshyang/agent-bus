@@ -557,8 +557,8 @@ export function read(c: Context): Data {
 // unacked, not yet wait-delivered, and not low priority; marks the batch
 // delivered (never acked) and counts as a heartbeat. The async long-poll
 // loop lives in service.ts (serviceWait); persistence of these marks is
-// handled there too via service()'s internal confirm channel (never a
-// request arg).
+// handled via service()'s internal confirm channel (standalone loop exit;
+// managed wire commit after response handoff; never a request arg).
 export function waitMail(c: Context): Data {
   const p = required(c);
   // Listen-off gate (follow-up 4.1b): explicit wait reports listen_off

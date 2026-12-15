@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { profile, json } from "../src/common.ts";
 import { lines } from "../src/wire.ts";
 import { open } from "../src/storage.ts";
-import { service } from "../src/service.ts";
+import { service, serviceWait } from "../src/service.ts";
 
 // Kernel wait scenarios (task 4.1, ticket 14), both modes: urgent
 // immediate, normal 1500 ms coalesce anchored at first arrival, low
@@ -374,6 +374,72 @@ test("crafted wait confirm arg persists no marks, standalone", () => {
     retry.messages.some((m) => m.id === mailId),
     "crafted confirm arg suppressed redelivery",
   );
+});
+
+// Tier2 slice B: deterministic final-snapshot/handoff boundary. The
+// managed serviceWait (signal supplied by executor) must return the
+// proposed batch WITHOUT persisting delivery marks; only the trusted
+// internal commit after wire hands the response off may mark exactly
+// that batch. If the response is dropped before handoff, the plain
+// snapshot still re-offers the mail.
+test("managed wait proposes unmarked batch until handoff commit", async () => {
+  const { dir, root, call, issue, init } = lab();
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  call("b", "listen", "on");
+  const mailId = val(
+    call("a", "send", "@b", "boundary", "--kind", "blocker", "--op", "boundary"),
+  );
+  const p = profile.parse(json(dir + "/b"));
+  const raw = {
+    root: p.root,
+    token: p.token,
+    cmd: {
+      action: "wait",
+      op: "boundarywait",
+      args: { timeout: "5" },
+    },
+  };
+  const store = open(root, val(init, "root"), false);
+  const confirms: string[][] = [];
+  try {
+    const snap = (r: unknown, confirm?: readonly string[]) => {
+      if (confirm) confirms.push([...confirm]);
+      return service(
+        store,
+        r,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        confirm ? { confirmWait: confirm } : undefined,
+      );
+    };
+    const ac = new AbortController();
+    const r = await serviceWait(raw, snap, undefined, undefined, ac.signal);
+    assert.equal(r.code, 0, JSON.stringify(r));
+    const ids = waitOut.parse(r.data).messages.map((m) => m.id);
+    assert.ok(ids.includes(mailId), "proposed batch missing mail");
+    assert.equal(confirms.length, 0, "managed wait committed before handoff");
+    // Dropped before handoff: no durable mark, mail re-offered.
+    const plain = service(store, raw);
+    assert.ok(
+      waitOut.parse(plain.data).messages.some((m) => m.id === mailId),
+      "proposed batch was marked before handoff",
+    );
+    // Simulated wire handoff commits just this proposed batch.
+    const commit = service(store, raw, undefined, undefined, undefined, undefined, {
+      confirmWait: ids,
+    });
+    assert.equal(commit.code, 0, JSON.stringify(commit));
+    const after = service(store, raw);
+    assert.ok(
+      !waitOut.parse(after.data).messages.some((m) => m.id === mailId),
+      "handoff commit did not persist delivered mark",
+    );
+  } finally {
+    store.close();
+  }
 });
 
 test("disconnect-mid-wait retry receives same mail, standalone", async (t) => {

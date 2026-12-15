@@ -917,9 +917,10 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
       "parent": z.string().min(1).optional(),
       // Neutralized (tier2 slice B): accepted only so a crafted
       // wait request behaves as a plain snapshot; never triggers
-      // durable mark persistence (serviceWait loop-exit uses the
-      // trusted internal channel, not request args). Not a CLI
-      // flag; front doors never map it.
+      // durable mark persistence (standalone serviceWait loop-exit
+      // and managed wire post-handoff commit use the trusted internal
+      // channel, not request args). Not a CLI flag; front doors never
+      // map it.
       "confirm": z.string().min(1).optional(),
     }),
     positional: ["timeout", "parent"],

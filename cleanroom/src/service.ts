@@ -410,11 +410,11 @@ function execute(store: Store, c: Context): Data {
   const p = required(c);
   switch (k) {
     case "wait": {
-      // Tier2 slice B: confirm-mode (serviceWait loop exit, via the
-      // trusted internal argument only — request args never reach
-      // this branch) marks exactly these ids delivered for the
-      // caller and persists via the wait tail below. Plain
-      // snapshots never persist marks: waitMail marks in-memory
+      // Tier2 slice B: confirm-mode (trusted internal argument only:
+      // standalone serviceWait loop exit, or managed wire commit after
+      // response handoff — never request args) marks exactly these ids
+      // delivered for the caller and persists via the wait tail below.
+      // Plain snapshots never persist marks: waitMail marks in-memory
       // only (discarded with s), and the output is truncated to the
       // wire-frame budget so a huge backlog cannot trip the service
       // response limit here or the client frame limit (65536,
@@ -574,9 +574,10 @@ function reclaimStalePacks(store: Store): void {
   }
 }
 
-// Tier2 slice B: internal-only confirm channel (serviceWait loop exit).
-// Never derived from request args: a crafted wait request carrying a
-// "confirm" arg is just a plain snapshot and persists nothing.
+// Tier2 slice B: internal-only confirm channel (standalone serviceWait
+// loop exit; managed wire commit after response handoff). Never derived
+// from request args: a crafted wait request carrying a "confirm" arg is
+// just a plain snapshot and persists nothing.
 export type ServiceInternal = { confirmWait?: readonly string[] };
 export function service(
   store: Store,
@@ -696,7 +697,11 @@ export function service(
             (!me.stopped ||
               (k === "heartbeat" &&
                 (who.kind === "session" || who.kind === "adapter"))) &&
-            caller.verified &&
+            // Tier2 slice B: the trusted internal post-handoff commit
+            // can run after the short-lived client connection process
+            // exits; the snapshot it commits was already verified, so
+            // re-attestation is not required for waitConfirm only.
+            (waitConfirm || caller.verified) &&
             verified(me),
           "stale binding",
         );
@@ -895,13 +900,14 @@ export function service(
       if (k === "wait") {
         // Tier2 slice B: plain snapshots return without persisting
         // (their in-memory marks are discarded; serviceWait dedupes
-        // loop-locally and confirms at loop exit via the internal
-        // channel). Confirm-mode calls persist delivered marks +
-        // heartbeat seen here, without a receipt (op is a
-        // front-door constant; a receipt would replay the first
-        // snapshot forever). Not audited. Server handoff is not a
-        // client ack: a lost response can only replay the hint
-        // (ack remains delivery authority, duplicate-safe).
+        // loop-locally). Standalone confirms at loop exit; managed
+        // wire commits only after response handoff. Confirm-mode calls
+        // persist delivered marks + heartbeat seen here, without a
+        // receipt (op is a front-door constant; a receipt would replay
+        // the first snapshot forever). Not audited. The mark is a
+        // transport-handoff hint, not a client ack: post-handoff client
+        // loss leaves the mail unacked/pull-visible and un-reoffered
+        // by wait (ack remains delivery authority).
         if (!waitConfirm) return output;
         const body = JSON.stringify(s);
         check(bytes(body) <= 8388608, "project capacity", 1);
@@ -1232,24 +1238,26 @@ export async function serviceWait(
   if (signal?.aborted)
     return { code: 3, data: { error: "transport closed" } };
   if (collected.length) {
-    // Tier2 slice B confirm-on-handoff: delivered marks durably
-    // persist only now, for the bounded batch about to be returned
-    // — never per poll — through the trusted internal confirm
-    // channel (never request args). Abandoned loops (transport
-    // close, parent-gone, snap error, listen_off) return above
-    // without confirming, so a retry wait re-offers the same mail.
-    // Server handoff != client ack: confirm marks a hint that the
-    // response was handed to the transport, not that the client
-    // read it (ack remains delivery authority; a lost response
-    // only risks duplicate-safe redelivery). Best-effort: a failed
-    // confirm only re-offers on the next wait.
-    try {
-      snap(
-        raw,
-        collected.map((m) => z.string().parse(m["id"])),
-      );
-    } catch {
-      /* unconfirmed; next wait re-offers */
+    // Tier2 slice B: standalone (no signal) keeps its loop-exit
+    // commit unchanged. Managed (signal supplied by executor) returns
+    // the proposed batch WITHOUT marking; wire sends the trusted
+    // internal commit for this batch only after handing the response
+    // to a live socket. A socket close before handoff drops the
+    // response and cancels/discards this proposal, so a retry wait
+    // re-offers the same mail. Post-handoff ACK ambiguity remains an
+    // accepted residual: if the transport accepted the response and
+    // the client vanished before reading it, the handoff hint is
+    // durably marked (mail stays unacked/pull-visible; retry wait
+    // will not re-offer it; ack remains delivery authority).
+    if (!signal) {
+      try {
+        snap(
+          raw,
+          collected.map((m) => z.string().parse(m["id"])),
+        );
+      } catch {
+        /* unconfirmed; next wait re-offers */
+      }
     }
     return { code: 0, data: { messages: collected } };
   }

@@ -162,25 +162,43 @@ export async function daemon(p: Profile, noExtensions = false) {
       socket.end(JSON.stringify({ code: 1, data: { error: "busy" } }) + "\n");
       return;
     }
-    const ref = id(),
-      response = await new Promise<Reply>((resolve) => {
-        // Tier2 slice B: bind managed wait to the connection lifetime.
-        // If the client socket closes while a request is pending
-        // (before any response is handed off), tell the worker to
-        // cancel the wait loop before delivery-mark confirm.
-        const onClose = () => {
-          if (!pending.delete(ref)) return;
-          worker.postMessage({ ref, cancel: true });
-        };
-        pending.set(ref, (v) => {
-          socket.removeListener("close", onClose);
-          resolve(v);
-        });
-        socket.once("close", onClose);
-        if (socket.destroyed) onClose();
-        else worker.postMessage({ ref, r, peerPid });
-      });
-    if (!socket.destroyed) socket.end(JSON.stringify(response) + "\n");
+    const ref = id();
+    let done = false,
+      settle: ((v: Reply | undefined) => void) | undefined;
+    // Tier2 slice B: bind managed wait to the connection lifetime.
+    // Closing before handoff cancels the wait loop (or discards its
+    // finished proposal) so no delivery mark is committed.
+    const onClose = () => {
+      if (done) return;
+      done = true;
+      pending.delete(ref);
+      worker.postMessage({ ref, cancel: true });
+      settle?.(undefined);
+    };
+    const response = await new Promise<Reply | undefined>((resolve) => {
+      settle = resolve;
+      pending.set(ref, (v) => resolve(v));
+      socket.once("close", onClose);
+      if (socket.destroyed) onClose();
+      else worker.postMessage({ ref, r, peerPid });
+    });
+    if (!response) return;
+    if (done || socket.destroyed) {
+      onClose();
+      return;
+    }
+    try {
+      socket.end(JSON.stringify(response) + "\n");
+    } catch {
+      onClose();
+      return;
+    }
+    // Handoff happened on a live socket: commit only this wait batch
+    // through the trusted internal channel. Post-handoff client loss
+    // before reading remains an accepted ACK ambiguity residual.
+    if (r.cmd.action === "wait") worker.postMessage({ ref, commit: true });
+    done = true;
+    socket.removeListener("close", onClose);
   }
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
