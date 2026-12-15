@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 import { lab, ready, ended, cli, parse } from "./util.ts";
 
 // Task 2.1 (ticket 11): daemon generation on start. Restarting the
@@ -13,7 +15,7 @@ import { lab, ready, ended, cli, parse } from "./util.ts";
 // project-wide); both are re-grantable in the new generation.
 
 test("restart revokes leases and marks claims recovery-required", async (t) => {
-  const { call, issue, run, child } = lab("managed");
+  const { call, issue, run, child, root } = lab("managed");
   let d = child("op", "daemon", "start");
   t.after(() => d.kill());
   await ready(d);
@@ -22,18 +24,68 @@ test("restart revokes leases and marks claims recovery-required", async (t) => {
   call("a", "lease", "acquire", "src/**");
   call("a", "lease", "acquire", "data/**");
   assert.equal(run("b", ["lease", "acquire", "src/a"], 4)["error"], "lease conflict");
-  const fan = call(
-    "a",
-    "fanout",
-    JSON.stringify([{ to: "queue:any/dev", body: "job one" }]),
-  );
-  const ids = fan["ids"];
-  assert.ok(Array.isArray(ids) && ids.length === 1, JSON.stringify(fan));
-  const id = String(ids[0] ?? "");
-  assert.equal(call("b", "claim")["id"], id);
 
   d.kill();
   await ended(d);
+  // Tier2 nested-mail fence: managed fanout/send can no longer
+  // create a queue: mail, so the claimed queue mail this scenario
+  // needs is seeded directly into project state (daemon down):
+  // one queue:any/dev mail claimed by b, daemon generation reset
+  // so the next daemon runs the restart transition over it.
+  const id = "seedmail1";
+  const db = new DatabaseSync(join(root, "store"));
+  try {
+    const full = z
+      .record(z.string(), z.unknown())
+      .parse(
+        JSON.parse(
+          String(
+            db.prepare("SELECT body FROM project WHERE name='lab'").get()?.["body"],
+          ),
+        ),
+      );
+    const row = z
+      .object({
+        peers: z.array(z.object({ id: z.string(), inc: z.string() })),
+        messages: z.array(z.record(z.string(), z.unknown())),
+      })
+      .parse(full);
+    const aPeer = row.peers.find((p) => p.id === "pi:a"),
+      bPeer = row.peers.find((p) => p.id === "pi:b");
+    assert.ok(aPeer && bPeer);
+    const at = Date.now();
+    row.messages.push({
+      id,
+      from: aPeer.id,
+      at,
+      to: "queue:any/dev",
+      subject: "task.assign",
+      body: "job one",
+      kind: "task.assign",
+      priority: "normal",
+      thread: id,
+      parent: null,
+      recipients: [],
+      ack: [],
+      delivered: [],
+      muted: [],
+      granted: [],
+      attested: false,
+      claim: bPeer.inc,
+      until: at + 900000,
+      cancelled: false,
+      recovery: false,
+      artifact: "",
+      batch: "",
+    });
+    full["messages"] = row.messages;
+    full["daemonGen"] = "";
+    db.prepare("UPDATE project SET body=? WHERE name='lab'").run(
+      JSON.stringify(full),
+    );
+  } finally {
+    db.close();
+  }
   d = child("op", "daemon", "start");
   await ready(d);
 

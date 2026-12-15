@@ -105,6 +105,12 @@ export function work(
           .min(1)
           .max(16)
           .parse(JSON.parse(a["body"] ?? ""));
+      // Pre-validate every slice before the first send so a
+      // managed queue: slice refuses the batch atomically, never
+      // after a valid slice was already sent.
+      if (ctx.mode === "managed")
+        for (const x of slices)
+          check(!x.to.startsWith("queue:"), "managed workflow disabled");
       return {
         batch,
         ids: slices.map(

@@ -1028,3 +1028,77 @@ test("ticket-20 MCP over stdio, standalone", async (t) => {
 test("ticket-20 MCP over stdio, managed", async (t) => {
   await exercise(t, "managed");
 });
+
+// Tier2 nested-mail fence over MCP: managed tasks_update to
+// in_review resolves its review recipient (the swarm verifier)
+// inside the handler, bypassing the outer args.to fence. The
+// kernel send must refuse it with the fence fault, admitted by
+// the transport (isError, not -32602), task state unchanged.
+test("tier2: managed MCP tasks_update queue verifier refused atomically", async (t) => {
+  const { args, call, child, dir } = lab("managed");
+  const d = child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+  const register = (alias: string, id: string, vendor: string, role: string) =>
+    call(
+      "op",
+      "register",
+      id,
+      "--pid",
+      String(process.pid),
+      "--project",
+      "lab",
+      "--role",
+      role,
+      "--vendor",
+      vendor,
+      "--alias",
+      alias,
+      "--out",
+      join(dir, alias),
+    );
+  register("lead", "agy:lead", "north", "dev");
+  register("rev", "claude:rev", "south", "review");
+  const epoch = String(call("lead", "leader", "claim")["epoch"]);
+  call(
+    "lead",
+    "swarm",
+    "init",
+    "demo",
+    "--epoch",
+    epoch,
+    "--verifier",
+    "queue:any/review",
+  );
+  call("lead", "tasks", "add", "one", "--epoch", epoch);
+  const out = batch(
+    args,
+    "lead",
+    [
+      {
+        name: "tasks_update",
+        arguments: {
+          id: "one",
+          epoch,
+          state: "in_review",
+          revision: "r1",
+          op: "tier2-mcp-1",
+        },
+      },
+    ],
+    60000,
+  );
+  assert.equal(out.calls[0]?.code, null, "handler fault, not transport");
+  assert.equal(out.calls[0]?.isError, true);
+  assert.match(out.calls[0]?.text ?? "", /managed workflow disabled/);
+  const task = z
+    .object({
+      tasks: z.array(
+        z.object({ id: z.string(), state: z.string(), review: z.string() }),
+      ),
+    })
+    .parse(call("lead", "tasks", "list"))
+    .tasks.find((x) => x.id === "one");
+  assert.equal(task?.state, "pending");
+  assert.equal(task?.review, "");
+});

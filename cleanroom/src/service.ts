@@ -669,6 +669,7 @@ export function service(
         cmd,
         at,
         clock,
+        mode: store.m.mode,
         mail: [],
         access: Object.freeze({ canWrite: write }),
         hint(target, ref) {

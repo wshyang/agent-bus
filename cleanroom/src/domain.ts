@@ -213,6 +213,10 @@ export type Context = {
   // Optional only so direct unit-test contexts can omit it (the
   // service path always sets it).
   access?: Readonly<{ canWrite: boolean }>;
+  // Pipeline mode (store.m.mode, set by service()): managed queue
+  // fence in send() below. Optional only so direct unit-test
+  // contexts omit it and keep standalone behaviour.
+  mode?: "standalone" | "managed";
   hint: (target: string, ref: string) => void;
   pledge: (target: string, ref: string) => void;
   consume: (target: string, ref: string) => void;
@@ -330,6 +334,15 @@ export function send(c: Context, a: Command["args"], batch = "") {
         : parent.from;
     check(to !== from.id, "self reply");
   }
+  // Managed queue fence: service()'s pipeline fence sees only the
+  // outer args.to, so a queue: recipient RESOLVED here (nested
+  // sends — tasks_update verifier mail, fanout slices, reply to
+  // own queue mail) is refused at the kernel send that resolves
+  // it, with the pipeline fence's exact fault (code 2).
+  check(
+    !(c.mode === "managed" && to.startsWith("queue:")),
+    "managed workflow disabled",
+  );
   const kind = kinds.parse(a["kind"] ?? (parent ? "reply" : "notice")),
     subject = bounded((a["subject"] ?? kind).trim(), 160),
     body = bounded(
