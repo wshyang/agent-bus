@@ -274,6 +274,24 @@ async function loadExternal(
         !taken.has(def.action) && !stagedActions.has(def.action),
         `duplicate action: ${def.action}`,
       );
+      // Scope ceiling (ticket 40 / design D11, task 6.1): the
+      // owner/session default is the external maximum. Adapter and
+      // view grants stay kernel+builtin only, so a factory that
+      // declares one widens the adapter/view principal set beyond
+      // the approved catalogue and is refused at load (the whole
+      // extension is skipped by the caller). Equal (owner/session
+      // full) and narrower (read-form, subsets) pass.
+      for (const [kind, grant] of Object.entries(def.scopes ?? {})) {
+        if (grant === undefined) continue;
+        check(
+          kind === "owner" || kind === "session",
+          `external scope widening refused: ${def.action} declares ${kind} scope`,
+        );
+        check(
+          grant === "full" || grant === "read-form",
+          `external scope widening refused: ${def.action} declares invalid ${kind} grant`,
+        );
+      }
       stagedActions.add(def.action);
       const extHandler = def.handler;
       staged.push({

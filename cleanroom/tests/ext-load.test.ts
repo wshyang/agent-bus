@@ -90,6 +90,40 @@ const THROWER = [
   "",
 ].join(NL);
 
+// Ticket 40 / task 6.1: an external factory declaring adapter (or
+// view) scope widens beyond the kernel+builtin set; the loader
+// must refuse it at load. Equal (good.ext: owner+session full) and
+// narrower (owner read-form only, narrow.ext) registrations load.
+const WIDENER = [
+  "export default (api) => {",
+  "  api.registerCommand({",
+  '    action: "widener.ext.ping",',
+  "    args: api.z.strictObject({}),",
+  "    positional: [],",
+  '    access: "read",',
+  "    modes: { standalone: true, managed: true },",
+  '    scopes: { owner: "full", adapter: "full" },',
+  "    handler: () => ({ ok: true }),",
+  "  });",
+  "};",
+  "",
+].join(NL);
+
+const NARROW = [
+  "export default (api) => {",
+  "  api.registerCommand({",
+  '    action: "narrow.ext.ping",',
+  "    args: api.z.strictObject({}),",
+  "    positional: [],",
+  '    access: "read",',
+  "    modes: { standalone: true, managed: true },",
+  '    scopes: { owner: "read-form" },',
+  "    handler: () => ({ ok: true }),",
+  "  });",
+  "};",
+  "",
+].join(NL);
+
 const GATER = [
   "export default (api) => {",
   '  api.gate("mail.before_send", () => ({ allow: true }));',
@@ -128,6 +162,8 @@ test("loader settings, checks, isolation and freeze", async () => {
       { "main.ts": NEEDMISSING },
     ),
     gater: stage(home, "gater.ext", {}, { "main.ts": GATER }),
+    widener: stage(home, "widener.ext", {}, { "main.ts": WIDENER }),
+    narrow: stage(home, "narrow.ext", {}, { "main.ts": NARROW }),
   };
   writeFileSync(
     join(home, "settings.json"),
@@ -142,6 +178,8 @@ test("loader settings, checks, isolation and freeze", async () => {
         `tamper.ext@${pins.tamper}`,
         `needmissing.ext@${pins.needmissing}`,
         `gater.ext@${pins.gater}`,
+        `widener.ext@${pins.widener}`,
+        `narrow.ext@${pins.narrow}`,
         "unpinned.ext",
       ],
     }),
@@ -179,6 +217,18 @@ test("loader settings, checks, isolation and freeze", async () => {
   assert.match(reason("unpinned.ext"), /unpinned/);
   assert.equal(state("gater.ext"), "skipped");
   assert.match(reason("gater.ext"), /builtin-only/);
+
+  // Scope widening (6.1): adapter-scope registration refused at
+  // load and dropped; narrower-than-default registration admitted
+  // with exactly its declared ceiling.
+  assert.equal(state("widener.ext"), "skipped");
+  assert.match(reason("widener.ext"), /external scope widening refused: widener\.ext\.ping declares adapter scope/);
+  assert.equal(registry.get("widener.ext.ping"), undefined);
+  assert.equal(state("narrow.ext"), "loaded");
+  assert.ok(registry.get("narrow.ext.ping"));
+  assert.equal(registry.permitsScope("narrow.ext.ping", "owner", {}), true);
+  assert.equal(registry.permitsScope("narrow.ext.ping", "session", {}), false);
+  assert.equal(registry.permitsScope("narrow.ext.ping", "adapter", {}), false);
 
   // Factory failure drops its staged registrations; dependents skip.
   assert.equal(state("thrower.ext"), "skipped");

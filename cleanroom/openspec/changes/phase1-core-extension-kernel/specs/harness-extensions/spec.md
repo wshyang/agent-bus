@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Phase-1 contract for the four harness support extensions (pi, claude, opencode, agy) on the extension seam. What each package contains and where the bus-side/host-side split falls is owned by ticket 40 (pending). These requirements hold under any outcome of that ticket.
+Phase-1 contract for the four harness support extensions (pi, claude, opencode, agy) on the extension seam. Ticket 40 is locked (2026-12-15, with its ponytail amendments): the both-seams architecture in D11 stands, and the phase-1 implementation is minimal — the pi supervisor witness only, plus the loader scope-refusal fix. Per-host native shims and the remaining per-host work (tasks 6.2–6.6) are deferred, not delivered by task 6.1.
 
 ## ADDED Requirements
 
@@ -18,7 +18,7 @@ The phase-1 release SHALL include one harness extension each for pi, claude, ope
 - **THEN** pi, opencode and agy harness features behave as when all four are enabled
 
 ### Requirement: Both extension seams supported
-A harness extension MAY consist of an in-process bus-side part loaded through the extension framework, an out-of-process host-side adapter run by the existing operator-authorized supervisor, or both. The out-of-process path SHALL keep its digest-pinned approval, private handshake with nonce and generation, and bounded framing. A harness extension's effective operations from either seam SHALL NOT exceed the command catalogue's allowlist for its principal kind intersected with its approved grant.
+A harness extension MAY consist of an in-process bus-side part, an out-of-process host adapter run by the supervisor, or both. Decoders SHALL stay in the host/adapter child; the bus-side part holds only profile/rollout/drift state. The out-of-process path SHALL keep digest approval, nonce handshake, and bounded framing. Effective operations SHALL NOT exceed the catalogue allowlist intersected with the approved grant — build-time scope data, no runtime allowlist machinery in phase 1.
 
 #### Scenario: Supervisor adapter unchanged
 - **WHEN** the approved pi adapter package runs under the supervisor on a managed root after the registry checkpoint
@@ -26,7 +26,22 @@ A harness extension MAY consist of an in-process bus-side part loaded through th
 
 #### Scenario: Bus-side part cannot widen adapter scope
 - **WHEN** a harness extension's in-process part registers a command and marks it callable by adapter principals beyond the kernel and builtin adapter set
-- **THEN** that registration is refused and the extension does not load
+- **THEN** that registration is refused at load and the extension does not load; the builtin registration path is unaffected
+
+### Requirement: Phase-1 minimal implementation (ticket 40, task 6.1)
+The phase-1 harness implementation SHALL be the pi supervisor witness only, plus the loader refusal of external adapter/view scope widening. Per-host native shims, including any heartbeat-outside-turns timer, SHALL be deferred until a canary proves the need. Install/uninstall SHALL reuse the existing stage/enable/disable flows; no new commands in phase 1. Tasks 6.2–6.6 are not claimed done.
+
+#### Scenario: Pi witness only in phase 1
+- **WHEN** the phase-1 harness slice ships
+- **THEN** the pi supervisor witness and the scope-widening refusal are present, and no claude, opencode or agy native shim or decoded agy output is built
+
+#### Scenario: Heartbeat shim deferred without canary proof
+- **WHEN** no canary has yet proven a heartbeat-outside-model-turns need
+- **THEN** no per-host native shim timer is installed by phase 1 (its locked owner, when built, is an operator-installed shim timer, not a supervisor one-shot child)
+
+#### Scenario: Lifecycle reuses existing flows
+- **WHEN** an operator installs or removes a harness part in phase 1
+- **THEN** only the existing stage/enable/disable flows and settings edits are used, with no new install or uninstall command
 
 ### Requirement: Per-host rollout state
 Each harness extension SHALL carry a per-host rollout state of `hold` or `canary`. Promotion to `canary` SHALL be an operator opt-in on one machine, gated per host, and only for a version that passed that host's acceptance evidence in both modes. Status and release evidence SHALL report each host's state and verified versions separately. Automatic reverts to `hold` follow the real-host acceptance rules.
@@ -40,7 +55,7 @@ Each harness extension SHALL carry a per-host rollout state of `hold` or `canary
 - **THEN** that host drops to hold, the revert is audited, and pull delivery keeps working so no mail is lost
 
 ### Requirement: agy ships unverified at hold
-Until the deferred agy sandbox probe and headless capture have run, the agy harness extension SHALL ship at `hold`, verified only against synthetic fixtures. It SHALL NOT be promotable to canary. Release notes and evidence SHALL state that agy is unverified.
+Until the deferred agy sandbox probe and headless capture have run, the agy harness extension SHALL ship at `hold`, verified only against synthetic fixtures. It SHALL NOT be promotable to canary, and hold is acceptable only while it publishes nothing decoded. Release notes and evidence SHALL state that agy is unverified.
 
 #### Scenario: agy promotion refused
 - **WHEN** the operator tries to promote agy to canary before its acceptance evidence exists
