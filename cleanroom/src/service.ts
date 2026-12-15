@@ -280,9 +280,26 @@ function execute(store: Store, c: Context): Data {
       return { events: audit(store, c) };
     case "peers":
       return { peers: list(c) };
-    case "describe":
+    case "describe": {
       // Kernel read (task 5.5): scope-filtered catalogue so managed
       // front doors can map external argv without loading extensions.
+      // `builtins` carries the writer's enabled builtin names so the
+      // front-door dump gate can honour command-less builtin:views
+      // in managed mode; without a settled load report (direct
+      // service() callers) fall back to def owners, fail-closed.
+      const report = loadReport();
+      const builtins = report
+        ? report.entries
+            .filter((e) => e.kind === "builtin" && e.state === "loaded")
+            .map((e) => e.name)
+        : [
+            ...new Set(
+              registry
+                .all()
+                .filter((d) => d.owner.startsWith("builtin:"))
+                .map((d) => d.owner),
+            ),
+          ];
       return {
         actions: catalogueFor(who.kind).map((d) => ({
           action: d.action,
@@ -291,7 +308,9 @@ function execute(store: Store, c: Context): Data {
           access: d.access,
           ...(d.tool ? { tool: d.tool } : {}),
         })),
+        builtins,
       };
+    }
     case "extensions.status": {
       // Kernel read (task 5.4): the writer process's own load report.
       // Scope permits session by catalogue default (as trust.project),

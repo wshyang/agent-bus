@@ -17,6 +17,11 @@ export type Described = {
   tool?: string | undefined;
 };
 export const describedCatalogue = z.strictObject({
+  // Enabled builtin names ("builtin:<name>") in the writer's
+  // loaded catalogue. Command-less builtins (builtin:views) have
+  // no action entry, so the front-door dump gate reads this list;
+  // absent on pre-toggle writers, where the gate fails closed.
+  builtins: z.array(z.string()).optional(),
   actions: z.array(
     z.strictObject({
       action: z.string(),

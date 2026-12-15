@@ -4,6 +4,7 @@ import {
   command,
   fail,
   id,
+  num,
   type Command,
   type Data,
   type Reply,
@@ -46,6 +47,8 @@ import {
 //   they are converted to wall time by remaining ms against the
 //   monotonic clock captured with the same invocation's wall clock.
 // - worktrees: no read in any set provides them -> omitted (optional).
+// - paging: caller offset/limit forward to the single board read
+//   (views without a board read validate but do not forward).
 export const VIEW_READS: Record<ViewName, readonly string[]> = {
   board: ["board", "peers", "tasks.list"],
   artifacts: ["board", "peers", "tasks.list", "context.list"],
@@ -190,7 +193,8 @@ export function buildSnapshot(
 
 /**
  * Issues exactly the view's read set once via `call` and renders the
- * one-shot frame. View and dimensions are validated before any read.
+ * one-shot frame. View, dimensions and paging are validated before
+ * any read; paging forwards to the single board read only.
  * `clock` is read once and `mono` once, so expiry conversion and the
  * rendered frame share one instant.
  */
@@ -201,6 +205,7 @@ export async function dumpFrame(
   height: number,
   clock: Clock,
   mono: () => number = monoNow,
+  paging?: { offset?: string | undefined; limit?: string | undefined },
 ): Promise<string> {
   const parsed = viewName.safeParse(view);
   if (!parsed.success) fail("invalid view");
@@ -216,9 +221,20 @@ export async function dumpFrame(
       height <= DUMP_MAX_HEIGHT,
     "invalid dimensions",
   );
+  // Caller paging mirrors the board handler's num() bounds and
+  // fails before any read is issued, like view/dimensions above.
+  if (paging?.offset !== undefined) num(paging.offset, 100000, 0);
+  if (paging?.limit !== undefined) num(paging.limit, 20);
   const replies: Record<string, Data> = {};
   for (const action of VIEW_READS[parsed.data]) {
-    const r = await call(command.parse({ action, op: id(), args: {} }));
+    const args =
+      action === "board" && paging
+        ? {
+            ...(paging.offset !== undefined ? { offset: paging.offset } : {}),
+            ...(paging.limit !== undefined ? { limit: paging.limit } : {}),
+          }
+        : {};
+    const r = await call(command.parse({ action, op: id(), args }));
     if (r.code)
       fail(
         typeof r.data["error"] === "string" ? r.data["error"] : "read failed",

@@ -31,6 +31,7 @@ import {
   inspectStagedDir,
   loadExtensions,
   loadKernelOnly,
+  loadReport,
   readSettingsEntries,
   stageExternal,
   stagedExternals,
@@ -228,6 +229,7 @@ async function run() {
     if (preloaded.mode === "standalone") await ensureLoaded();
   }
   let describedCmd: Command | undefined;
+  let describedBuiltins: string[] | undefined;
   let parsed: ReturnType<typeof parse>;
   // Managed relay (task F2/H3): parse against the writer catalogue
   // queried via `describe`, fail-closed. The static catalogue is
@@ -272,7 +274,9 @@ async function run() {
     // Fail-closed without remapping the wire error: an unavailable
     // daemon surfaces as its own reply (code 1), as before F2.
     if (r.code) return output(r);
-    const mapped = mapArgv(argv, describedCatalogue.parse(r.data).actions);
+    const described = describedCatalogue.parse(r.data);
+    describedBuiltins = described.builtins;
+    const mapped = mapArgv(argv, described.actions);
     check(mapped, "unknown command");
     describedCmd = mapped.cmd;
     parsed = mapped;
@@ -394,6 +398,18 @@ async function run() {
     // set through the normal front door (standalone service or
     // managed RPC via call()); read-only, `wait` never issued.
     // --tui alone is the 80x24 board snapshot.
+    // builtin:views gate: dump rendering is that builtin's
+    // capability (it owns no commands), so `-builtin:views`
+    // refuses dump/TUI while plain board reads keep working.
+    // Standalone reads this process's load report; managed reads
+    // the daemon writer's enabled list captured from `describe`.
+    const viewsOn =
+      c.mode === "managed"
+        ? (describedBuiltins ?? []).includes("builtin:views")
+        : (loadReport()?.entries.some(
+            (e) => e.name === "builtin:views" && e.state === "loaded",
+          ) ?? false);
+    check(viewsOn, "builtin:views disabled");
     check(!dim || /^\d+x\d+$/.test(dim), "invalid dimensions");
     const [w, h] = (dim ?? "80x24").split("x");
     const frame = await dumpFrame(
@@ -402,6 +418,8 @@ async function run() {
       num(w, 240, 20),
       num(h, 100, 4),
       () => Date.now(),
+      undefined,
+      { offset: a["offset"], limit: a["limit"] },
     );
     process.stdout.write(frame + "\n");
     return;

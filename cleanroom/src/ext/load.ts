@@ -402,6 +402,14 @@ async function doLoad(
     }
     byBuiltin.get(n)?.push(d);
   }
+  // builtin:views (ticket 31) owns no commands: it gates the
+  // front-door dump-frame rendering in bin/bus.ts, so it registers
+  // as a known builtin with an empty def set. Settings toggles
+  // apply as usual; the dump gate reads its loaded state.
+  if (!byBuiltin.has("views")) {
+    byBuiltin.set("views", []);
+    builtinNames.push("views");
+  }
   const enabledBuiltins = new Set(builtinNames);
   type ExtWant = { name: string; pin: string | undefined };
   const wants: ExtWant[] = [];
@@ -543,6 +551,9 @@ function doKernelOnly(): LoadReport {
   for (const d of staticDefs)
     if (d.owner.startsWith("builtin:") && !builtinNames.includes(d.owner))
       builtinNames.push(d.owner);
+  // Command-less builtin:views (see doLoad) is disabled here too.
+  if (!builtinNames.includes("builtin:views"))
+    builtinNames.push("builtin:views");
   installRegistry(kernelDefs);
   freezeRegistry();
   return {

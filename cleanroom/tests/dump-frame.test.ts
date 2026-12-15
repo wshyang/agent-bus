@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import test from "node:test";
+import { chmodSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { z } from "zod";
 import type { Command, Data, Reply } from "../src/common.ts";
 import {
   buildSnapshot,
@@ -151,6 +155,64 @@ test("invalid view/dimensions fail before any read is issued", async () => {
   assert.deepEqual(issued, []);
 });
 
+test("paging forwards to the single board read, exact action set", async () => {
+  const posts = ["page1", "page2", "page3"].map((subject, i) => ({
+    id: `m${i + 1}`,
+    at: NOW - 60000,
+    from: "pi:AAAA",
+    kind: "post",
+    priority: "normal",
+    subject,
+    to: "board:lab",
+    thread: "t1",
+    cancelled: false,
+    provenance: "attested",
+    data: { untrustedText: "body", artifact: null },
+  }));
+  const issued: { action: string; args: Record<string, string> }[] = [];
+  const fn: ReadFn = async (cmd) => {
+    issued.push({ action: cmd.action, args: { ...cmd.args } });
+    if (cmd.action === "board") {
+      const off = Number(cmd.args["offset"] ?? "0"),
+        lim = Number(cmd.args["limit"] ?? "20");
+      return { code: 0, data: { messages: posts.slice(off, off + lim) } };
+    }
+    return { code: 0, data: canned()[cmd.action] ?? {} };
+  };
+  const frame = await dumpFrame(fn, "board", 60, 24, () => NOW, () => MONO, {
+    offset: "1",
+    limit: "1",
+  });
+  assert.deepEqual(
+    issued.map((i) => i.action),
+    [...VIEW_READS["board"]],
+  );
+  assert.deepEqual(issued[0]?.args, { offset: "1", limit: "1" });
+  assert.deepEqual(issued[1]?.args, {});
+  assert.deepEqual(issued[2]?.args, {});
+  assert.ok(frame.includes("page2"), frame);
+  assert.ok(!frame.includes("page1"), frame);
+  assert.ok(!frame.includes("page3"), frame);
+});
+
+test("invalid paging fails before any read is issued", async () => {
+  for (const paging of [
+    { offset: "x" },
+    { offset: "-1" },
+    { offset: "100001" },
+    { limit: "0" },
+    { limit: "21" },
+    { limit: "1.5" },
+  ]) {
+    const issued: string[] = [];
+    await assert.rejects(
+      dumpFrame(spy(canned(), issued), "board", 60, 24, () => NOW, () => MONO, paging),
+      /invalid integer/,
+    );
+    assert.deepEqual(issued, []);
+  }
+});
+
 test("read failure propagates its code and stops the read set", async () => {
   const issued: string[] = [];
   const fn: ReadFn = async (cmd) => {
@@ -244,4 +306,104 @@ test("managed: dump-frame via describe-first RPC, reads only", async (t) => {
   await ready(d);
   const packRef = seed(l);
   checkViews(l, packRef);
+});
+
+// Tier-2 HIGH regression: `-builtin:views` must register (not be
+// "unknown builtin") and refuse both dump spellings in both modes,
+// while plain board JSON (builtin:messaging) still works.
+function viewsOffHome(): string {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "ext-views-")));
+  chmodSync(home, 0o700);
+  writeFileSync(
+    join(home, "settings.json"),
+    JSON.stringify({ extensions: ["-builtin:views"] }),
+    { mode: 0o600 },
+  );
+  return home;
+}
+
+async function exerciseViewsOff(t: TestContext, mode: string) {
+  const prev = process.env["AGENT_BUS_TS_HOME"];
+  process.env["AGENT_BUS_TS_HOME"] = viewsOffHome();
+  t.after(() => {
+    if (prev === undefined) delete process.env["AGENT_BUS_TS_HOME"];
+    else process.env["AGENT_BUS_TS_HOME"] = prev;
+  });
+  const l = lab(mode);
+  if (mode === "managed") {
+    const d = l.child("op", "daemon", "start");
+    t.after(() => d.kill());
+    await ready(d);
+  }
+  l.issue("a", "pi:x");
+  l.issue("b", "pi:y");
+  l.call("a", "post", "hello dump", "--subject", "hello dump");
+  // Registered, not unknown: the writer's load report lists it disabled.
+  const status = z
+    .object({
+      extensions: z.array(
+        z.object({ name: z.string(), state: z.string() }),
+      ),
+    })
+    .parse(l.call("op", "extensions", "status"));
+  const views = status.extensions.find((e) => e.name === "builtin:views");
+  assert.ok(views, "builtin:views missing from load report");
+  assert.equal(views.state, "disabled");
+  // Both dump spellings refused before any read renders a frame.
+  for (const extra of [["--dump-frame", "60x24"], ["--tui"]]) {
+    const r = spawnSync(process.execPath, l.args("a", "board", ...extra), {
+      encoding: "utf8",
+      timeout: 8000,
+    });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /builtin:views disabled/);
+    assert.equal(r.stdout, "");
+  }
+  // Plain board reads still work.
+  const board = l.call("a", "board");
+  assert.match(JSON.stringify(board), /hello dump/);
+}
+
+test("standalone: -builtin:views refuses dump, board JSON ok", async (t) => {
+  await exerciseViewsOff(t, "standalone");
+});
+
+test("managed: -builtin:views refuses dump, board JSON ok", async (t) => {
+  await exerciseViewsOff(t, "managed");
+});
+
+test("standalone: dump-frame honours board offset/limit paging", () => {
+  const l = lab();
+  l.issue("a", "pi:x");
+  for (const s of ["page1", "page2", "page3"])
+    l.call("a", "post", s, "--subject", s);
+  const r = spawnSync(
+    process.execPath,
+    l.args(
+      "a",
+      "board",
+      "--dump-frame",
+      "60x24",
+      "--view",
+      "board",
+      "--offset",
+      "1",
+      "--limit",
+      "1",
+    ),
+    { encoding: "utf8", timeout: 8000 },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes("page2"), r.stdout);
+  assert.ok(!r.stdout.includes("page1"), r.stdout);
+  assert.ok(!r.stdout.includes("page3"), r.stdout);
+  // Invalid paging refused at the front door, no frame.
+  const bad = spawnSync(
+    process.execPath,
+    l.args("a", "board", "--dump-frame", "60x24", "--offset", "x"),
+    { encoding: "utf8", timeout: 8000 },
+  );
+  assert.equal(bad.status, 2, bad.stderr);
+  assert.match(bad.stderr, /invalid integer/);
+  assert.equal(bad.stdout, "");
 });

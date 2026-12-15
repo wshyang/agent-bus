@@ -34,12 +34,15 @@ function freshHome(): string {
 function assertKernelOnly(data: unknown) {
   const payload = statusOut.parse(data);
   const kernelCount = defs.filter((d) => d.owner === "kernel").length;
+  // builtin:views owns no defs but registers in the loader, so the
+  // kernel-only report lists it (disabled) alongside def owners.
   const builtinNames = [
     ...new Set(
       defs
         .filter((d) => d.owner.startsWith("builtin:"))
         .map((d) => d.owner),
     ),
+    "builtin:views",
   ].sort();
   assert.equal(payload.commands, kernelCount, "commands must be kernel set");
   assert.deepEqual(
