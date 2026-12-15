@@ -17,6 +17,7 @@ import { z } from "zod";
 import { lab, ready, cli } from "./util.ts";
 import { credentials } from "../src/storage.ts";
 import { rpc } from "../src/wire.ts";
+import { describedCatalogue } from "../src/describe.ts";
 
 // Task 5.4: front-door operator group (bus extensions
 // list|inspect|stage|enable|disable) + kernel read
@@ -342,4 +343,94 @@ test("extensions front door + status, standalone then managed", async (t) => {
     "loaded",
   );
   assert.ok(mhome.length > 0);
+});
+
+// Pin38 LOW flag: pinned-form disable must actually evict the
+// extension from every live surface — describe catalogue, MCP
+// loadTools listing, and CLI parse. Seeded live through the front
+// door (stage -> enable name@pin -> disable name@pin); the builtin
+// -builtin: form gets the same three-surface treatment (external
+// actions are not in the static MCP transport table, so the MCP
+// surface is only meaningful for builtin tools like send).
+test("pinned-form disable evicts describe/MCP/CLI surfaces (pin38)", () => {
+  freshHome();
+  const src = sourceDir();
+  const { call, run, issue, args } = lab("standalone");
+  issue("a", "pi:x");
+  issue("b", "agy:y");
+  const described = (p: string) => describedCatalogue.parse(call(p, "describe"));
+  const mcpTools = () => {
+    const reqs = [
+      {
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "fake", version: "1" },
+        },
+      },
+      { method: "notifications/initialized" },
+      { id: 2, method: "tools/list" },
+    ];
+    const m = spawnSync(process.execPath, args("a", "mcp"), {
+      encoding: "utf8",
+      input:
+        reqs.map((v) => JSON.stringify({ ...v, jsonrpc: "2.0" })).join("\n") +
+        "\n",
+      timeout: 15000,
+    });
+    assert.equal(m.status, 0, m.stderr);
+    const lines = z
+      .array(mcpLine)
+      .parse(m.stdout.trim().split("\n").map((s) => JSON.parse(s)));
+    const result = z
+      .object({ tools: z.array(z.object({ name: z.string() })) })
+      .parse(lines.find((l) => l.id === 2)?.result);
+    return result.tools.map((t) => t.name);
+  };
+
+  // External pinned-form: present everywhere, then evicted by
+  // disable with the exact name@<sha256> target.
+  call("op", "extensions", "stage", src.dir);
+  call("op", "extensions", "enable", `good.ext@${src.pin}`);
+  assert.equal(call("a", "good.ext.ping")["pong"], "standalone");
+  assert.ok(
+    described("a").actions.some((x) => x.action === "good.ext.ping"),
+    "good.ext.ping missing from describe before disable",
+  );
+  const dis = call("op", "extensions", "disable", `good.ext@${src.pin}`);
+  assert.equal(dis["enabled"], false);
+  assert.equal(dis["changed"], true);
+  const refused = run("a", ["good.ext.ping"], 2);
+  assert.match(
+    JSON.stringify(refused),
+    /unsupported operation or disabled profile/,
+  );
+  assert.ok(
+    !described("a").actions.some((x) => x.action === "good.ext.ping"),
+    "good.ext.ping still in describe after pinned disable",
+  );
+
+  // Builtin -builtin: form: describe catalogue, MCP loadTools and
+  // CLI parse all lose the messaging actions.
+  assert.ok(
+    described("a").actions.some(
+      (x) => x.action === "send" && x.tool === "send",
+    ),
+    "send missing from describe before builtin disable",
+  );
+  assert.ok(mcpTools().includes("send"), "send missing from MCP tools");
+  call("op", "extensions", "disable", "builtin:messaging");
+  const after = described("a");
+  assert.ok(!(after.builtins ?? []).includes("builtin:messaging"));
+  assert.ok(
+    !after.actions.some((x) => x.action === "send" || x.action === "inbox"),
+  );
+  assert.ok(!mcpTools().includes("send"), "send still in MCP tools");
+  const sendRefused = run("a", ["send", "@b", "hi"], 2);
+  assert.match(
+    JSON.stringify(sendRefused),
+    /unsupported operation or disabled profile/,
+  );
 });
