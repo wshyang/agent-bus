@@ -335,6 +335,25 @@ test("registry zod schemas accept exactly what validate() accepts", () => {
   assert.equal(registry.get("nope"), undefined);
 });
 
+test("validate() enforces schema length bounds (task 1.2)", () => {
+  const run = (args: Record<string, string>) =>
+    validate({ action: "context.create", op: "op1", args });
+  assert.throws(
+    () => run({ name: "n".repeat(129) }),
+    /unsupported or missing option name/,
+  );
+  assert.throws(
+    () => run({ summary: "s".repeat(2049) }),
+    /unsupported or missing option summary/,
+  );
+  assert.throws(
+    () => run({ summary: "" }),
+    /unsupported or missing option summary/,
+  );
+  run({ name: "n".repeat(128), summary: "s".repeat(2048) });
+  run({});
+});
+
 test("derived CLI group list equals today's parse groups (minus front-door daemon)", () => {
   const groups = new Set(
     registry

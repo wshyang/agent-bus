@@ -535,7 +535,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
       "body": z.string().min(1).optional(),
       "files": z.string().min(1).optional(),
       "name": z.string().min(1).max(128).optional(),
-      "summary": z.string().max(2048).optional(),
+      "summary": z.string().min(1).max(2048).optional(),
     }),
     positional: ["body", "files", "name", "summary"],
     access: "write",

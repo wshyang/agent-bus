@@ -28,13 +28,21 @@ export function validate(cmd: Command) {
   const { action, args } = cmd;
   const def = registry.get(action);
   if (!def) fail("unsupported operation or disabled profile");
-  if (def.args.safeParse(args).success) return cmd;
+  const parsed = def.args.safeParse(args);
+  if (parsed.success) return cmd;
   // Schema refused: reproduce the legacy message for the first bad entry.
   for (const [k, v] of Object.entries(args)) {
     check(def.positional.includes(k) && v, "unsupported or missing option " + k);
     if (def.flags?.includes(k)) check(v === "true", "invalid boolean");
   }
-  return cmd;
+  // Legacy checks passed but the schema still refused (a length bound
+  // such as name>128 / summary>2048): fail on the schema's first bad
+  // key so validate() can never accept what the schema rejects.
+  const key = parsed.error.issues[0]?.path[0];
+  fail(
+    "unsupported or missing option " +
+      (typeof key === "string" ? key : Object.keys(args)[0]),
+  );
 }
 // Dotted-action prefixes, plus the front-door-only daemon group (its
 // commands stay in parse's local table below, not in the registry).
