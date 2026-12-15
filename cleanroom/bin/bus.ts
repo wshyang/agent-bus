@@ -157,7 +157,8 @@ async function body() {
 function prescan(argv: string[]) {
   let root: string | undefined,
     file: string | undefined,
-    noExtensions = false,
+    // Env fallback (argv wins): AGENT_BUS_NO_EXTENSIONS=1 loads kernel only.
+    noExtensions = process.env["AGENT_BUS_NO_EXTENSIONS"] === "1",
     first: string | undefined;
   const bools = ["json", "nested", "tui", "auto-ack", "allow-offline", "no-extensions"];
   for (let i = 0; i < argv.length; i++) {
@@ -286,7 +287,7 @@ async function run() {
     return output({ code: 0, data: init(p, f, entry, a["mode"] ?? "") });
   const c = preloaded ?? credentials(p, f, entry, k === "repair");
   if (k === "repair") return output({ code: 0, data: repair(c) });
-  if (k === "daemon.start") return daemon(c);
+  if (k === "daemon.start") return daemon(c, pre.noExtensions);
   if (k === "daemon.status")
     return output({
       code: 0,

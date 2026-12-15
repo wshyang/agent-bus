@@ -26,6 +26,11 @@ export function lab(mode = "standalone") {
       root,
       "--profile",
       join(dir, p),
+      // Diagnostic harness knob (8.1): spawned buses run kernel-only.
+      ...(process.env["AIRLOCK_TEST_NO_EXTENSIONS"] === "1" &&
+      !a.includes("--no-extensions")
+        ? ["--no-extensions"]
+        : []),
       ...a,
     ];
   function run(p: string, a: string[], exit = 0, input = "") {

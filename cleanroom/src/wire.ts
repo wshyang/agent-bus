@@ -99,7 +99,7 @@ export async function rpc(p: Profile, cmd: Command): Promise<Reply> {
     socket.destroy();
   }
 }
-export async function daemon(p: Profile) {
+export async function daemon(p: Profile, noExtensions = false) {
   verifyHelper();
   const privateKey = p.privateKey ?? fail("operator only");
   check(
@@ -107,7 +107,7 @@ export async function daemon(p: Profile) {
     "managed operator required",
   );
   const worker = new Worker(new URL("./executor.ts", import.meta.url), {
-    workerData: { path: p.path, root: p.root, token: p.token },
+    workerData: { path: p.path, root: p.root, token: p.token, noExtensions },
   });
   const path = p.path + "/bus.sock",
     pending = new Map<string, (v: Reply) => void>();

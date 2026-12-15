@@ -4,10 +4,15 @@ import { z } from "zod";
 import { name, digest, hash, id, check, error, request } from "./common.ts";
 import { open } from "./storage.ts";
 import { service, serviceWait } from "./service.ts";
-import { loadExtensions } from "./ext/load.ts";
+import { loadExtensions, loadKernelOnly } from "./ext/load.ts";
 import { deliverCommitted } from "./ext/events.ts";
 const x = z
-  .strictObject({ root: name, path: z.string(), token: digest })
+  .strictObject({
+    root: name,
+    path: z.string(),
+    token: digest,
+    noExtensions: z.boolean().optional(),
+  })
   .parse(workerData);
 const port = parentPort;
 check(port);
@@ -18,7 +23,7 @@ const generation = id();
 check(store.m.operator === hash(x.token));
 // Extensions load in the writing process at worker start (task 5.3);
 // settings changes take effect at the next daemon generation.
-await loadExtensions("managed");
+await (x.noExtensions ? loadKernelOnly() : loadExtensions("managed"));
 deliverCommitted([
   { event: "daemon.start", payload: { generation } },
 ]);
