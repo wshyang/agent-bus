@@ -34,6 +34,7 @@ import {
   identity,
   decode,
   daemonRestart,
+  pruneDeadTrust,
   empty,
   human,
   live,
@@ -574,7 +575,28 @@ export function service(
           JSON.stringify(s),
           who.project,
         );
-      }
+        // Task 3.4: the transition is all-projects, not lazy-per-project
+        // — sibling projects untouched since the restart must not keep
+        // dead-generation trust (or leases/claims) at rest. Swept once:
+        // daemonRestart stamps each row with the new generation.
+        for (const row of z
+          .strictObject({ name: z.string(), body: z.string() })
+          .array()
+          .parse(
+            db
+              .prepare("SELECT name, body FROM project WHERE name<>?")
+              .all(who.project),
+          )) {
+          const other = decode(z.string().parse(row.body));
+          if (other.daemonGen !== daemonGen) {
+            daemonRestart(other, daemonGen, at);
+            db.prepare("UPDATE project SET body=? WHERE name=?").run(
+              JSON.stringify(other),
+              row.name,
+            );
+          }
+        }
+      } else if (store.m.mode !== "managed") pruneDeadTrust(s);
       // F5 (MEDIUM4): canonicalize a send/post/reply fork
       // target to its resolved pack id before the fingerprint /
       // receipt lookup, so idempotency keys the pack itself,

@@ -134,6 +134,70 @@ test("restart kills trust grants until re-granted", async (t) => {
   );
 });
 
+// Task 3.4 (fc26): the generation transition is all-projects. A
+// project untouched since the restart must not keep dead-generation
+// trust (or leases) at rest after any sibling project's first
+// post-restart request sweeps it.
+test("restart sweep clears untouched sibling project trust at rest", async (t) => {
+  const { call, issue, child, root } = lab("managed");
+  let d = child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+  issue("a", "pi:a");
+  issue("c", "pi:c", "dev", "other");
+  issue("d", "pi:d", "dev", "other");
+  call("c", "trust.add", "pi:d");
+  call("op", "trust.project", "on", "other");
+  call("c", "lease", "acquire", "src/**");
+  assert.equal(call("c", "trust.list")["project"], true);
+
+  d.kill();
+  await ended(d);
+  d = child("op", "daemon", "start");
+  await ready(d);
+
+  // Touch only lab; no request names the other project.
+  call("a", "trust.list");
+
+  const db = new DatabaseSync(join(root, "store"), { readOnly: true });
+  const rows = db.prepare("SELECT name, body FROM project ORDER BY name").all();
+  db.close();
+  const byName = new Map(
+    rows.map((r) => [String(r["name"]), JSON.parse(String(r["body"]))]),
+  );
+  const other = byName.get("other");
+  assert.ok(other, "other project row present");
+  assert.equal(other["trust"], false);
+  assert.equal(other["daemonGen"], byName.get("lab")["daemonGen"]);
+  assert.ok(other["daemonGen"].length > 0, "swept project stamped new gen");
+  assert.deepEqual(other["leases"], []);
+  const cTrust = other["peers"].find((p: { alias: string }) => p.alias === "c")["trust"];
+  assert.deepEqual(cTrust, []);
+});
+
+// Task 3.4 (fc26, standalone analogue): no daemon generation exists in
+// standalone mode, so trust grants naming a stopped (dead) incarnation
+// are pruned at dispatch; a heartbeat revive does not resurrect them
+// (re-grant required), while live-peer grants persist across calls.
+test("standalone prunes trust grants to stopped peers until re-granted", async () => {
+  const { call, issue } = lab("standalone");
+  issue("a", "pi:a");
+  issue("b", "pi:b");
+  call("a", "trust.add", "pi:b");
+  const before = call("a", "trust.list")["trust"];
+  assert.ok(Array.isArray(before) && before.length === 1, JSON.stringify(before));
+
+  call("b", "deregister");
+  assert.deepEqual(call("a", "trust.list")["trust"], []);
+
+  // Revive does not resurrect the pruned grant.
+  call("b", "heartbeat");
+  assert.deepEqual(call("a", "trust.list")["trust"], []);
+  // Re-grant works once b is live again.
+  const regained = call("a", "trust.add", "pi:b")["trust"];
+  assert.ok(Array.isArray(regained) && regained.length === 1, JSON.stringify(regained));
+});
+
 test("restart keeps a leader whose holder re-verifies alive", async (t) => {
   const { call, issue, run, child } = lab("managed");
   let d = child("op", "daemon", "start");
