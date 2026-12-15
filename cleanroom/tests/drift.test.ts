@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { lab, ready, val } from "./util.ts";
-import { hash } from "../src/common.ts";
-import { Hub } from "../src/hub.ts";
+import { command, hash } from "../src/common.ts";
+import { Hub, hub } from "../src/hub.ts";
+import { observe } from "../src/observation.ts";
+import { empty, identity, peer } from "../src/domain.ts";
 
 test("drift window boundaries: 50 floor, 1/100 no-trip, 1/51 trip, ring eviction", () => {
   const h = new Hub();
@@ -21,6 +23,18 @@ test("drift window boundaries: 50 floor, 1/100 no-trip, 1/51 trip, ring eviction
   h.grant("g3", "prof");
   for (let i = 0; i < 500; i++) assert.equal(h.drift("g3", false), false);
   assert.equal(h.drift("g3", true), false); // ring: 1/500 after eviction
+});
+
+test("hub drift copy/restore round-trips the ring", () => {
+  const h = new Hub();
+  h.grant("g", "prof");
+  h.drift("g", true);
+  const copy = h.driftCopy("g");
+  h.drift("g", false);
+  h.restoreDrift("g", copy);
+  assert.deepEqual(h.driftCopy("g"), [true]);
+  h.restoreDrift("g", null);
+  assert.deepEqual(h.driftCopy("g"), [true]);
 });
 
 const EVENTS = [{ kind: "excerpt", text: "drift probe" }];
@@ -130,4 +144,149 @@ test("publish drift: trip clears source, held refuses, rebind reverts", async (t
   call("view", "projection", "--follow", inc);
   assert.deepEqual(pub({ events: 1, bytes: BYTES }), { accepted: true });
   assert.equal(auditCount(), 2); // normal stats publish unaudited
+});
+
+// tier2#2: drift accounting runs only for valid samples — current
+// unused ticket + schema-valid events — and a failed write leaves
+// the ring exactly at the valid samples counted so far.
+function driftFixture(key: string) {
+  hub.grant(key, "prof");
+  const p = peer.parse({
+    id: "pi:x",
+    alias: "x",
+    source: "synthetic.pi-v3",
+    grant: key,
+    observation: "obs1",
+    adapter: "gen1",
+    inc: "inc1",
+    pid: "1",
+    start: "0".repeat(64),
+    role: "dev",
+    vendor: "pi",
+    seen: Date.now(),
+    stopped: 0,
+    paused: false,
+    busy: false,
+    listen: false,
+    nested: false,
+    block: [],
+    allow: null,
+    trust: [],
+    deny: [],
+    model: "",
+    desired: "",
+    generation: 0,
+    hold: false,
+  });
+  const s = empty();
+  s.peers.push(p);
+  const who = identity.parse({
+    project: "lab",
+    principal: "p1",
+    kind: "adapter",
+    session: p.id,
+    inc: p.inc,
+    package: "",
+    generation: "gen1",
+  });
+  const publish = (body: unknown) =>
+    observe(
+      {
+        s,
+        who,
+        caller: {
+          principal: "p1",
+          kind: "adapter",
+          project: "lab",
+          session: p.id,
+          verified: true,
+        },
+        me: p,
+        at: Date.now(),
+        clock: { now: Date.now(), mono: Date.now() },
+        cmd: command.parse({
+          action: "publish",
+          op: "pub",
+          args: { body: JSON.stringify(body) },
+        }),
+        hint: () => {},
+        pledge: () => {},
+        consume: () => {},
+      },
+      "root",
+      [],
+    );
+  const src = () => {
+    const v = hub.sources.get(key);
+    assert.ok(v);
+    return v;
+  };
+  const ticket = (t: string, ageMs = 0) => {
+    src().ticket = t;
+    src().last = performance.now() - ageMs;
+  };
+  return { p, publish, src, ticket };
+}
+const badBody = (t: string) => ({
+  ticket: t,
+  events: EVENTS,
+  stats: { events: 99 },
+});
+
+test("expired-ticket publish is refused uncounted (tier2#2)", () => {
+  const f = driftFixture("g-expired");
+  f.ticket("t1", 2000);
+  assert.throws(() => f.publish(badBody("t1")), /stale content ticket/);
+  assert.equal(f.src().drift.length, 0);
+  assert.equal(f.p.hold, false);
+});
+
+test("duplicate-ticket publish is refused uncounted (tier2#2)", () => {
+  const f = driftFixture("g-dup");
+  f.ticket("t2");
+  assert.deepEqual(f.publish(badBody("t2")), { accepted: true });
+  assert.deepEqual(f.src().drift, [true]);
+  assert.throws(() => f.publish(badBody("t2")), /stale content ticket/);
+  assert.deepEqual(f.src().drift, [true]);
+});
+
+test("invalid-events publish is refused uncounted, ticket preserved (tier2#2)", () => {
+  const f = driftFixture("g-invalid");
+  f.ticket("t3");
+  assert.throws(
+    () =>
+      f.publish({
+        ticket: "t3",
+        events: [{ kind: "nope" }],
+        stats: { events: 99 },
+      }),
+    /kind/,
+  );
+  assert.equal(f.src().drift.length, 0);
+  assert.equal(f.src().ticket, "t3");
+  assert.equal(f.p.hold, false);
+});
+
+test("ring counts only valid samples toward hold (tier2#2)", () => {
+  const f = driftFixture("g-valid49");
+  for (let i = 0; i < 49; i++) {
+    f.ticket("v" + i);
+    assert.deepEqual(f.publish(badBody("v" + i)), { accepted: true });
+  }
+  assert.equal(f.src().drift.length, 49);
+  assert.equal(f.p.hold, false);
+  // An expired 50th bad sample must not trip the hold.
+  f.ticket("vx", 2000);
+  assert.throws(() => f.publish(badBody("vx")), /stale content ticket/);
+  assert.equal(f.p.hold, false);
+  assert.equal(f.src().drift.length, 49);
+  // The 50th VALID bad sample trips it.
+  f.ticket("v50");
+  assert.deepEqual(f.publish(badBody("v50")), {
+    accepted: false,
+    hold: true,
+    error: "drift hold",
+  });
+  assert.equal(f.p.hold, true);
+  assert.equal(hub.sources.get("g-valid49"), undefined);
 });
