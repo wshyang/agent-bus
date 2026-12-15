@@ -103,6 +103,11 @@ function syncDir(p: string): void {
   }
 }
 
+function requireRoot(ctx: Ctx): string {
+  check(ctx.root, "pack store unavailable");
+  return ctx.root;
+}
+
 function storeDir(root: string, sub: string): string {
   const dir = join(root, sub);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -115,8 +120,7 @@ function storeDir(root: string, sub: string): string {
 // 0400, idempotent. Returns the artifact id (sha256 of the body).
 function publishArtifact(ctx: Ctx, body: string): string {
   const sha = hash(body);
-  if (!ctx.root) return sha;
-  const dir = storeDir(ctx.root, "artifacts"),
+  const dir = storeDir(requireRoot(ctx), "artifacts"),
     dest = join(dir, sha);
   if (existsSync(dest)) {
     check(
@@ -299,7 +303,7 @@ function readSource(ctx: Ctx, src: string): SourceFile {
   }
   const name = basename(real);
   check(
-    /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name),
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name),
     "pack file name invalid",
   );
   // Scoped open on the realpathed path (ticket 35): O_NOFOLLOW
@@ -335,15 +339,18 @@ function publishPack(
   idRef: string,
   files: SourceFile[],
 ): void {
-  const base = storeDir(ctx.root, "context-packs"),
+  const base = storeDir(requireRoot(ctx), "context-packs"),
     dest = join(base, idRef);
+  // Age-gated sweep (5.9 residual): only stale temps are removed,
+  // so a concurrent publisher's live .tmp- dir is never deleted.
   for (const n of readdirSync(base)) {
-    if (n.startsWith(".tmp-")) {
-      try {
-        rmSync(join(base, n), { recursive: true, force: true });
-      } catch {
-        // A later sweep retries; never block a create on cleanup.
-      }
+    if (!n.startsWith(".tmp-")) continue;
+    try {
+      const p = join(base, n);
+      if (Date.now() - lstatSync(p).mtimeMs < 60000) continue;
+      rmSync(p, { recursive: true, force: true });
+    } catch {
+      // A later sweep retries; never block a create on cleanup.
     }
   }
   if (existsSync(dest)) return;
@@ -353,7 +360,27 @@ function publishPack(
     for (const f of files)
       writeFileSync(join(tmp, f.name), f.bytes, { mode: 0o400, flag: "wx" });
     syncDir(tmp);
-    renameSync(tmp, dest);
+    try {
+      renameSync(tmp, dest);
+    } catch (e) {
+      const code: unknown =
+        e instanceof Error ? Reflect.get(e, "code") : undefined;
+      if (code !== "ENOTEMPTY" && code !== "EEXIST") throw e;
+      // Concurrent publisher won the rename: accept the dest only
+      // when digest-equal under the show-time verifyPack rules.
+      verifyPack(ctx, idRef, {
+        summary: "",
+        creators: [],
+        files: files.map((f) => ({
+          name: f.name,
+          size: f.bytes.length,
+          hash: hash(f.bytes),
+        })),
+      });
+      rmSync(tmp, { recursive: true, force: true });
+      syncDir(base);
+      return;
+    }
   } catch (e) {
     rmSync(tmp, { recursive: true, force: true });
     throw e;
@@ -485,6 +512,7 @@ export function context(
         const total = sources.reduce((n, s) => n + s.bytes.length, 0);
         check(total <= PACK_MAX_BYTES, "pack size cap exceeded");
         const summary = bounded(a["summary"] ?? a["body"] ?? "", 2048);
+        check((a["name"] ?? "").length <= 64, "pack name invalid");
         const files = sources
           .map((s) => ({ name: s.name, size: s.bytes.length, hash: hash(s.bytes) }))
           .sort((x, y) => (x.name < y.name ? -1 : 1));

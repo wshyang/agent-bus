@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
@@ -19,6 +22,7 @@ import {
   type Peer,
 } from "../src/domain.ts";
 import { OWN_STATE_CAP_BYTES, buildContext } from "../src/ext/context.ts";
+import { context as builtinContext } from "../src/builtin/context.ts";
 import { lab, ready } from "./util.ts";
 
 // Task 5.6 handler context: frozen redacted snapshot, MailOps,
@@ -608,6 +612,37 @@ async function exercise(t: TestContext, mode: string) {
   assert.deepEqual(call("a", "ctx", "read")["own"], { value: "dw" });
   assert.ok(!JSON.stringify(call("b", "inbox")).includes("stateful-escalation"));
 }
+
+// 5.9 residual pin: rootless ctx (external-style, root "") must
+// fail closed in publishArtifact — never a silent id-without-store.
+// The same handler with a root stores the 0400 artifact copy.
+test("stage-artifact rootless ctx fails closed", () => {
+  const { c } = fakeCtx();
+  const rootless = buildContext(c, {
+    owner: "builtin:context",
+    mode: "standalone",
+    capabilities: ["core.write"],
+    write: true,
+  });
+  assert.equal(rootless.context.root, "");
+  assert.throws(
+    () => builtinContext(rootless.context, { body: "rootless-body" }, "stage-artifact"),
+    /pack store unavailable/,
+  );
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ctx-root-")));
+  const rooted = buildContext(c, {
+    owner: "builtin:context",
+    mode: "standalone",
+    capabilities: ["core.write"],
+    write: true,
+    root,
+  });
+  const out = builtinContext(rooted.context, { body: "rooted-body" }, "stage-artifact");
+  const stored = join(root, "artifacts", String(out["artifact"]));
+  assert.ok(existsSync(stored));
+  assert.equal(readFileSync(stored, "utf8"), "rooted-body");
+  assert.equal(lstatSync(stored).mode & 0o077, 0);
+});
 
 test("handler context fixture, standalone", async (t) => {
   await exercise(t, "standalone");

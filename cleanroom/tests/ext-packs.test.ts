@@ -4,20 +4,23 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { readScoped } from "../src/common.ts";
-import { lab, ready } from "./util.ts";
+import { ended, lab, ready } from "./util.ts";
 
 type Lab = ReturnType<typeof lab>;
 
@@ -308,6 +311,100 @@ test("context packs + supervisor pack-load, standalone then managed", async (t) 
     ),
     /approved roots/,
   );
+
+  // Slug bounds (5.9 residual pin): file names refuse >64
+  // (legacy bound, refuse-style); pack label refuses >64.
+  const name64 = "a".repeat(60) + ".txt";
+  const name65 = "a".repeat(61) + ".txt";
+  writeFileSync(join(srcDir, name64), "sixtyfour");
+  writeFileSync(join(srcDir, name65), "sixtyfive");
+  assert.ok(
+    packOut.parse(
+      l.call(
+        "a",
+        "context",
+        "create",
+        "--files",
+        join(srcDir, name64),
+        "--summary",
+        "Len64",
+      ),
+    ).id.length > 0,
+  );
+  assert.match(
+    JSON.stringify(
+      l.run(
+        "a",
+        [
+          "context",
+          "create",
+          "--files",
+          join(srcDir, name65),
+          "--summary",
+          "Len65",
+        ],
+        2,
+      ),
+    ),
+    /pack file name invalid/,
+  );
+  assert.match(
+    JSON.stringify(
+      l.run(
+        "a",
+        [
+          "context",
+          "create",
+          "--files",
+          join(srcDir, "note.md"),
+          "--summary",
+          "LongLabel",
+          "--name",
+          "n".repeat(65),
+        ],
+        2,
+      ),
+    ),
+    /pack name invalid/,
+  );
+
+  // Age-gated sweep: stale .tmp-* removed, fresh kept.
+  const packBase = join(l.root, "context-packs");
+  const staleTmp = join(packBase, ".tmp-stale-test");
+  const freshTmp = join(packBase, ".tmp-fresh-test");
+  mkdirSync(staleTmp, { mode: 0o700 });
+  mkdirSync(freshTmp, { mode: 0o700 });
+  const past = new Date(Date.now() - 120000);
+  utimesSync(staleTmp, past, past);
+  packOut.parse(
+    l.call(
+      "a",
+      "context",
+      "create",
+      "--files",
+      join(srcDir, "note.md"),
+      "--summary",
+      "SweepGate",
+    ),
+  );
+  assert.equal(existsSync(staleTmp), false);
+  assert.equal(existsSync(freshTmp), true);
+  rmSync(freshTmp, { recursive: true, force: true });
+
+  // Concurrent identical creates: both exit 0 (one dedupe hit).
+  const conc = [
+    "context",
+    "create",
+    "--files",
+    join(srcDir, "note.md"),
+    "--summary",
+    "Conc",
+  ];
+  const c1 = l.child("a", ...conc);
+  const c2 = l.child("b", ...conc);
+  const [e1, e2] = await Promise.all([ended(c1), ended(c2)]);
+  assert.equal(e1, 0);
+  assert.equal(e2, 0);
 
   // MEDIUM5 authz: store-backed sources need a caller-project
   // store row. A second project stages/creates its own pack;
