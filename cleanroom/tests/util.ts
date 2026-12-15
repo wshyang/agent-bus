@@ -61,27 +61,47 @@ export function actionOf(tokens: string[]): string {
   }
   return formToAction[one] ?? one;
 }
+function titleAt(file: string, line: number): string {
+  let lines = fileLines.get(file);
+  if (!lines) {
+    if (!existsSync(file)) return "";
+    lines = readFileSync(file, "utf8").split("\n");
+    fileLines.set(file, lines);
+  }
+  for (let i = Math.min(line, lines.length) - 1; i >= 0; i--) {
+    const t = /^\s*(?:test|it)\("([^"]*)"/.exec(lines[i] ?? "");
+    if (t) return t[1] ?? "";
+  }
+  return "";
+}
+function frameFileLine(frame: string): [string, number] | null {
+  const m =
+    /\((.+):(\d+):\d+\)$/.exec(frame.trim()) ??
+    /^at (.+):(\d+):\d+$/.exec(frame.trim());
+  if (!m) return null;
+  return [(m[1] ?? "").replace(/^file:\/\//, ""), Number(m[2])];
+}
 function callerTitle(): string {
-  for (const frame of (new Error().stack ?? "").split("\n")) {
-    const m =
-      /\((.+):(\d+):\d+\)$/.exec(frame.trim()) ??
-      /^at (.+):(\d+):\d+$/.exec(frame.trim());
-    if (!m) continue;
-    const file = (m[1] ?? "").replace(/^file:\/\//, ""),
-      line = Number(m[2]);
-    if (!file.includes("/tests/") || file.endsWith("/tests/util.ts")) continue;
-    let lines = fileLines.get(file);
-    if (!lines) {
-      if (!existsSync(file)) continue;
-      lines = readFileSync(file, "utf8").split("\n");
-      fileLines.set(file, lines);
+  const frames = (new Error().stack ?? "").split("\n");
+  // The test callback frame (TestContext.<anonymous>) IS the test
+  // body: its line resolves to the owning test(..) title exactly,
+  // regardless of helpers defined between tests.
+  for (const frame of frames) {
+    if (!frame.includes("TestContext.")) continue;
+    const fl = frameFileLine(frame);
+    if (fl && fl[0].includes("/tests/") && !fl[0].endsWith("/tests/util.ts")) {
+      const title = titleAt(fl[0], fl[1]);
+      if (title) return title;
     }
-    for (let i = Math.min(line, lines.length) - 1; i >= 0; i--) {
-      const t = /^\s*(?:test|it)\("([^"]*)"/.exec(lines[i] ?? "");
-      if (t) return t[1] ?? file;
-    }
-    // Caller frame is a top-level helper above the first test(:
-    // keep walking frames toward the test body that invoked it.
+    break;
+  }
+  // Fallback: first test-file frame with a resolvable title.
+  for (const frame of frames) {
+    const fl = frameFileLine(frame);
+    if (!fl || !fl[0].includes("/tests/") || fl[0].endsWith("/tests/util.ts"))
+      continue;
+    const title = titleAt(fl[0], fl[1]);
+    if (title) return title;
   }
   return "";
 }
