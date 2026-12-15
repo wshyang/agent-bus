@@ -82,6 +82,11 @@ const LEGACY = {
     additionalProperties: false,
   },
 } as const;
+// Ticket 37 (task 4.4): the ticket-20 set plus the workflow and
+// pack/artifact ops, in transport order. Refusals are omitted from
+// tools/list (no unavailable stubs): context.create, model.*,
+// trust mutations, register/rotate/heartbeat, attest.mint,
+// describe, extensions.status and external commands stay absent.
 const TICKET20 = [
   "inbox",
   "status",
@@ -100,6 +105,48 @@ const TICKET20 = [
   "block_list",
   "allowlist_list",
   "trust_list",
+  "claim",
+  "release-claim",
+  "fanout",
+  "cancel",
+  "swarm_status",
+  "swarm_init",
+  "swarm_close",
+  "tasks_list",
+  "tasks_add",
+  "tasks_update",
+  "tasks_verify",
+  "leader_status",
+  "leader_claim",
+  "leader_transfer",
+  "leader_release",
+  "leader_checkpoint",
+  "lease_list",
+  "lease_acquire",
+  "lease_renew",
+  "lease_release",
+  "lease_check",
+  "stage-artifact",
+  "context_show",
+  "context_list",
+  "context_fork",
+];
+const EXCLUDED_TOOLS = [
+  "context_create",
+  "model_set",
+  "model_applied",
+  "model_failed",
+  "model_cleared",
+  "trust_add",
+  "trust_deny",
+  "trust_revoke",
+  "trust_project",
+  "register",
+  "rotate",
+  "heartbeat",
+  "attest_mint",
+  "describe",
+  "extensions_status",
 ];
 
 // FIX-D/H1 rule (see src/mcp.ts): frozen fields keep identical
@@ -198,6 +245,7 @@ function batch(
   args: (p: string, ...a: string[]) => string[],
   profile: string,
   calls: Call[],
+  timeoutMs = 15000,
 ): Out {
   const reqs = [
     {
@@ -220,7 +268,7 @@ function batch(
   const r = spawnSync(process.execPath, args(profile, "mcp"), {
     encoding: "utf8",
     input: reqs.map((v) => JSON.stringify({ ...v, jsonrpc: "2.0" })).join("\n") + "\n",
-    timeout: 15000,
+    timeout: timeoutMs,
   });
   assert.equal(r.status, 0, r.stderr);
   const byId = new Map(
@@ -274,6 +322,12 @@ async function exercise(t: TestContext, mode: string) {
     first.tools.map((x) => x.name),
     TICKET20,
   );
+  // Ticket 37 exclusions are omitted, not listed as unavailable.
+  for (const name of EXCLUDED_TOOLS)
+    assert.ok(
+      !first.tools.some((x) => x.name === name),
+      name + " must be absent from tools/list",
+    );
   for (const name of ["inbox", "status", "send", "ack"] as const) {
     const schema = first.tools.find((x) => x.name === name)?.inputSchema;
     assert.deepEqual(schema, LEGACY[name], name);
@@ -484,6 +538,141 @@ test("ack drift does not block legacy-zero recovery send; discovery fails closed
   );
   assert.equal(call("a", "whoami")["verified"], true);
   assert.match(JSON.stringify(call("b", "inbox")), /drift-recovered/);
+});
+
+// Ticket 37 transport (task 4.4): new writes require `op`, unknown
+// and excluded tools are refused with -32602, admitted reads/writes
+// reach the handlers, and tasks.verify fails in the handler (not at
+// the transport) when independence does not hold.
+test("ticket-37 MCP transport: op required, exclusions refused, workflow ops admitted", async () => {
+  const { args, call, issue } = lab("standalone");
+  issue("a", "pi:x");
+  issue("b", "claude:y");
+  const out = batch(args, "b", [
+    { name: "lease_acquire", arguments: { resource: "src/x" } },
+    { name: "fanout", arguments: { body: "[]" } },
+    { name: "tasks_add", arguments: { id: "t1", epoch: "1" } },
+    { name: "claim", arguments: { op: "claim-noop1" } },
+    { name: "lease_acquire", arguments: { resource: "src/x", op: "lease1" } },
+    { name: "lease_list", arguments: {} },
+    { name: "lease_check", arguments: { resource: "src/x" } },
+    { name: "lease_release", arguments: { resource: "src/x", op: "lease2" } },
+    { name: "leader_status", arguments: {} },
+    { name: "swarm_status", arguments: {} },
+    { name: "tasks_list", arguments: {} },
+    {
+      name: "tasks_verify",
+      arguments: { id: "t1", verdict: "approve", revision: "r1", op: "v1" },
+    },
+    {
+      name: "fanout",
+      arguments: {
+        body: JSON.stringify([{ to: "pi:x", body: "fan1" }]),
+        op: "fan1",
+      },
+    },
+    { name: "stage-artifact", arguments: { body: "  staged-text  ", op: "stage1" } },
+    { name: "no_such_tool", arguments: {} },
+    { name: "context_create", arguments: { body: "x", op: "cc1" } },
+    { name: "heartbeat", arguments: { state: "on", op: "hb1" } },
+    { name: "describe", arguments: {} },
+  ], 60000);
+  // Writes without op are refused at the transport (-32602).
+  assert.equal(out.calls[0]?.code, -32602, "lease_acquire without op");
+  assert.equal(out.calls[1]?.code, -32602, "fanout without op");
+  assert.equal(out.calls[2]?.code, -32602, "tasks_add without op");
+  // Admitted but nothing claimable: handler error reply, not -32602.
+  assert.equal(out.calls[3]?.code, null);
+  assert.equal(out.calls[3]?.isError, true);
+  assert.match(out.calls[4]?.text ?? "", /src\/x/);
+  assert.match(out.calls[5]?.text ?? "", /src\/x/);
+  assert.match(out.calls[6]?.text ?? "", /src\/x/);
+  assert.match(out.calls[7]?.text ?? "", /src\/x/);
+  assert.match(out.calls[8]?.text ?? "", /"epoch"/);
+  assert.match(out.calls[9]?.text ?? "", /"run"/);
+  assert.match(out.calls[10]?.text ?? "", /"tasks"/);
+  // tasks.verify: transport admits it, handler independence refuses.
+  assert.equal(out.calls[11]?.code, null);
+  assert.equal(out.calls[11]?.isError, true);
+  assert.match(out.calls[12]?.text ?? "", /"ids"/);
+  assert.match(out.calls[13]?.text ?? "", /"id"/);
+  assert.doesNotMatch(out.calls[13]?.text ?? "", /  staged-text/);
+  // Unknown and excluded tools: -32602, never listed.
+  assert.equal(out.calls[14]?.code, -32602, "unknown tool");
+  assert.equal(out.calls[15]?.code, -32602, "context_create excluded");
+  assert.equal(out.calls[16]?.code, -32602, "heartbeat excluded");
+  assert.equal(out.calls[17]?.code, -32602, "describe excluded");
+  const names = out.tools.map((x) => x.name);
+  for (const name of EXCLUDED_TOOLS) assert.ok(!names.includes(name), name);
+  // The staged artifact is visible through the admitted context reads.
+  const staged = z
+    .object({ id: z.string() })
+    .parse(JSON.parse(out.calls[13]?.text ?? "{}"));
+  const ctx = batch(args, "b", [
+    { name: "context_show", arguments: { id: staged.id } },
+    { name: "context_list", arguments: {} },
+    { name: "context_fork", arguments: { target: staged.id } },
+    { name: "context_show", arguments: {} },
+  ], 60000);
+  assert.match(ctx.calls[0]?.text ?? "", /staged-text/);
+  assert.match(ctx.calls[1]?.text ?? "", new RegExp(staged.id));
+  assert.match(ctx.calls[2]?.text ?? "", /"pack"|"via"/);
+  assert.equal(ctx.calls[3]?.code, -32602, "context_show requires id");
+  assert.match(JSON.stringify(call("a", "inbox")), /fan1/);
+});
+
+// Disabled builtins drop out of the describe-derived catalogue, so
+// their tools are absent from tools/list and refused on call even
+// though the transport contracts exist (fail-closed loadTools).
+test("ticket-37 MCP: --no-extensions excludes disabled builtin tools", () => {
+  const { args, issue } = lab("standalone");
+  issue("b", "claude:y");
+  const reqs = [
+    {
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "fake", version: "1" },
+      },
+    },
+    { method: "notifications/initialized" },
+    { id: 2, method: "tools/list" },
+    {
+      id: 100,
+      method: "tools/call",
+      params: { name: "claim", arguments: { op: "c1" } },
+    },
+    {
+      id: 101,
+      method: "tools/call",
+      params: { name: "lease_acquire", arguments: { resource: "r", op: "l1" } },
+    },
+  ];
+  const r = spawnSync(process.execPath, args("b", "mcp", "--no-extensions"), {
+    encoding: "utf8",
+    input:
+      reqs.map((v) => JSON.stringify({ ...v, jsonrpc: "2.0" })).join("\n") +
+      "\n",
+    timeout: 15000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const byId = new Map(
+    r.stdout
+      .trim()
+      .split("\n")
+      .map((s) => line.parse(JSON.parse(s)))
+      .filter((x) => x.id !== undefined)
+      .map((x) => [x.id, x]),
+  );
+  const names = toolList.parse(byId.get(2)?.result).tools.map((x) => x.name);
+  for (const gone of ["claim", "lease_acquire", "send", "inbox", "fanout"])
+    assert.ok(!names.includes(gone), gone + " excluded when builtin disabled");
+  assert.ok(names.includes("status"), "kernel tools remain");
+  assert.ok(names.includes("wait"), "kernel tools remain");
+  assert.equal(byId.get(100)?.error?.code, -32602);
+  assert.equal(byId.get(101)?.error?.code, -32602);
 });
 
 test("ticket-20 MCP over stdio, standalone", async (t) => {

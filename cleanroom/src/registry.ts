@@ -361,6 +361,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     args: z.strictObject({}),
     positional: [],
     access: "write",
+    mcp: { description: "Claim the next eligible queued task" },
   },
   {
     action: "release-claim",
@@ -370,6 +371,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["id"],
     access: "write",
+    mcp: { description: "Release the caller's claim on a message" },
   },
   {
     action: "fanout",
@@ -379,6 +381,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["body"],
     access: "write",
+    mcp: { description: "Fan out a JSON array of task assignments" },
   },
   {
     action: "cancel",
@@ -388,6 +391,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["id"],
     access: "write",
+    mcp: { description: "Cancel the caller's fanned-out task by id or batch" },
   },
   {
     action: "block.add",
@@ -523,6 +527,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["body"],
     access: "write",
+    mcp: { description: "Stage content-addressed artifact text" },
   },
   {
     action: "context.create",
@@ -544,6 +549,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["id"],
     access: "read",
+    mcp: { tool: "context_show", description: "Show a staged artifact or context pack by id" },
   },
   {
     action: "context.list",
@@ -554,6 +560,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["limit", "project"],
     access: "read",
+    mcp: { tool: "context_list", description: "List artifact and context pack ids" },
   },
   {
     action: "context.fork",
@@ -563,6 +570,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["target"],
     access: "read",
+    mcp: { tool: "context_fork", description: "Resolve a context target (pack, alias, session or last)" },
   },
   {
     action: "leader.status",
@@ -570,6 +578,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     args: z.strictObject({}),
     positional: [],
     access: "read",
+    mcp: { tool: "leader_status", description: "Show current leader, epoch and checkpoint" },
   },
   {
     action: "leader.claim",
@@ -579,6 +588,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["epoch"],
     access: "write",
+    mcp: { tool: "leader_claim", description: "Claim or renew project leadership" },
   },
   {
     action: "leader.transfer",
@@ -589,6 +599,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["to", "epoch"],
     access: "write",
+    mcp: { tool: "leader_transfer", description: "Transfer project leadership to a peer" },
   },
   {
     action: "leader.release",
@@ -598,6 +609,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["epoch"],
     access: "write",
+    mcp: { tool: "leader_release", description: "Release project leadership" },
   },
   {
     action: "leader.checkpoint",
@@ -608,6 +620,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["body", "epoch"],
     access: "write",
+    mcp: { tool: "leader_checkpoint", description: "Write the leader checkpoint note" },
   },
   {
     action: "lease.acquire",
@@ -617,6 +630,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["resource"],
     access: "write",
+    mcp: { tool: "lease_acquire", description: "Acquire leases on resources" },
   },
   {
     action: "lease.renew",
@@ -626,6 +640,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["resource"],
     access: "write",
+    mcp: { tool: "lease_renew", description: "Renew the caller's leases on resources" },
   },
   {
     action: "lease.release",
@@ -635,6 +650,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["resource"],
     access: "write",
+    mcp: { tool: "lease_release", description: "Release the caller's leases on resources" },
   },
   {
     action: "lease.check",
@@ -644,6 +660,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["resource"],
     access: "read",
+    mcp: { tool: "lease_check", description: "Check lease conflicts for resources" },
   },
   {
     action: "lease.list",
@@ -651,6 +668,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     args: z.strictObject({}),
     positional: [],
     access: "read",
+    mcp: { tool: "lease_list", description: "List live leases" },
   },
   {
     action: "swarm.init",
@@ -663,6 +681,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["id", "epoch", "request", "verifier"],
     access: "write",
+    mcp: { tool: "swarm_init", description: "Open a swarm run (leader only)" },
   },
   {
     action: "swarm.status",
@@ -670,6 +689,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     args: z.strictObject({}),
     positional: [],
     access: "read",
+    mcp: { tool: "swarm_status", description: "Show the active swarm run and its tasks" },
   },
   {
     action: "swarm.close",
@@ -679,6 +699,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["epoch"],
     access: "write",
+    mcp: { tool: "swarm_close", description: "Close the active swarm run (leader only)" },
   },
   {
     action: "tasks.add",
@@ -691,6 +712,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["id", "title", "depends-on", "epoch"],
     access: "write",
+    mcp: { tool: "tasks_add", description: "Add a task to the active swarm run (leader only)" },
   },
   {
     action: "tasks.list",
@@ -698,6 +720,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     args: z.strictObject({}),
     positional: [],
     access: "read",
+    mcp: { tool: "tasks_list", description: "List tasks in the active swarm run" },
   },
   {
     action: "tasks.update",
@@ -711,6 +734,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["id", "epoch", "depends-on", "state", "revision"],
     access: "write",
+    mcp: { tool: "tasks_update", description: "Update a task in the active swarm run (leader only)" },
   },
   {
     action: "tasks.verify",
@@ -723,6 +747,7 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     }),
     positional: ["id", "verdict", "revision", "project"],
     access: "write",
+    mcp: { tool: "tasks_verify", description: "Verify a task in review (independent reviewer only)" },
   },
   {
     action: "usage.report",

@@ -62,6 +62,107 @@ const transport: readonly Transport[] = [
   { action: "block.list", fields: [], required: [] },
   { action: "allowlist.list", fields: [], required: [] },
   { action: "trust.list", fields: [], required: [] },
+  // Ticket 37 (task 4.4): workflow + pack/artifact ops, session
+  // scope via the default registry scopes. Writes require `op`;
+  // `body` is trimmed where the CLI front door trims it (fanout,
+  // stage-artifact, leader.checkpoint; bin/bus.ts body list).
+  // fanout's body stays a JSON string, parsed by the handler.
+  { action: "claim", fields: ["op"], required: ["op"] },
+  {
+    action: "release-claim",
+    fields: ["id", "op"],
+    required: ["id", "op"],
+  },
+  {
+    action: "fanout",
+    fields: ["body", "op"],
+    required: ["body", "op"],
+    trim: ["body"],
+  },
+  { action: "cancel", fields: ["id", "op"], required: ["id", "op"] },
+  { action: "swarm.status", fields: [], required: [] },
+  {
+    action: "swarm.init",
+    fields: ["id", "epoch", "request", "verifier", "op"],
+    required: ["id", "epoch", "op"],
+  },
+  {
+    action: "swarm.close",
+    fields: ["epoch", "op"],
+    required: ["epoch", "op"],
+  },
+  { action: "tasks.list", fields: [], required: [] },
+  {
+    action: "tasks.add",
+    fields: ["id", "title", "depends-on", "epoch", "op"],
+    required: ["id", "epoch", "op"],
+  },
+  {
+    action: "tasks.update",
+    fields: ["id", "epoch", "depends-on", "state", "revision", "op"],
+    required: ["id", "epoch", "op"],
+  },
+  {
+    action: "tasks.verify",
+    fields: ["id", "verdict", "revision", "project", "op"],
+    required: ["id", "verdict", "revision", "op"],
+  },
+  { action: "leader.status", fields: [], required: [] },
+  {
+    action: "leader.claim",
+    fields: ["epoch", "op"],
+    required: ["op"],
+  },
+  {
+    action: "leader.transfer",
+    fields: ["to", "epoch", "op"],
+    required: ["to", "epoch", "op"],
+  },
+  {
+    action: "leader.release",
+    fields: ["epoch", "op"],
+    required: ["epoch", "op"],
+  },
+  {
+    action: "leader.checkpoint",
+    fields: ["body", "epoch", "op"],
+    required: ["body", "epoch", "op"],
+    trim: ["body"],
+  },
+  { action: "lease.list", fields: [], required: [] },
+  {
+    action: "lease.acquire",
+    fields: ["resource", "op"],
+    required: ["resource", "op"],
+  },
+  {
+    action: "lease.renew",
+    fields: ["resource", "op"],
+    required: ["resource", "op"],
+  },
+  {
+    action: "lease.release",
+    fields: ["resource", "op"],
+    required: ["resource", "op"],
+  },
+  {
+    action: "lease.check",
+    fields: ["resource"],
+    required: ["resource"],
+  },
+  {
+    action: "stage-artifact",
+    fields: ["body", "op"],
+    required: ["body", "op"],
+    trim: ["body"],
+  },
+  { action: "context.show", fields: ["id"], required: ["id"] },
+  {
+    action: "context.list",
+    fields: ["limit", "project"],
+    required: [],
+  },
+  { action: "context.fork", fields: ["target"], required: ["target"] },
 ];
 // Legacy MCP schema compatibility (FIX-D/H1) — the defined rule:
 // Wire acceptance need not equal domain acceptance: the wire may be
@@ -155,7 +256,7 @@ function transportShape(def: CommandDef, spec: Transport) {
     check(f === "op" || Object.hasOwn(accepted, f), "transport field drift");
     const required = spec.required.includes(f);
     let s: z.ZodType<string> =
-      f === "state"
+      f === "state" && spec.action === "listen"
         ? z.enum(["on", "off"])
         : spec.trim?.includes(f)
           ? z.string().trim()
