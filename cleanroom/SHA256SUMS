@@ -131,7 +131,7 @@ a58140cf92371baa24d1bd969214caec1809003981157d7e42ff46df982f4f8f  ./sdk/command.
 6d047f35eeabcb7694e98f77b3237af3b73b1d36e15926bb184d9768e291b85e  ./sdk/hook.schema.json
 9620ddfb4525ff9e12f3e88e7fb9ef9838092d07776fbfa9d8bedf329707e7cb  ./sdk/manifest.schema.json
 1c2308b0580aeeb7068422a787324301dde14d76e0ce58e697cbc6c77bb808ae  ./sdk/reply.schema.json
-0c71e8bcd407d44cdd9fea9de351a6783a9b882c15dd49dec2db11055fcb9716  ./src/builtin/context.ts
+3bd633dff481a7a983900bfb3ba163e6ce38c23b1c3955009daff1f1c11a9aa6  ./src/builtin/context.ts
 ded96df7103459f9bbb400b3ef724b597fca38259403bee8f6fc5933d2803c7f  ./src/builtin/leader.ts
 1f552861b5204b435d40997d37c44b5847471db4e9b6bfdc36153f044becadbb  ./src/builtin/messaging.ts
 fc9f06c77a86b5d7750325ed813b904757f1edd6a93c359927bd8f780722f83d  ./src/builtin/model.ts
@@ -152,9 +152,10 @@ df2aa03a7923715f7eaf56fdadfe7c44f5318fa281f65a17c992e77c4c76db48  ./src/ext/even
 ac12595853b06436670d69b75459273d713060b675de6e7a5f222bc55b31d3e0  ./src/identity.ts
 08022993ff6a64b7eb2fe3df794e2fe6008fd1743cf8a4ef688c0c1d3fc69707  ./src/mcp.ts
 b7ba2d4d9b3c55579eb91af66a1fc43725f48d69ebb113747e9922da726c21ac  ./src/observation.ts
+2f84aeffdf4dea5f050495378a9023f34423d22b037d1e0592455bfea8a0bd35  ./src/pack.ts
 fa5e8cccc12b56efec73b3ce1054eca162eceda7a1c73b5a0af0aff8cda1b285  ./src/registry.ts
-2d0529433009edcaf660a6569eec43cd8897b2c83b7071ce42c2a33e19cb8510  ./src/service.ts
-14ae6919638198e1e1b4aa3fa96c0c29b720edd6c23b03ca6b32547232f6fb8b  ./src/storage.ts
+e17a477915342e2de4a1310403130b7ca02e0b607da9f88e707e45544e36ae4c  ./src/service.ts
+400b01686032feb5adfaa50083caf60bcfd09e28f576184a856f9333ad59f8a2  ./src/storage.ts
 5dc93bd4c75d05911a2f564aa4ea9c2f7d94fdadb6d3f026f94fa0275fdc0dab  ./src/views/dump.ts
 9cab4bf5f8d1759572ec7187f3876562242f8d598f6e460a0d3ff79af4e5db37  ./src/views/render.ts
 31159fd80d7175ef004abab54a82d81f6f4cb3e33cd3e6c3b02c3caac261f7ac  ./src/wire.ts
@@ -181,7 +182,7 @@ f91475cf5a2b92dad20145b51fcaba7950ec8dc25e7e5dbb4c752aca881fc45f  ./tests/ext-di
 900409533ff9a66226a09abe8f5f79f82722f25863f64864e45d853aa79ae0f2  ./tests/ext-freeze53.test.ts
 229093b12608beb12a7ca0adddf065e94b5eb889b18b18bce2a714c9be860b66  ./tests/ext-frontdoor.test.ts
 617da61bd0a47db32905e29dcd1aafb27cfacd7a117521dc7b033ccb920d1128  ./tests/ext-load.test.ts
-1eaf5f96883c280bd1a07396ab5d2a5bee1ad36e278d9429898ae2b13e4551bd  ./tests/ext-packs.test.ts
+4829522f11b81340497720258f261627a145dc2710093d0e2444cc5bf5b942f1  ./tests/ext-packs.test.ts
 8e8cf0c55513fb58edd64c0f70f218a112ca5bb2e4bac0963909c213f2d137f6  ./tests/ext-usage.test.ts
 788284697c1d9fb5b18079155aa6a6e3d70f19c572d912972e57baf99d250ad1  ./tests/extensions.test.ts
 d6303d21b3912000fc064a800f17a784c47d64c941687ba31103c52f2fdd4994  ./tests/fixtures/context/extension.json
