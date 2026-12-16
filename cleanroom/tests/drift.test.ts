@@ -38,6 +38,31 @@ test("hub drift copy/restore round-trips the ring", () => {
   assert.deepEqual(h.driftCopy("g"), [true]);
 });
 
+test("drift ring survives viewer lapse, clears on rebind and hold trip", () => {
+  const h = new Hub();
+  h.grant("g-lapse", "prof");
+  h.request("g-lapse", "viewer", 1000);
+  for (let i = 0; i < 49; i++)
+    assert.equal(h.drift("g-lapse", true), false);
+  h.expire(5000); // viewer lapse revokes the lease-scoped source
+  assert.equal(h.sources.get("g-lapse"), undefined);
+  h.grant("g-lapse", "prof"); // regrant same grant/profile keeps ring
+  assert.equal(h.driftCopy("g-lapse")?.length, 49);
+  assert.equal(h.drift("g-lapse", true), true); // 50th sample trips
+
+  h.grant("g-rebind", "p1");
+  for (let i = 0; i < 10; i++) h.drift("g-rebind", true);
+  h.grant("g-rebind", "p2"); // profile change in grant clears
+  assert.deepEqual(h.driftCopy("g-rebind"), []);
+
+  h.grant("g-hold", "p1");
+  for (let i = 0; i < 49; i++)
+    assert.equal(h.drift("g-hold", true), false);
+  assert.equal(h.drift("g-hold", true), true); // hold-trip clears
+  assert.deepEqual(h.driftCopy("g-hold"), []);
+  assert.equal(h.drift("g-hold", false), false); // fresh ring, no trip
+});
+
 const EVENTS = [{ kind: "excerpt", text: "drift probe" }];
 const BYTES = Buffer.byteLength(JSON.stringify(EVENTS), "utf8");
 const nap = (ms: number) =>
@@ -134,8 +159,10 @@ test("publish drift: trip clears source, held refuses, rebind reverts", async (t
   // one matching stats sample (sample 1, no drift)
   assert.deepEqual(pub({ events: 1, bytes: BYTES }), { accepted: true });
   // 48 mismatches: samples 2..49, below the 50 floor, all accepted
-  for (let i = 0; i < 48; i++)
+  for (let i = 0; i < 48; i++) {
     assert.equal(pub({ events: 99 })["accepted"], true);
+    if (i === 23) nap(4000); // viewer lease lapses mid-loop; ring survives
+  }
   // 49th mismatch = sample 50, 49/50 > 1% -> trip, pre-put refusal
   assert.deepEqual(pub({ events: 99 }), {
     accepted: false,
@@ -251,7 +278,8 @@ function driftFixture(key: string) {
     src().ticket = t;
     src().last = performance.now() - ageMs;
   };
-  return { p, publish, src, ticket };
+  const ring = () => hub.driftCopy(key) ?? [];
+  return { p, publish, src, ticket, ring };
 }
 const badBody = (t: string) => ({
   ticket: t,
@@ -263,7 +291,7 @@ test("expired-ticket publish is refused uncounted (tier2#2)", () => {
   const f = driftFixture("g-expired");
   f.ticket("t1", 2000);
   assert.throws(() => f.publish(badBody("t1")), /stale content ticket/);
-  assert.equal(f.src().drift.length, 0);
+  assert.equal(f.ring().length, 0);
   assert.equal(f.p.hold, false);
 });
 
@@ -271,9 +299,9 @@ test("duplicate-ticket publish is refused uncounted (tier2#2)", () => {
   const f = driftFixture("g-dup");
   f.ticket("t2");
   assert.deepEqual(f.publish(badBody("t2")), { accepted: true });
-  assert.deepEqual(f.src().drift, [true]);
+  assert.deepEqual(f.ring(), [true]);
   assert.throws(() => f.publish(badBody("t2")), /stale content ticket/);
-  assert.deepEqual(f.src().drift, [true]);
+  assert.deepEqual(f.ring(), [true]);
 });
 
 test("invalid-events publish is refused uncounted, ticket preserved (tier2#2)", () => {
@@ -288,7 +316,7 @@ test("invalid-events publish is refused uncounted, ticket preserved (tier2#2)", 
       }),
     /kind/,
   );
-  assert.equal(f.src().drift.length, 0);
+  assert.equal(f.ring().length, 0);
   assert.equal(f.src().ticket, "t3");
   assert.equal(f.p.hold, false);
 });
@@ -299,13 +327,13 @@ test("ring counts only valid samples toward hold (tier2#2)", () => {
     f.ticket("v" + i);
     assert.deepEqual(f.publish(badBody("v" + i)), { accepted: true });
   }
-  assert.equal(f.src().drift.length, 49);
+  assert.equal(f.ring().length, 49);
   assert.equal(f.p.hold, false);
   // An expired 50th bad sample must not trip the hold.
   f.ticket("vx", 2000);
   assert.throws(() => f.publish(badBody("vx")), /stale content ticket/);
   assert.equal(f.p.hold, false);
-  assert.equal(f.src().drift.length, 49);
+  assert.equal(f.ring().length, 49);
   // The 50th VALID bad sample trips it.
   f.ticket("v50");
   assert.deepEqual(f.publish(badBody("v50")), {
