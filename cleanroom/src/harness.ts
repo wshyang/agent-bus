@@ -322,11 +322,13 @@ export function checkHarnessVersion(
 export type GrantBinding = {
   stamp: string;
   cursor: number;
+  observedBy: "daemon";
 };
 
 const grantBindingSchema = z.strictObject({
   stamp: z.string().min(1).max(128),
   cursor: z.int().nonnegative(),
+  observedBy: z.literal("daemon"),
 });
 
 export function readGrantBinding(
@@ -349,10 +351,19 @@ export function writeGrantBinding(
   if (rawMap && typeof rawMap === "object" && !Array.isArray(rawMap)) {
     for (const [k, v] of Object.entries(rawMap)) {
       const p = grantBindingSchema.safeParse(v);
-      if (p.success) next[k] = { stamp: p.data.stamp, cursor: p.data.cursor };
+      if (p.success)
+        next[k] = {
+          stamp: p.data.stamp,
+          cursor: p.data.cursor,
+          observedBy: p.data.observedBy,
+        };
     }
   }
-  next[grant] = { stamp: binding.stamp, cursor: binding.cursor };
+  next[grant] = {
+    stamp: binding.stamp,
+    cursor: binding.cursor,
+    observedBy: binding.observedBy,
+  };
   s.ext["harnessGrants"] = next;
 }
 
@@ -363,7 +374,12 @@ export function deleteGrantBinding(s: State, grant: string): void {
   for (const [k, v] of Object.entries(rawMap)) {
     if (k === grant) continue;
     const p = grantBindingSchema.safeParse(v);
-    if (p.success) next[k] = { stamp: p.data.stamp, cursor: p.data.cursor };
+    if (p.success)
+      next[k] = {
+        stamp: p.data.stamp,
+        cursor: p.data.cursor,
+        observedBy: p.data.observedBy,
+      };
   }
   s.ext["harnessGrants"] = next;
 }

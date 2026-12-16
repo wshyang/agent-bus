@@ -16,7 +16,8 @@ function fileStamp(s: Stats): string {
   if (
     !s.isFile() ||
     s.nlink !== 1 ||
-    (process.platform !== "win32" && s.uid !== process.getuid?.())
+    (process.platform !== "win32" &&
+      (s.uid !== process.getuid?.() || (s.mode & 0o022) !== 0))
   )
     throw Error("invalid source handle");
   return [s.dev, s.ino, s.birthtimeMs].join(":");

@@ -65,7 +65,8 @@ function stamp(s: Stats) {
   if (
     !s.isFile() ||
     s.nlink !== 1 ||
-    (process.platform !== "win32" && s.uid !== process.getuid?.())
+    (process.platform !== "win32" &&
+      (s.uid !== process.getuid?.() || (s.mode & 0o022) !== 0))
   )
     throw Error();
   return [s.dev, s.ino, s.birthtimeMs].join(":");

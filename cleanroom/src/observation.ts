@@ -42,6 +42,7 @@ export function discardObservation(c: Context) {
 function observeAttachFile(sourcePath: string): {
   stamp: string;
   cursor: number;
+  observedBy: "daemon";
 } {
   let real = "";
   try {
@@ -58,12 +59,16 @@ function observeAttachFile(sourcePath: string): {
     );
     const st = fstatSync(fd);
     check(
-      st.isFile() && st.nlink === 1 && uidOk(st.uid),
-      "source handle must be an owner-only regular file",
+      st.isFile() &&
+        st.nlink === 1 &&
+        uidOk(st.uid) &&
+        (process.platform === "win32" || (st.mode & 0o022) === 0),
+      "source handle must be an owner-controlled regular file (no group/other write)",
     );
     return {
       stamp: [st.dev, st.ino, st.birthtimeMs].join(":"),
       cursor: st.size,
+      observedBy: "daemon",
     };
   } finally {
     if (fd >= 0) closeSync(fd);
@@ -140,7 +145,9 @@ export function observe(
     const bare = synthetic ? src.slice("synthetic.".length) : src;
     check(bare.startsWith(hostPrefix + "-"), "source mismatch");
     let promoted: string | undefined;
-    let observedAttach: { stamp: string; cursor: number } | undefined;
+    let observedAttach:
+      | { stamp: string; cursor: number; observedBy: "daemon" }
+      | undefined;
     if (isHarnessHost(hostPrefix) && !synthetic) {
       check(harnessEnabled(hostPrefix), "harness extension disabled");
       if (promoteVersion !== undefined) {
@@ -293,6 +300,7 @@ export function observe(
         writeGrantBinding(s, p.grant, {
           stamp: binding.stamp,
           cursor: q.nextCursor,
+          observedBy: "daemon",
         });
     }
     const events = hub.parseEvents(q.events);

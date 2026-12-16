@@ -27,6 +27,7 @@ import {
   harnessStatusSummary,
   isVerifiedVersion,
   promoteHarness,
+  readGrantBinding,
   readHarnessState,
   revertHarness,
 } from "../src/harness.ts";
@@ -220,6 +221,29 @@ test("6.2 & 6.6 independent gating, unverified-version refusal, missing managed 
         [],
       ),
     /harness at hold: agy/,
+  );
+
+  // Legacy pre-upgrade grant bindings lacking observedBy: "daemon" MUST be retired
+  s.ext["harnessGrants"] = { "legacy-g1": { stamp: "1:2:3", cursor: 0 } };
+  assert.equal(readGrantBinding(s, "legacy-g1"), null);
+
+  // Group-writable source file MUST be refused at attach
+  const writableFile = join(tmpAttachDir, "writable.jsonl");
+  writeFileSync(writableFile, "", { mode: 0o600 });
+  chmodSync(writableFile, 0o620);
+  assert.throws(
+    () =>
+      observe(
+        makeCtx({
+          session: "pi:one",
+          project: "lab",
+          state: "on",
+          source: `pi-v3@1.10.0#${writableFile}`,
+        }),
+        "root",
+        [],
+      ),
+    /no group\/other write/,
   );
 
   // Unverified version while at canary drops host to hold and revokes grants
@@ -713,6 +737,16 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   );
   assert.notEqual(rDecoy.status, 0);
   assert.match(rDecoy.stderr, /source handle does not match operator-approved grant/);
+
+  // 1a-ii) Source made group-writable after attach MUST be refused by bridge read!
+  chmodSync(piFile, 0o660);
+  const rWritable = spawnSync(
+    process.execPath,
+    [extBin, "bridge", join(stageDir, piSha), piSha, M.root, M.dir + "/adp", piFile],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  chmodSync(piFile, 0o600);
+  assert.notEqual(rWritable.status, 0);
 
   // 1b) Unterminated non-LF JSON object MUST NOT display before trailing \n!
   const liveLine = JSON.stringify({
