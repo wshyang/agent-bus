@@ -29,6 +29,7 @@ export async function host(
     const decode = factory(hello["session"].slice(harness.length + 1));
     if (x["real"] === true) {
       const events = [];
+      const flags: boolean[] = [];
       let unknown = 0;
       let crash = false;
       let privacyFail = false;
@@ -37,27 +38,35 @@ export async function host(
       for (const v of x["records"]) {
         try {
           const evs = decode(v);
-          if (evs.some((e) => e.kind === "gap" || e.kind === "unavailable"))
-            unknown++;
+          const isUnknown = evs.some(
+            (e) => e.kind === "gap" || e.kind === "unavailable",
+          );
+          flags.push(isUnknown);
+          if (isUnknown) unknown++;
           for (const e of evs) {
             if (e.kind === "excerpt" && leakRe.test(e.text)) privacyFail = true;
             events.push(e);
           }
         } catch {
           crash = true;
+          flags.push(true);
         }
       }
+      // Never forward suspect excerpts across supervisor IPC on privacy
+      // failure or crash: emit a content-free failure report instead.
+      const outEvents = privacyFail || crash ? [] : events;
       const stats: Record<string, unknown> = {
-        events: events.length,
-        bytes: Buffer.byteLength(JSON.stringify(events)),
+        events: outEvents.length,
+        bytes: Buffer.byteLength(JSON.stringify(outEvents)),
         records: x["records"].length,
         unknown,
+        flags,
       };
       if (crash) stats["crash"] = true;
       if (privacyFail) stats["privacyFail"] = true;
       const body: Record<string, unknown> = {
         ticket: x["ticket"],
-        events,
+        events: outEvents,
         stats,
       };
       if (typeof x["version"] === "string") body["version"] = x["version"];

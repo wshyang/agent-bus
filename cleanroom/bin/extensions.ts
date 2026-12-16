@@ -228,11 +228,11 @@ async function main() {
           ticket: name.parse(demand.data["ticket"]),
           profile: demand.data["profile"],
         };
-      if (
-        !String(demand.data["profile"]).startsWith(
-          "synthetic." + m.name + "-",
-        )
-      )
+      const prof = String(demand.data["profile"] ?? "");
+      const okProf =
+        prof.startsWith("synthetic." + m.name + "-") ||
+        (prof.startsWith(m.name + "-") && m.name !== "agy");
+      if (!okProf)
         return { ticket: null, profile: demand.data["profile"] };
     }
     return { ticket: null, profile: null };
@@ -244,6 +244,9 @@ async function main() {
       (await frames.next()).value === JSON.stringify(h),
       "private handshake failed",
     );
+    let realSampleTicket = "";
+    let realSampleVersion = "";
+    let realSamplePublished = false;
     if (web) {
       const frame = z
         .strictObject({
@@ -287,8 +290,17 @@ async function main() {
       const isSynth = prof.startsWith("synthetic." + m.name + "-");
       const isReal = prof.startsWith(m.name + "-") && m.name !== "agy";
       check(isSynth || isReal, "active synthetic or canary grant required");
+      if (isReal)
+        check(
+          Boolean(preset && preset.trim().length > 0),
+          "real-source sample requires host version",
+        );
       const ticket = first.ticket;
       check(ticket, "demand returned no ticket");
+      if (isReal) {
+        realSampleTicket = ticket;
+        realSampleVersion = preset ?? "";
+      }
       const records = z
         .unknown()
         .array()
@@ -360,7 +372,7 @@ async function main() {
           },
         });
       }
-      if (web) {
+        if (web) {
         send(r);
         continue;
       }
@@ -368,9 +380,24 @@ async function main() {
         !r.code,
         "operation failed: " + String(r.data["error"] ?? r.code),
       );
+      if (realSampleTicket) realSamplePublished = true;
       const data = JSON.stringify(r.data);
       check(bytes(data) <= 8191, "result exceeds native limit");
       return write(r.data);
+    }
+    if (realSampleTicket && !realSamplePublished) {
+      await rpc(c, {
+        action: "publish",
+        op: id(),
+        args: {
+          body: JSON.stringify({
+            ticket: realSampleTicket,
+            events: [],
+            version: realSampleVersion,
+            stats: { events: 0, bytes: 2, records: 0, unknown: 0, crash: true },
+          }),
+        },
+      });
     }
     return fail("adapter detached");
   } finally {

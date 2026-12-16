@@ -21,6 +21,14 @@ export function commitObservation(c: Context) {
 export function discardObservation(c: Context) {
   deferredEffects.delete(c);
 }
+function realGrantActive(s: Context["s"], p: { id: string; source: string; grant: string }): boolean {
+  if (!p.source || !p.grant) return false;
+  if (p.source.startsWith("synthetic.")) return true;
+  const host = p.id.split(":")[0] ?? "";
+  if (!isHarnessHost(host) || host === "agy") return false;
+  if (!harnessEnabled(host)) return false;
+  return readHarnessState(s)[host].rollout === "canary";
+}
 export function observe(
   c: Context,
   root: string,
@@ -102,8 +110,13 @@ export function observe(
   if (cmd.action === "demand" || cmd.action === "publish") {
     const p = required(c);
     check(who.kind === "adapter" && p.adapter === who.generation);
-    if (cmd.action === "demand")
+    if (cmd.action === "demand") {
+      if (!realGrantActive(s, p)) {
+        if (p.grant) hub.revoke(p.grant);
+        return { ticket: null, profile: null };
+      }
       return { ticket: hub.reserve(p.grant, now), profile: p.source || null };
+    }
     const q = z
       .strictObject({
         ticket: name,
@@ -115,6 +128,7 @@ export function observe(
             bytes: z.int().nonnegative().optional(),
             records: z.int().nonnegative().max(1000).optional(),
             unknown: z.int().nonnegative().max(1000).optional(),
+            flags: z.boolean().array().max(1000).optional(),
             crash: z.boolean().optional(),
             privacyFail: z.boolean().optional(),
           })
@@ -124,29 +138,17 @@ export function observe(
     // 4.4c held peers refuse fail-closed pre-put (no throw: the
     // refusal must persist with the snapshot in the write txn).
     if (p.hold) return { accepted: false, hold: true, error: "drift hold" };
+    // 6.2 fence existing real grants if builtin disabled or host at hold.
+    check(realGrantActive(s, p), "harness extension disabled or at hold");
     // tier2#2: validate BEFORE drift accounting — a current unused
-    // ticket and schema-valid events — so expired/duplicate tickets
-    // and invalid samples never advance the durable hold ring. The
-    // ring sample is rolled back if the write itself fails.
+    // ticket — so expired/duplicate tickets never advance the hold ring.
     hub.checkTicket(p.grant, q.ticket, now);
-    const events = hub.parseEvents(q.events);
     const hostPrefix = p.id.split(":")[0] ?? "";
     const isReal = !p.source.startsWith("synthetic.") && isHarnessHost(hostPrefix);
-    // 6.2 real-source runtime checks: unverified version, decoder crash,
-    // and privacy failure immediately drop the host to hold with audit.
+    // 6.2 real-source runtime checks: require observed version + stats on
+    // every real publish; check crash/privacyFail BEFORE parseEvents so
+    // content-free failure reports reliably retire the grant with audit.
     if (isReal && isHarnessHost(hostPrefix)) {
-      if (q.version !== undefined) {
-        const verOut = checkHarnessVersion(s, hostPrefix, q.version, at);
-        if (verOut.reverted) {
-          const grant = p.grant;
-          queue(() => {
-            hub.expire(now);
-            if (grant) hub.revoke(grant);
-            for (const g of verOut.revokedGrants) hub.revoke(g);
-          });
-          return { accepted: false, hold: true, error: "unverified version" };
-        }
-      }
       if (q.stats?.crash === true || q.stats?.privacyFail === true) {
         const reason =
           q.stats.crash === true ? "decoder_crash" : "privacy_failure";
@@ -163,7 +165,32 @@ export function observe(
           error: reason === "decoder_crash" ? "decoder crash" : "privacy failure",
         };
       }
+      if (q.version === undefined || q.stats === undefined) {
+        const grant = p.grant;
+        const revOut = revertHarness(s, hostPrefix, "unverified_version", at);
+        queue(() => {
+          hub.expire(now);
+          if (grant) hub.revoke(grant);
+          for (const g of revOut.revokedGrants) hub.revoke(g);
+        });
+        return {
+          accepted: false,
+          hold: true,
+          error: "missing real-source version or stats",
+        };
+      }
+      const verOut = checkHarnessVersion(s, hostPrefix, q.version, at);
+      if (verOut.reverted) {
+        const grant = p.grant;
+        queue(() => {
+          hub.expire(now);
+          if (grant) hub.revoke(grant);
+          for (const g of verOut.revokedGrants) hub.revoke(g);
+        });
+        return { accepted: false, hold: true, error: "unverified version" };
+      }
     }
+    const events = hub.parseEvents(q.events);
     if (q.stats) {
       const len = Array.isArray(q.events) ? q.events.length : -1,
         size = bytes(JSON.stringify(q.events) ?? ""),
@@ -171,7 +198,9 @@ export function observe(
           (q.stats.events !== undefined && q.stats.events !== len) ||
           (q.stats.bytes !== undefined && q.stats.bytes !== size);
       const flags: boolean[] = [];
-      if (
+      if (isReal && q.stats.flags && q.stats.flags.length > 0) {
+        flags.push(...q.stats.flags);
+      } else if (
         isReal &&
         q.stats.records !== undefined &&
         q.stats.records > 0
@@ -361,7 +390,7 @@ export function observe(
       cleanup: "unknown",
     }));
   const followed = peers.find(
-    (p) => p.inc === a["follow"] && p.source && p.grant && live(p, at),
+    (p) => p.inc === a["follow"] && realGrantActive(s, p) && live(p, at),
   );
   for (const [k, x] of hub.sources)
     if (x.viewer === who.generation && k !== followed?.grant) hub.release(k);

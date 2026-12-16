@@ -590,7 +590,7 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   // Request view projection to open a Follow lease for pi:p
   M.call("view", "projection", "--follow", pInc);
 
-  // 1) Verified version 1.10.0 through REAL installed supervisor -> ACCEPTED
+  // 0) Unversioned real-source sample MUST fail closed (never accepted or projected)
   const piArgs = [
     extBin,
     "sample",
@@ -611,6 +611,17 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
       },
     },
   ]);
+  const rNoVer = spawnSync(process.execPath, piArgs, {
+    input: goodBatch + "\n",
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.notEqual(rNoVer.status, 0);
+  assert.match(rNoVer.stderr, /real-source sample requires host version/);
+
+  // 1) Verified version 1.10.0 through REAL installed supervisor -> ACCEPTED
+  await new Promise((r) => setTimeout(r, 1100));
+  M.call("view", "projection", "--follow", pInc);
   const rGood = spawnSync(process.execPath, [...piArgs, "1.10.0"], {
     input: goodBatch + "\n",
     encoding: "utf8",
@@ -669,4 +680,36 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   const piAfterDrift = hsAfterDrift.find((h) => h["host"] === "pi");
   assert.equal(piAfterDrift?.["rollout"], "hold");
   assert.equal(piAfterDrift?.["revertedReason"], "drift");
+
+  // 4) Re-promote pi, then stop daemon and restart with -builtin:harness-pi:
+  // existing real grant MUST be fenced on projection/demand/publish!
+  M.call(
+    "op",
+    "content",
+    "pi:p",
+    "--project",
+    "lab",
+    "--state",
+    "on",
+    "--source",
+    "pi-v3@1.10.0",
+  );
+  d.kill();
+  await new Promise((r) => d.once("close", r));
+  const disabledHome = freshHome(["-builtin:harness-pi"]);
+  const { spawn } = await import("node:child_process");
+  const d2 = spawn(process.execPath, M.args("op", "daemon", "start"), {
+    env: { ...process.env, AGENT_BUS_TS_HOME: disabledHome },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => d2.kill());
+  await ready(d2);
+  const projDisabled = M.call("view", "projection", "--follow", pInc);
+  assert.equal(projDisabled["content"], "unavailable");
+  const stDisabled = M.call("p", "status");
+  const hsDisabled = stDisabled["harnesses"];
+  assert.ok(Array.isArray(hsDisabled));
+  const piDisabled = hsDisabled.find((h) => h["host"] === "pi");
+  assert.equal(piDisabled?.["enabled"], false);
+  assert.equal(piDisabled?.["rollout"], "hold");
 });
