@@ -154,7 +154,7 @@ ac12595853b06436670d69b75459273d713060b675de6e7a5f222bc55b31d3e0  ./src/identity
 b7ba2d4d9b3c55579eb91af66a1fc43725f48d69ebb113747e9922da726c21ac  ./src/observation.ts
 fa5e8cccc12b56efec73b3ce1054eca162eceda7a1c73b5a0af0aff8cda1b285  ./src/registry.ts
 2d0529433009edcaf660a6569eec43cd8897b2c83b7071ce42c2a33e19cb8510  ./src/service.ts
-ef85bd6dc1853d3cc8274a4ecfff7dc1b95a80c41ab2b422dd91e7870e555743  ./src/storage.ts
+14ae6919638198e1e1b4aa3fa96c0c29b720edd6c23b03ca6b32547232f6fb8b  ./src/storage.ts
 5dc93bd4c75d05911a2f564aa4ea9c2f7d94fdadb6d3f026f94fa0275fdc0dab  ./src/views/dump.ts
 9cab4bf5f8d1759572ec7187f3876562242f8d598f6e460a0d3ff79af4e5db37  ./src/views/render.ts
 31159fd80d7175ef004abab54a82d81f6f4cb3e33cd3e6c3b02c3caac261f7ac  ./src/wire.ts
@@ -254,7 +254,7 @@ a6189877854ccfa11afdc65cf2ebc6ed25acb493619c953f1e855f21047bd670  ./tests/releas
 a4a5325e7b688c742f495a3a88d6e258abd38157b49ee631f54a3a0efab4929d  ./tests/root.test.ts
 7d92262f4bcf63a35b1527f42a6d2279554d10e63e01f2847b35fc7cdc72afa6  ./tests/single-access.test.ts
 06df3940d4f6b1ff0ed89b8dc26d15423abff9c7dc2a1a442c242f4d082401d4  ./tests/snapshot-proto.test.ts
-ec36a1867208629d3a2ea64a87f4606279a3b18624d755826492dc92655220e8  ./tests/storage.test.ts
+88e829e712da65a8d303524cd9a344270b62d01c7dd710c70d0b6d034a5428b7  ./tests/storage.test.ts
 870236cbbb7abfd910ec81582ae40c31fba782ea9ef6d3c7b83e921ef0347eea  ./tests/util.ts
 fe582db446886e26efac55f346f4a7a2c45b784c89d46ec839eed3cc3fe27ebc  ./tests/wait.test.ts
 74b23a3c9f1b55ef114b0b5c143d989b64dd0cc36e97001921192a20b8d2dda3  ./tests/web.test.ts

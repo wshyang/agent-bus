@@ -149,8 +149,12 @@ function lock(p: string, wait: boolean) {
   validate(p);
   return dirLock(p, wait);
 }
-function files(p: string) {
-  for (const f of readdirSync(p)) {
+// SQLite removes -wal/-shm/-journal on last close; marker.new is a publish
+// transient. A readdir entry for one may vanish before its stat: skip only
+// that ENOENT, never a missing store or marker.
+const transient = new Set(["store-wal", "store-shm", "store-journal", "marker.new"]);
+export function files(p: string, scan: (p: string) => string[] = readdirSync) {
+  for (const f of scan(p)) {
     check(
       /^(marker(\.new)?|store(\-wal|\-shm|\-journal)?|bus\.sock|hints|artifacts|context-packs)$/.test(
         f,
@@ -193,10 +197,21 @@ function files(p: string) {
       validate(path);
       continue;
     }
-    check(
-      modeOk(file(path, Number.MAX_SAFE_INTEGER).mode),
-      "private data required",
-    );
+    try {
+      check(
+        modeOk(file(path, Number.MAX_SAFE_INTEGER).mode),
+        "private data required",
+      );
+    } catch (e) {
+      if (
+        transient.has(f) &&
+        e instanceof Error &&
+        "code" in e &&
+        e.code === "ENOENT"
+      )
+        continue;
+      throw e;
+    }
   }
 }
 function connect(m: Marker, create = false) {

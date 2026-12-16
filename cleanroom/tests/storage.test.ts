@@ -2,7 +2,20 @@ import test from "node:test";
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { cli, temp, lab, val } from "./util.ts";
-import { open, transaction } from "../src/storage.ts";
+import { files, open, transaction } from "../src/storage.ts";
+test("files() tolerates vanished SQLite transients, not missing store/marker", () => {
+  const d = temp();
+  for (const f of ["store-wal", "store-shm", "store-journal", "marker.new"])
+    assert.doesNotThrow(() => files(d, () => [f]));
+  for (const f of ["store", "marker"])
+    assert.throws(
+      () => files(d, () => [f]),
+      (e: unknown) =>
+        e instanceof Error &&
+        "code" in e &&
+        e.code === "ENOENT",
+    );
+});
 test("nested SQL rollback includes hints", () => {
   const { root, init } = lab(),
     store = open(root, val(init, "root"), false),
