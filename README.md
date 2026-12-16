@@ -91,6 +91,7 @@ agent-bus block add claude:<sid> --reason "past this point, read-only"
 agent-bus block list
 agent-bus allowlist set @orchestrator --mode reject   # or --mode mute (stored low, no wake)
 agent-bus trust deny --from <sender> --block          # deny + block in one step
+# Peer trust: Pi prompts per sender (Allow once / Decline), sends trusted mail through; headless leaves prompting mail queued
 
 # Optional sidecar daemon (schema v9): periodic reaping, stall nudges, worker-health probes
 agent-bus daemon start   # human terminal only; bus stays fully serverless when off
