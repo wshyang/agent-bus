@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import { DatabaseSync } from "node:sqlite";
 import { readScoped } from "../src/common.ts";
-import { ended, lab, ready } from "./util.ts";
+import { ended, lab, ready, recordInvocation } from "./util.ts";
 
 type Lab = ReturnType<typeof lab>;
 
@@ -812,3 +812,187 @@ test("rejected pack create leaves no orphan in final store", async () => {
 function baseOf(root: string): string {
   return join(root, "context-packs");
 }
+
+// sol-HIGH1: final pack rename/verify must complete before the
+// receipt + project row commit. A synthetic rename failure rolls
+// back with no receipt and no final dir; a subsequent retry with the
+// same op succeeds, and replay uses the verified final pack. A
+// crash after rename but before commit leaves only a stale orphan
+// that a retry verifies and reuses.
+test("pack finalize failure rolls back receipt and retries (HIGH1)", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "extpack-high1-")));
+  chmodSync(home, 0o700);
+  const prev = process.env["AGENT_BUS_TS_HOME"];
+  process.env["AGENT_BUS_TS_HOME"] = home;
+  try {
+    const srcDir = join(home, "pack-sources");
+    mkdirSync(srcDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(srcDir, "note.md"), NOTE);
+    const summary = "High1Retry",
+      ref = sha(
+        JSON.stringify({
+          kind: "context.pack",
+          summary,
+          files: [
+            { hash: sha(NOTE), name: "note.md", size: NOTE.length },
+          ],
+        }),
+      );
+    const l = lab("standalone");
+    l.issue("a", "pi:x");
+    const db = new DatabaseSync(join(l.root, "store"));
+    const receipts = () =>
+      z
+        .object({ n: z.int() })
+        .parse(db.prepare("SELECT count(*) AS n FROM receipt").get()).n;
+    const before = receipts();
+    const args = [
+      "context",
+      "create",
+      "--files",
+      join(srcDir, "note.md"),
+      "--summary",
+      summary,
+      "--op",
+      "high1-retry",
+    ];
+    const failed = spawnSync(process.execPath, l.args("a", ...args), {
+      encoding: "utf8",
+      env: { ...process.env, AIR_TEST_PACK_RENAME_FAULT: "1" },
+    });
+    if (failed.stderr.includes("unsupported operation or disabled profile"))
+      recordInvocation(args, true);
+    assert.notEqual(failed.status, 0);
+    assert.equal(failed.stdout, "");
+    assert.equal(
+      z
+        .object({ error: z.string() })
+        .parse(JSON.parse(failed.stderr)).error,
+      "local service unavailable",
+    );
+    assert.equal(existsSync(join(baseOf(l.root), ref)), false);
+    assert.equal(receipts(), before, "failed finalize stored no receipt");
+    assert.deepEqual(
+      readdirSync(baseOf(l.root)).filter((n) => n.startsWith(".tmp-")),
+      [],
+    );
+
+    const retried = packOut.parse(l.call("a", ...args));
+    assert.equal(retried.id, ref);
+    assert.equal(existsSync(join(baseOf(l.root), ref)), true);
+    assert.equal(receipts(), before + 1);
+    assert.deepEqual(
+      showOut.parse(l.call("a", "context", "show", ref)).files,
+      [{ name: "note.md", size: NOTE.length, hash: sha(NOTE) }],
+    );
+    assert.equal(packOut.parse(l.call("a", ...args)).id, ref);
+    assert.equal(receipts(), before + 1, "replay reuses committed receipt");
+    db.close();
+
+    // A corrupt pre-existing content-addressed dir is rejected, not
+    // silently accepted as a dedupe hit; removing it lets retry work.
+    const corruptSummary = "High1Corrupt",
+      corruptRef = sha(
+        JSON.stringify({
+          kind: "context.pack",
+          summary: corruptSummary,
+          files: [
+            { hash: sha(NOTE), name: "note.md", size: NOTE.length },
+          ],
+        }),
+      );
+    mkdirSync(join(baseOf(l.root), corruptRef), { mode: 0o700 });
+    writeFileSync(join(baseOf(l.root), corruptRef, "note.md"), "wrong", {
+      mode: 0o400,
+    });
+    const bad = spawnSync(
+      process.execPath,
+      l.args(
+        "a",
+        "context",
+        "create",
+        "--files",
+        join(srcDir, "note.md"),
+        "--summary",
+        corruptSummary,
+        "--op",
+        "high1-corrupt",
+      ),
+      { encoding: "utf8" },
+    );
+    assert.notEqual(bad.status, 0);
+    rmSync(join(baseOf(l.root), corruptRef), { recursive: true, force: true });
+    const fixed = packOut.parse(
+      l.call(
+        "a",
+        "context",
+        "create",
+        "--files",
+        join(srcDir, "note.md"),
+        "--summary",
+        corruptSummary,
+        "--op",
+        "high1-corrupt",
+      ),
+    );
+    assert.equal(fixed.id, corruptRef);
+  } finally {
+    if (prev === undefined) delete process.env["AGENT_BUS_TS_HOME"];
+    else process.env["AGENT_BUS_TS_HOME"] = prev;
+  }
+});
+
+test("pack crash after rename before commit leaves a reuseable orphan (HIGH1)", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "extpack-crash-")));
+  chmodSync(home, 0o700);
+  const prev = process.env["AGENT_BUS_TS_HOME"];
+  process.env["AGENT_BUS_TS_HOME"] = home;
+  try {
+    const srcDir = join(home, "pack-sources");
+    mkdirSync(srcDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(srcDir, "note.md"), NOTE);
+    const summary = "High1Crash",
+      ref = sha(
+        JSON.stringify({
+          kind: "context.pack",
+          summary,
+          files: [
+            { hash: sha(NOTE), name: "note.md", size: NOTE.length },
+          ],
+        }),
+      );
+    const l = lab("standalone");
+    l.issue("a", "pi:x");
+    const args = [
+      "context",
+      "create",
+      "--files",
+      join(srcDir, "note.md"),
+      "--summary",
+      summary,
+      "--op",
+      "high1-crash",
+    ];
+    const crashed = spawnSync(process.execPath, l.args("a", ...args), {
+      encoding: "utf8",
+      env: { ...process.env, AIR_TEST_FAULT: "pack-renamed" },
+    });
+    if ((crashed.stderr ?? "").includes("unsupported operation or disabled profile"))
+      recordInvocation(args, true);
+    assert.equal(crashed.signal, "SIGKILL");
+    assert.equal(existsSync(join(baseOf(l.root), ref)), true);
+    assert.deepEqual(
+      readdirSync(baseOf(l.root)).filter((n) => n.startsWith(".tmp-")),
+      [],
+    );
+    const retried = packOut.parse(l.call("a", ...args));
+    assert.equal(retried.id, ref);
+    assert.deepEqual(
+      showOut.parse(l.call("a", "context", "show", ref)).files,
+      [{ name: "note.md", size: NOTE.length, hash: sha(NOTE) }],
+    );
+  } finally {
+    if (prev === undefined) delete process.env["AGENT_BUS_TS_HOME"];
+    else process.env["AGENT_BUS_TS_HOME"] = prev;
+  }
+});

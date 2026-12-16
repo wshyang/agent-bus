@@ -4,17 +4,10 @@ import {
   mkdirSync,
   existsSync,
   appendFileSync,
-  closeSync,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readdirSync,
   renameSync,
-  rmSync,
   watch,
   type FSWatcher,
 } from "node:fs";
-import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import {
@@ -36,12 +29,13 @@ import {
   type Reply,
   type Data,
 } from "./common.ts";
+import { transaction, type Store } from "./storage.ts";
 import {
-  takePendingPublishes,
+  discardPendingPublishes,
+  finalizePendingPublishes,
+  reclaimStalePacks,
   transferPendingPublishes,
-  transaction,
-  type Store,
-} from "./storage.ts";
+} from "./pack.ts";
 import {
   identity,
   decode,
@@ -528,52 +522,6 @@ function flush({ db, m }: Store) {
     db.prepare("DELETE FROM hint WHERE seq=?").run(r.seq);
   }
 }
-// Tier2#6 helpers: fsync the parent dir of a finalized pack dest.
-function syncDirOf(dest: string): void {
-  try {
-    const fd = openSync(dirname(dest), "r");
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    // Best effort, same as the pack staging sync.
-  }
-}
-
-// Tier2#6 reclaim: remove age-gated final-store pack dirs that no
-// project row references (legacy pre-fix orphans, crash-between-
-// commit-and-rename residue). Age gate + committed-row scan make
-// deletion provably safe: a live pack's row commits before its
-// rename, and a fresh dir is never a candidate. Never blocks a
-// committed call.
-function reclaimStalePacks(store: Store): void {
-  try {
-    const base = join(store.rootDir, "context-packs");
-    const stale = readdirSync(base).filter(
-      (n) =>
-        /^[0-9a-f]{64}$/.test(n) &&
-        Date.now() - lstatSync(join(base, n)).mtimeMs >= 60000,
-    );
-    if (!stale.length) return;
-    const referenced = new Set<string>();
-    for (const row of z
-      .strictObject({ body: z.string() })
-      .array()
-      .parse(store.db.prepare("SELECT body FROM project").all()))
-      for (const r of decode(row.body).artifacts) {
-        referenced.add(r.id);
-        if (r.kind === "context.pointer") referenced.add(r.body);
-      }
-    for (const n of stale)
-      if (!referenced.has(n))
-        rmSync(join(base, n), { recursive: true, force: true });
-  } catch {
-    /* cleanup retries on a later publish */
-  }
-}
-
 // Tier2 slice B: internal-only confirm channel (standalone serviceWait
 // loop exit; managed wire commit after response handoff). Never derived
 // from request args: a crafted wait request carrying a "confirm" arg is
@@ -1010,27 +958,19 @@ export function service(
             hash(cmd.op),
           );
         });
+      // Tier2#6 HIGH1: finalize immutable pack bytes inside the
+      // writer transaction (rename + verify) before COMMIT; a
+      // failure rolls back the receipt/project row. Stale reclaim
+      // runs under the same write lock so it cannot race a publisher.
+      if (invokeCtx) {
+        const finalized = finalizePendingPublishes(invokeCtx, store.rootDir);
+        if (finalized) reclaimStalePacks(store);
+      }
       return output;
     };
     const data =
       write || waitConfirm ? transaction(db, invoke) : invoke();
-    // Tier2#6: staged pack publications (context.create --files)
-    // rename into the final store only after COMMIT; concurrent
-    // publishers (standalone processes) dedupe on the existing
-    // content-addressed dest. Rollback discards in the catch below.
-    if (invokeCtx) {
-      const staged = takePendingPublishes(invokeCtx);
-      for (const p of staged) {
-        try {
-          renameSync(p.tmp, p.dest);
-          syncDirOf(p.dest);
-        } catch {
-          if (existsSync(p.dest))
-            rmSync(p.tmp, { recursive: true, force: true });
-        }
-      }
-      if (staged.length) reclaimStalePacks(store);
-    }
+    if (invokeCtx) discardPendingPublishes(invokeCtx);
     if (changed) {
       fault("committed");
       try {
@@ -1044,13 +984,7 @@ export function service(
   } catch (e) {
     // Tier2#6: discard staged pack publications from the
     // rolled-back invoke — no orphan pack, no leaked .tmp dir.
-    if (invokeCtx)
-      for (const p of takePendingPublishes(invokeCtx))
-        try {
-          rmSync(p.tmp, { recursive: true, force: true });
-        } catch {
-          /* a later sweep retries */
-        }
+    if (invokeCtx) discardPendingPublishes(invokeCtx);
     // Task 2.4 (shape i'): a failed verified write rolled its
     // seen-touch back with the transaction. Re-persist only that
     // touch — fresh re-read inside its own transaction so concurrent

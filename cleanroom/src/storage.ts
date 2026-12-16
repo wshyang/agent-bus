@@ -368,37 +368,6 @@ export function open(p: string, root: string, managed: boolean) {
     throw e;
   }
 }
-// Tier2#6: pack publications staged inside a write transaction
-// (tmp dir written, final rename deferred). Keyed by the handler
-// context object, transferred to the service context at dispatch,
-// then finalized (rename) by service.ts only after COMMIT or
-// discarded (rm) on rollback — a rejected create never leaves an
-// orphan pack in the final content store.
-export interface PendingPublish {
-  readonly tmp: string;
-  readonly dest: string;
-}
-const pendingPublishes = new WeakMap<object, PendingPublish[]>();
-export function registerPendingPublish(
-  key: object,
-  entry: PendingPublish,
-): void {
-  const list = pendingPublishes.get(key);
-  if (list) list.push(entry);
-  else pendingPublishes.set(key, [entry]);
-}
-export function transferPendingPublishes(from: object, to: object): void {
-  const list = pendingPublishes.get(from);
-  if (!list?.length) return;
-  pendingPublishes.delete(from);
-  const cur = pendingPublishes.get(to);
-  pendingPublishes.set(to, cur ? [...cur, ...list] : list);
-}
-export function takePendingPublishes(key: object): PendingPublish[] {
-  const list = pendingPublishes.get(key) ?? [];
-  pendingPublishes.delete(key);
-  return list;
-}
 export type Store = ReturnType<typeof open>;
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {
   const nested = db.isTransaction;

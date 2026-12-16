@@ -6,10 +6,8 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
   realpathSync,
   renameSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -19,7 +17,6 @@ import {
   bounded,
   check,
   fail,
-  file,
   hash,
   modeOk,
   num,
@@ -28,7 +25,14 @@ import {
   type Data,
 } from "../common.ts";
 import type { CommandContext } from "../ext/api.ts";
-import { registerPendingPublish } from "../storage.ts";
+import {
+  PACK_MAX_BYTES,
+  PACK_MAX_FILES,
+  PACK_MAX_FILE_BYTES,
+  stagePack,
+  verifyPackDir,
+} from "../pack.ts";
+export { PACK_MAX_BYTES, PACK_MAX_FILES, PACK_MAX_FILE_BYTES } from "../pack.ts";
 
 type Ctx = CommandContext;
 import {
@@ -46,9 +50,6 @@ import {
 // published temp-then-rename before the store insert. Legacy
 // body rows keep hash(kind+"\n"+body) ids. No session gate, as
 // legacy.
-export const PACK_MAX_FILES = 16;
-export const PACK_MAX_FILE_BYTES = 1024 * 1024;
-export const PACK_MAX_BYTES = 8 * 1024 * 1024;
 
 const packFile = z.strictObject({
   name: z.string(),
@@ -343,75 +344,6 @@ function readSource(ctx: Ctx, src: string): SourceFile {
   return { name, bytes };
 }
 
-// Temp-then-rename publish (ticket 21 Q11): stale temp dirs are
-// swept before create; the destination is content-addressed, so
-// an existing dir is a dedupe hit and is kept as is.
-function publishPack(
-  ctx: Ctx,
-  idRef: string,
-  files: SourceFile[],
-): void {
-  const base = storeDir(requireRoot(ctx), "context-packs"),
-    dest = join(base, idRef);
-  // Age-gated sweep (5.9 residual): only stale temps are removed,
-  // so a concurrent publisher's live .tmp- dir is never deleted.
-  for (const n of readdirSync(base)) {
-    if (!n.startsWith(".tmp-")) continue;
-    try {
-      const p = join(base, n);
-      if (Date.now() - lstatSync(p).mtimeMs < 60000) continue;
-      rmSync(p, { recursive: true, force: true });
-    } catch {
-      // A later sweep retries; never block a create on cleanup.
-    }
-  }
-  if (existsSync(dest)) return;
-  const tmp = join(base, ".tmp-" + ctx.newId());
-  mkdirSync(tmp, { mode: 0o700 });
-  try {
-    for (const f of files)
-      writeFileSync(join(tmp, f.name), f.bytes, { mode: 0o400, flag: "wx" });
-    syncDir(tmp);
-    // Tier2#6: stage only. The final rename runs in service.ts
-    // after the write transaction commits (a concurrent publisher
-    // winning that rename is deduped there — the content-addressed
-    // dest is identical by construction); a rejected create
-    // discards this staged dir instead of orphaning the final store.
-    registerPendingPublish(ctx, { tmp, dest });
-  } catch (e) {
-    rmSync(tmp, { recursive: true, force: true });
-    throw e;
-  }
-  syncDir(base);
-}
-
-// Show-time re-verification (ticket 21 Q2): exact contents, modes,
-// sizes and hashes against the stored manifest.
-function verifyPack(ctx: Ctx, idRef: string, m: PackManifest): void {
-  check(ctx.root, "pack store unavailable");
-  const dir = join(ctx.root, "context-packs", idRef),
-    st = lstatSync(dir);
-  check(
-    st.isDirectory() && uidOk(st.uid) && modeOk(st.mode),
-    "unsafe pack dir",
-  );
-  const want = m.files.map((f) => f.name).sort();
-  check(
-    JSON.stringify(readdirSync(dir).sort()) === JSON.stringify(want),
-    "pack contents mismatch",
-  );
-  for (const f of m.files) {
-    const p = join(dir, f.name),
-      fst = file(p, PACK_MAX_FILE_BYTES);
-    check(
-      modeOk(fst.mode) &&
-        fst.size === f.size &&
-        hash(readScoped(p, PACK_MAX_FILE_BYTES).bytes) === f.hash,
-      "pack file digest mismatch",
-    );
-  }
-}
-
 export function parseManifest(row: ArtifactRow): PackManifest {
   return packManifest.parse(JSON.parse(row.body));
 }
@@ -523,7 +455,7 @@ export function context(
             files: files.map((f) => ({ hash: f.hash, name: f.name, size: f.size })),
           }),
         );
-        publishPack(ctx, ref, sources);
+        stagePack(ctx, requireRoot(ctx), ref, sources, files);
         const me = creatorOf(ctx),
           rows = artifactRows(ctx),
           old = rows.find((x) => x.id === ref);
@@ -584,7 +516,7 @@ export function context(
       check(x);
       if (x.kind === "context.pack") {
         const m = parseManifest(x);
-        verifyPack(ctx, x.id, m);
+        verifyPackDir(ctx.root, x.id, m.files);
         return {
           id: x.id,
           kind: x.kind,
