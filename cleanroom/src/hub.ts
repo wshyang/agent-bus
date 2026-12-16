@@ -31,11 +31,13 @@ const event = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("gap") }),
   z.strictObject({ kind: z.literal("unavailable") }),
 ]);
+const TICKET_TTL_MS = 10_000;
 type State = {
   profile: string;
   viewer: string;
   until: number;
   ticket: string;
+  ticketAt: number;
   last: number;
   events: z.infer<typeof event>[];
 };
@@ -55,6 +57,7 @@ export class Hub {
       viewer: "",
       until: 0,
       ticket: "",
+      ticketAt: 0,
       last: -Infinity,
       events: [],
     });
@@ -97,7 +100,7 @@ export class Hub {
         !(s.viewer && s.until <= now) &&
         ticket &&
         ticket === s.ticket &&
-        now - s.last < 1000,
+        now - s.ticketAt < TICKET_TTL_MS,
       "stale content ticket",
     );
   }
@@ -145,6 +148,7 @@ export class Hub {
     this.waiters.delete(k);
     if (s.ticket) s.events = [{ kind: "gap" }];
     s.ticket = id();
+    s.ticketAt = now;
     s.last = now;
     this.starts.push(now);
     return s.ticket;

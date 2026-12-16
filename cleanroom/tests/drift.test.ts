@@ -625,6 +625,7 @@ function driftFixture(key: string) {
   };
   const ticket = (t: string, ageMs = 0) => {
     src().ticket = t;
+    src().ticketAt = clock.mono - ageMs;
     src().last = clock.mono - ageMs;
   };
   const ring = () => hub.driftCopy(key) ?? [];
@@ -638,7 +639,7 @@ const badBody = (t: string) => ({
 
 test("expired-ticket publish is refused uncounted (tier2#2)", () => {
   const f = driftFixture("g-expired");
-  f.ticket("t1", 2000);
+  f.ticket("t1", 10001);
   assert.throws(() => f.publish(badBody("t1")), /stale content ticket/);
   assert.equal(f.ring().length, 0);
   assert.equal(f.p.hold, false);
@@ -679,7 +680,7 @@ test("ring counts only valid samples toward hold (tier2#2)", () => {
   assert.equal(f.ring().length, 49);
   assert.equal(f.p.hold, false);
   // An expired 50th bad sample must not trip the hold.
-  f.ticket("vx", 2000);
+  f.ticket("vx", 10001);
   assert.throws(() => f.publish(badBody("vx")), /stale content ticket/);
   assert.equal(f.p.hold, false);
   assert.equal(f.ring().length, 49);
