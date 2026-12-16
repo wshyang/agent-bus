@@ -3,9 +3,9 @@
 This copy of the clean-room implementation lives in `agent-bus/cleanroom/`
 alongside the original Python implementation and its TS port. As shipped in
 the zip it only ran on Linux x86-64 with Node exactly `v24.22.3`. The goal of
-these tweaks: **the test suite runs on macOS and Linux** (Windows: standalone
-mode only, see limits below), with production behavior on the pinned Linux
-runtime unchanged.
+these tweaks: **the test suite runs on macOS and Linux** (Windows is
+unsupported in both standalone and managed modes; see limits below), with
+production behavior on the pinned Linux runtime unchanged.
 
 ## How to run the tests anywhere
 
@@ -42,12 +42,20 @@ gated on platform or on the env opt-in above.
 
 ## Known limits
 
-- **Windows managed mode is not supported**: `src/wire.ts` uses a Unix
-  socket at `<root>/bus.sock`; Windows named pipes are a different API.
-  Standalone mode (open DB per invocation) works through the shims above.
+- **Windows is not supported in either standalone or managed mode**: `src/wire.ts`
+  uses a Unix socket at `<root>/bus.sock`, and `dirLock` / `src/storage.ts` fail
+  closed on non-Linux/non-macOS platforms.
 - `dirLock` uses `/usr/bin/flock` on Linux and Darwin `O_EXLOCK` on macOS
   (stable sibling `dir + ".lock"`, never unlinked); other platforms,
   including Windows, are unsupported and fail closed.
+- **Darwin mixed-version cutover / rollback rule**: pre-`O_EXLOCK` builds used
+  `<dir>.lockdir` while `O_EXLOCK` builds use `<dir>.lock`; the two lock paths
+  do not coordinate with each other. This applies to both the bus DB root and
+  the shared settings home (`AGENT_BUS_TS_HOME`, locked in `src/ext/load.ts`).
+  Always stop all old-version processes before starting new-version processes
+  (and vice versa on rollback) on any shared root or `AGENT_BUS_TS_HOME`, or
+  use isolated roots **and** isolated `AGENT_BUS_TS_HOME` directories. Never
+  unlink an active sibling `.lock` file.
 - `packages/` manifests and `SHA256SUMS` are regenerated on the host that
   runs `npm test`/`bin/build.ts`; expect diffs across platforms.
 - No real-host adapter profiles were added; decoders remain synthetic.

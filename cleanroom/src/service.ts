@@ -958,6 +958,9 @@ export function service(
             at,
             hash(cmd.op),
           );
+          db.exec(
+            "DELETE FROM audit WHERE seq<(SELECT MAX(seq)-9999 FROM audit)",
+          );
         });
       // Tier2#6 HIGH1: finalize immutable pack bytes inside the
       // writer transaction (rename + verify) before COMMIT; a

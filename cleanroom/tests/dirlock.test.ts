@@ -256,6 +256,8 @@ test("dirLock stalled owner >2s is not reaped or displaced; contenders cannot ac
   waiter.stdout.on("data", (d) => waiterOut.push(String(d)));
   let waiterCode: number | null = null;
   waiter.on("exit", (code) => (waiterCode = code ?? -1));
+  const holderClosed = once(holder.p, "close");
+  const waiterClosed = once(waiter, "close");
 
   // Hold past the old 2s stale threshold; the live owner must stay untouched.
   await new Promise((r) => setTimeout(r, 2200));
@@ -268,8 +270,8 @@ test("dirLock stalled owner >2s is not reaped or displaced; contenders cannot ac
   assert.equal(holder.p.exitCode, null);
 
   writeFileSync(stop, "");
-  await once(holder.p, "exit");
-  await once(waiter, "exit");
+  await holderClosed;
+  await waiterClosed;
   assert.match(holder.out(), /released/);
   assert.equal(waiterCode, 0);
   assert.match(waiterOut.join(""), /acquired/);
