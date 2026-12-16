@@ -771,7 +771,7 @@ export function writeSettingsEntries(
 
 // Serialized settings read-modify-write (tier2#5): the whole
 // read -> mutate -> write span runs under dirLock(home) (flock on
-// the home dir fd; sibling mkdir lockdir elsewhere), reusing the
+// the home dir fd; sibling `.lock` O_EXLOCK on macOS; unsupported elsewhere), reusing the
 // storage root-lock discipline. Concurrent operator processes
 // can no longer read the same old file and silently revert each
 // other's unrelated pin changes. A throwing mutate writes nothing.

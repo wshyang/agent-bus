@@ -32,7 +32,7 @@ gated on platform or on the env opt-in above.
 |---|---|---|
 | `bin/bus.ts` runtime pin | hard `linux && v24.22.3` | same check, bypassed only when `AIRLOCK_ALLOW_UNPINNED_RUNTIME=1`; default root via `realpath(tmpdir())` (macOS `/tmp` is a symlink) |
 | `src/common.ts` `owner()` | `/proc/<pid>/stat` + `/proc/sys/.../boot_id` | Linux unchanged; macOS: `/bin/ps -o state=,uid=,lstart=`; Windows: PowerShell `StartTime.Ticks`. Same hash-of-incarnation contract, still fail-closed (`unverified host`) |
-| `src/common.ts` `dirLock()` (new) | `/usr/bin/flock` on dir fd, inline in storage/skill-manager | Linux: identical flock-via-fd. Other platforms: atomic `mkdir` lockdir **sibling** of the root (keeps storage's in-root allowlist clean), pid file inside, stale-steal when holder PID is dead, 5s wait / 0s no-wait like `flock -w` |
+| `src/common.ts` `dirLock()` (new) | `/usr/bin/flock` on dir fd, inline in storage/skill-manager | Linux: identical flock-via-fd. macOS (Darwin): sibling `dir + ".lock"` opened with Darwin `O_EXLOCK` kernel lock (mode 0600), released only on close or process exit, never unlinked; 5s wait / 0s no-wait like `flock -w`. Other platforms: unsupported (`unsupported platform for dirLock`) |
 | `src/storage.ts` | flock spawn, linux statfs whitelist, uid/mode checks | lock via `dirLock()` (returns a release fn); statfs whitelist applies on Linux only; uid/mode checks skipped where the OS has no uid/mode bits (Windows) via `uidOk`/`modeOk` in `common.ts` |
 | `bin/skill-manager.ts` | inline `/usr/bin/flock` | `dirLock(dir, false)` |
 | `bin/extensions.ts`, `bin/build.ts` | manifest schema pinned to literal `v24.22.3`/`linux` | manifest records the generating runtime (`process.version`/`process.platform`); `extensions.ts` still requires manifest == current runtime. On the pinned Linux runtime the generated values are identical to the originals |
@@ -45,16 +45,16 @@ gated on platform or on the env opt-in above.
 - **Windows managed mode is not supported**: `src/wire.ts` uses a Unix
   socket at `<root>/bus.sock`; Windows named pipes are a different API.
   Standalone mode (open DB per invocation) works through the shims above.
-- The non-Linux `dirLock` fallback is a testability shim, not a production
-  lock: stale-steal remediates SIGKILLed holders the same way the fault
-  tests need, but prefer real `flock` (Linux) for production roots.
+- `dirLock` uses `/usr/bin/flock` on Linux and Darwin `O_EXLOCK` on macOS
+  (stable sibling `dir + ".lock"`, never unlinked); other platforms,
+  including Windows, are unsupported and fail closed.
 - `packages/` manifests and `SHA256SUMS` are regenerated on the host that
   runs `npm test`/`bin/build.ts`; expect diffs across platforms.
 - No real-host adapter profiles were added; decoders remain synthetic.
 
 ## Verification
 
-On macOS (darwin arm64, Node v24.23.0): `npm run check` clean (77 TS files
-audited), `npm test` **39/39 pass** (~28s). Linux pinned-runtime behavior is
+On macOS (darwin arm64, Node v24.23.0): `npm run check` clean (154 TypeScript files
+audited), `npm test` **281/281 pass** (~299s). Linux pinned-runtime behavior is
 intended to be unchanged; re-run `npm test` on Linux x86-64 / Node v24.22.3
 before relying on that.
