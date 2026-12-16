@@ -192,8 +192,8 @@ test("evidence/result.json per-harness acceptance states (6.2-6.7)", () => {
     evidence.harness_acceptance.map((h) => [h.harness, h]),
   );
 
-  // pi, claude, and opencode passed real-host canary acceptance on macOS
-  for (const name of ["pi", "claude", "opencode"] as const) {
+  // All four harnesses (pi, claude, opencode, agy headless) passed real-host canary acceptance on macOS
+  for (const name of ["pi", "claude", "opencode", "agy"] as const) {
     const h = byHost[name];
     assert.ok(h, name);
     assert.equal(h.rollout, "canary", name);
@@ -207,16 +207,6 @@ test("evidence/result.json per-harness acceptance states (6.2-6.7)", () => {
       name,
     );
   }
-
-  // agy MUST ship unverified at hold until tickets 17 and 28 complete (task 6.6).
-  const agy = byHost["agy"];
-  assert.ok(agy);
-  assert.equal(agy.rollout, "hold");
-  assert.deepEqual(agy.verified_versions, []);
-  assert.equal(agy.fixture_pass, null);
-  assert.equal(agy.sweep_counts, null);
-  assert.equal(agy.privacy_pass, null);
-  assert.equal(agy.both_mode_runs, null);
 
   for (const harness of evidence.harness_acceptance) {
     assertSweepConsistent(harness.sweep_counts, harness.harness);

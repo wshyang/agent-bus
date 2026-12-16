@@ -116,12 +116,21 @@
     },
     {
       "harness": "agy",
-      "rollout": "hold",
-      "verified_versions": [],
-      "fixture_pass": null,
-      "sweep_counts": null,
-      "privacy_pass": null,
-      "both_mode_runs": null
+      "rollout": "canary",
+      "verified_versions": [
+        "1.5.31"
+      ],
+      "fixture_pass": true,
+      "sweep_counts": {
+        "files": 2,
+        "records": 11,
+        "failures": 0
+      },
+      "privacy_pass": true,
+      "both_mode_runs": {
+        "standalone": "pass",
+        "managed": "pass"
+      }
     }
   ]
 }

@@ -19,7 +19,6 @@ export function observeHostVersion(
   host: HarnessHost,
   bin: string = host,
 ): string {
-  check(host !== "agy", "unverified host: agy (tickets 17 and 28 deferred)");
   let out = "";
   try {
     out = execFileSync(bin, ["--version"], {

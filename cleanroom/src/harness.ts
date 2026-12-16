@@ -98,17 +98,16 @@ export const HARNESS_PROFILES: Record<HarnessHost, HostProfile> = {
   agy: {
     host: "agy",
     extension: "builtin:harness-agy",
-    verifiedVersions: [],
+    verifiedVersions: ["1.5.31"],
     acceptance: {
-      fixturePass: null,
-      sweepPass: null,
-      privacyPass: null,
-      standalonePass: null,
-      managedPass: null,
+      fixturePass: true,
+      sweepPass: true,
+      privacyPass: true,
+      standalonePass: true,
+      managedPass: true,
     },
     syntheticSource: "synthetic.agy-headless",
     realSource: "agy-headless",
-    unverifiedReason: "unverified host: agy (tickets 17 and 28 deferred)",
   },
 };
 
@@ -190,7 +189,7 @@ export function evaluatePromotion(
 ): PromotionDecision {
   if (!enabled)
     return { ok: false, reason: `harness extension disabled: ${host}` };
-  if (host === "agy" || profile.verifiedVersions.length === 0)
+  if (profile.verifiedVersions.length === 0)
     return {
       ok: false,
       reason: profile.unverifiedReason ?? `unverified host: ${host}`,
@@ -378,8 +377,7 @@ export function harnessStatusSummary(
     const enabled = harnessEnabled(host);
     const entry = state[host];
     const profile = profiles[host];
-    const effectiveRollout: RolloutState =
-      enabled && host !== "agy" ? entry.rollout : "hold";
+    const effectiveRollout: RolloutState = enabled ? entry.rollout : "hold";
     const row: Data = {
       host,
       extension: profile.extension,

@@ -1,9 +1,24 @@
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  realpathSync,
+} from "node:fs";
 import { hub } from "./hub.ts";
 import { z } from "zod";
-import { bytes, check, id, num, hash, name, type Data } from "./common.ts";
+import {
+  bytes,
+  check,
+  id,
+  num,
+  hash,
+  name,
+  uidOk,
+  type Data,
+} from "./common.ts";
 import { resolve, human, required, live, type Context } from "./domain.ts";
 import {
-  HARNESS_PROFILES,
   checkHarnessVersion,
   deleteGrantBinding,
   harnessEnabled,
@@ -24,11 +39,41 @@ export function commitObservation(c: Context) {
 export function discardObservation(c: Context) {
   deferredEffects.delete(c);
 }
+function observeAttachFile(sourcePath: string): {
+  stamp: string;
+  cursor: number;
+} {
+  let real = "";
+  try {
+    real = realpathSync(sourcePath);
+  } catch {
+    check(false, "source path unavailable");
+  }
+  check(real === sourcePath, "source path must be canonical (no symlinks)");
+  let fd = -1;
+  try {
+    fd = openSync(
+      sourcePath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    const st = fstatSync(fd);
+    check(
+      st.isFile() && st.nlink === 1 && uidOk(st.uid),
+      "source handle must be an owner-only regular file",
+    );
+    return {
+      stamp: [st.dev, st.ino, st.birthtimeMs].join(":"),
+      cursor: st.size,
+    };
+  } finally {
+    if (fd >= 0) closeSync(fd);
+  }
+}
 function realGrantActive(s: Context["s"], p: { id: string; source: string; grant: string }): boolean {
   if (!p.source || !p.grant) return false;
   if (p.source.startsWith("synthetic.")) return true;
   const host = p.id.split(":")[0] ?? "";
-  if (!isHarnessHost(host) || host === "agy") return false;
+  if (!isHarnessHost(host)) return false;
   if (!harnessEnabled(host)) return false;
   if (readGrantBinding(s, p.grant) === null) return false;
   return readHarnessState(s)[host].rollout === "canary";
@@ -63,31 +108,17 @@ export function observe(
       });
       return { enabled: false };
     }
-    // Real-source format: `<profile>[@<version>][#<stamp>[@<eofOffset>]]`
-    // where `<stamp>` is the operator-approved `dev:ino:birthtimeMs` handle
-    // and `<eofOffset>` is the pre-attach EOF baseline in bytes.
-    const rawSource = z.string().min(1).max(256).parse(a["source"]);
+    // Real-source format: `<profile>[@<version>]#<exact-canonical-path>`
+    // The daemon opens the file with O_NOFOLLOW at attach time and observes
+    // both the `dev:ino:birthtimeMs` handle stamp and the real attach-time EOF
+    // (`st.size`) directly — callers cannot supply historical offsets.
+    const rawSource = z.string().min(1).max(1024).parse(a["source"]);
     const hashIdx = rawSource.indexOf("#");
     const beforeHash = hashIdx >= 0 ? rawSource.slice(0, hashIdx) : rawSource;
-    const handleSpec = hashIdx >= 0 ? rawSource.slice(hashIdx + 1) : undefined;
+    const sourcePath = hashIdx >= 0 ? rawSource.slice(hashIdx + 1) : undefined;
     const atIdx = beforeHash.indexOf("@");
     const srcPart = atIdx >= 0 ? beforeHash.slice(0, atIdx) : beforeHash;
     const promoteVersion = atIdx >= 0 ? beforeHash.slice(atIdx + 1) : undefined;
-    let approvedStamp: string | undefined;
-    let baselineCursor = 0;
-    if (handleSpec !== undefined) {
-      const curIdx = handleSpec.lastIndexOf("@");
-      check(curIdx > 0, "real-source handle requires explicit #<stamp>@<eof>");
-      approvedStamp = handleSpec.slice(0, curIdx);
-      const offsetStr = handleSpec.slice(curIdx + 1);
-      check(approvedStamp.length > 0 && approvedStamp.length <= 128, "invalid source handle");
-      check(/^\d+$/.test(offsetStr), "invalid baseline cursor");
-      baselineCursor = Number(offsetStr);
-      check(
-        Number.isSafeInteger(baselineCursor) && baselineCursor >= 0,
-        "invalid baseline cursor",
-      );
-    }
     const src = z
       .enum([
         "synthetic.pi-v3",
@@ -103,44 +134,47 @@ export function observe(
     const hostPrefix = p.id.split(":")[0] ?? "";
     const synthetic = src.startsWith("synthetic.");
     check(
-      !(synthetic && (promoteVersion !== undefined || approvedStamp !== undefined)),
+      !(synthetic && (promoteVersion !== undefined || sourcePath !== undefined)),
       "source mismatch",
     );
     const bare = synthetic ? src.slice("synthetic.".length) : src;
     check(bare.startsWith(hostPrefix + "-"), "source mismatch");
     let promoted: string | undefined;
+    let observedAttach: { stamp: string; cursor: number } | undefined;
     if (isHarnessHost(hostPrefix) && !synthetic) {
       check(harnessEnabled(hostPrefix), "harness extension disabled");
       if (promoteVersion !== undefined) {
         promoteHarness(s, hostPrefix, promoteVersion);
         promoted = promoteVersion;
       } else {
-        if (hostPrefix === "agy")
-          check(
-            false,
-            HARNESS_PROFILES.agy.unverifiedReason ?? "unverified host: agy",
-          );
         const hs = readHarnessState(s)[hostPrefix];
         check(hs.rollout === "canary", `harness at hold: ${hostPrefix}`);
       }
       check(
-        approvedStamp !== undefined,
-        "real-source content requires operator-approved handle #<stamp>@<eof>",
+        Boolean(sourcePath && sourcePath.startsWith("/")),
+        "real-source content requires canonical attach path #<path>",
       );
+      observedAttach = observeAttachFile(sourcePath ?? "");
     }
     const old = p.grant;
     if (old) deleteGrantBinding(s, old);
     p.source = src;
     p.grant = id();
     p.hold = false; // 4.4c rebind is the only hold revert
-    if (!synthetic && approvedStamp !== undefined)
-      writeGrantBinding(s, p.grant, { stamp: approvedStamp, cursor: baselineCursor });
+    if (!synthetic && observedAttach !== undefined)
+      writeGrantBinding(s, p.grant, observedAttach);
     queue(() => {
       if (deferred) hub.expire(now);
       if (old) hub.revoke(old);
     });
     return promoted !== undefined
-      ? { source: src, synthetic, rollout: "canary", version: promoted }
+      ? {
+          source: src,
+          synthetic,
+          rollout: "canary",
+          version: promoted,
+          eof: observedAttach?.cursor ?? 0,
+        }
       : { source: src, synthetic };
   }
   if (cmd.action === "demand" || cmd.action === "publish") {

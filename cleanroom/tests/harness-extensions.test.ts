@@ -15,7 +15,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { realpathSync } from "node:fs";
 import { lab, parse, ready, val } from "./util.ts";
-import { identity as fileIdentity } from "../adapters/sdk/reader.ts";
 import { command, owner } from "../src/common.ts";
 import type { Clock } from "../src/clock.ts";
 import { empty, identity, peer } from "../src/domain.ts";
@@ -33,6 +32,7 @@ import {
 } from "../src/harness.ts";
 import { claude } from "../adapters/claude/decoder.ts";
 import { opencode } from "../adapters/opencode/decoder.ts";
+import { agy } from "../adapters/agy/decoder.ts";
 import { excerpt } from "../adapters/sdk/safe.ts";
 
 function freshHome(extensions: string[]): string {
@@ -90,25 +90,39 @@ test("6.2 version rule: exact match or newer patch in same minor; prereleases & 
   assert.equal(isVerifiedVersion("2.5.1-dev", ["2.5.1"]), false);
 });
 
-test("6.2 & 6.6 independent gating, agy promotion refusal, missing managed evidence", () => {
+test("6.2 & 6.6 independent gating, unverified-version refusal, missing managed evidence", () => {
   const s = empty();
   const piPeer = makePeer("pi:one");
   const agyPeer = makePeer("agy:one");
   s.peers.push(piPeer, agyPeer);
 
-  // agy promotion MUST be refused with unverified-host reason (task 6.6)
-  const agyEval = evaluatePromotion("agy", "1.5.31");
-  assert.equal(agyEval.ok, false);
-  if (!agyEval.ok) assert.match(agyEval.reason, /unverified host: agy/);
+  // Unverified version promotion MUST be refused (for any host, incl. agy)
+  const agyUnver = evaluatePromotion("agy", "1.4.0");
+  assert.equal(agyUnver.ok, false);
+  if (!agyUnver.ok) assert.match(agyUnver.reason, /unverified version/);
   assert.throws(
-    () => promoteHarness(s, "agy", "1.5.31"),
-    /unverified host: agy/,
+    () => promoteHarness(s, "agy", "1.4.0"),
+    /unverified version/,
   );
   assert.equal(readHarnessState(s).agy.rollout, "hold");
+
+  // Unverified host profile (empty verifiedVersions) MUST be refused
+  const unverifiedAgyProfile = {
+    ...HARNESS_PROFILES.agy,
+    verifiedVersions: [],
+    unverifiedReason: "unverified host: agy",
+  };
+  const agyEval = evaluatePromotion("agy", "1.5.31", unverifiedAgyProfile);
+  assert.equal(agyEval.ok, false);
+  if (!agyEval.ok) assert.match(agyEval.reason, /unverified host: agy/);
 
   // opencode promotion succeeds for verified 2.5.1 (ticket 27 captured)
   const ocEval = evaluatePromotion("opencode", "2.5.1");
   assert.equal(ocEval.ok, true);
+
+  // agy headless promotion succeeds for verified 1.5.31 (tickets 17 & 28 resolved)
+  const agyVerified = evaluatePromotion("agy", "1.5.31");
+  assert.equal(agyVerified.ok, true);
 
   // Missing managed-mode evidence blocks promotion (spec scenario)
   const noManagedProfile = {
@@ -133,7 +147,10 @@ test("6.2 & 6.6 independent gating, agy promotion refusal, missing managed evide
   assert.equal(agyRow?.["rollout"], "hold");
   assert.equal(agyRow?.["realSourceEnabled"], false);
 
-  // Real-source content allowed for canary pi, refused for hold agy
+  // Real-source content allowed for canary pi with canonical attach file, refused for hold agy
+  const tmpAttachDir = realpathSync(mkdtempSync(join(tmpdir(), "attach-unit-")));
+  const tmpAttachFile = join(tmpAttachDir, "pi.jsonl");
+  writeFileSync(tmpAttachFile, "", { mode: 0o600 });
   const clock: Clock = { now: Date.now(), mono: 1_000_000 };
   const makeCtx = (args: Record<string, string>) => ({
     s,
@@ -166,15 +183,15 @@ test("6.2 & 6.6 independent gating, agy promotion refusal, missing managed evide
       session: "pi:one",
       project: "lab",
       state: "on",
-      source: "pi-v3#1:2:3@0",
+      source: `pi-v3#${tmpAttachFile}`,
     }),
     "root",
     [],
   );
   assert.equal(piRes["source"], "pi-v3");
   assert.equal(piRes["synthetic"], false);
-  // Unbound real-source content, missing @<eof>, and empty @ MUST be refused
-  for (const badSrc of ["pi-v3", "pi-v3#1:2:3", "pi-v3#1:2:3@"]) {
+  // Unbound real-source content or non-canonical/missing attach path MUST be refused
+  for (const badSrc of ["pi-v3", "pi-v3#relative.jsonl", "pi-v3#/nonexistent/path.jsonl"]) {
     assert.throws(
       () =>
         observe(
@@ -187,7 +204,7 @@ test("6.2 & 6.6 independent gating, agy promotion refusal, missing managed evide
           "root",
           [],
         ),
-      /real-source|baseline cursor/,
+      /canonical attach path|source path unavailable/,
     );
   }
   assert.throws(
@@ -197,12 +214,12 @@ test("6.2 & 6.6 independent gating, agy promotion refusal, missing managed evide
           session: "agy:one",
           project: "lab",
           state: "on",
-          source: "agy-headless",
+          source: `agy-headless#${tmpAttachFile}`,
         }),
         "root",
         [],
       ),
-    /unverified host: agy/,
+    /harness at hold: agy/,
   );
 
   // Unverified version while at canary drops host to hold and revokes grants
@@ -399,6 +416,43 @@ test("6.5 opencode live JSON event stream (ticket 27, v2.5.1): nested session bi
   assert.doesNotMatch(JSON.stringify(red), /OPENCODE_CANARY|sk-secret/);
 });
 
+test("6.6 agy live headless stream-json (ticket 28, v1.5.31) and privacy canary", () => {
+  const d = agy("conv-28");
+  assert.deepEqual(
+    d({ event: "init", conversation_id: "conv-28", init: { cwd: "/tmp" } }),
+    [],
+  );
+  assert.deepEqual(
+    d({
+      event: "step_update",
+      step_update: { conversation_id: "conv-28", step_index: 1, state: "DONE", step_type: "agent_response" },
+    }),
+    [],
+  );
+  assert.deepEqual(
+    d({
+      event: "result",
+      result: { conversation_id: "conv-28", status: "SUCCESS", response: "OK", num_turns: 1 },
+    }),
+    [{ kind: "excerpt", text: "OK" }],
+  );
+  // Replay dedupes
+  assert.deepEqual(
+    d({
+      event: "result",
+      result: { conversation_id: "conv-28", status: "SUCCESS", response: "OK", num_turns: 1 },
+    }),
+    [],
+  );
+  // Privacy canary redacted
+  const red = d({
+    event: "result",
+    result: { conversation_id: "conv-28", status: "SUCCESS", response: "AGY_TOKEN=sk-secret999", num_turns: 2 },
+  });
+  assert.deepEqual(red, [{ kind: "excerpt", text: "[redacted]" }]);
+  assert.doesNotMatch(JSON.stringify(red), /AGY_TOKEN|sk-secret/);
+});
+
 test("6.2 all four harness extensions disabled: standalone + managed messaging still work", async (t) => {
   const home = freshHome([
     "-builtin:harness-pi",
@@ -497,8 +551,9 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   // Register pi:p, pi:peer2, and agy:a
   const pReg = M.issue("p", "pi:p");
   M.issue("p2", "pi:peer2");
-  M.issue("a", "agy:a");
+  const aReg = M.issue("a", "agy:a");
   const pInc = String(pReg["inc"]);
+  const aInc = String(aReg["inc"]);
 
   // Stage approved packages/pi and packages/web
   const stageDir = M.dir + "/stage";
@@ -565,10 +620,8 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
       }),
     ].join("\n") + "\n";
   writeFileSync(piFile, preAttach, { mode: 0o600 });
-  const piStamp = fileIdentity(piFile);
-  const piEof = statSync(piFile).size;
 
-  // Operator promotes pi AND pins exact handle + EOF baseline via single CLI command
+  // Operator promotes pi AND daemon observes exact handle + attach-time EOF via canonical path
   const prom = M.call(
     "op",
     "content",
@@ -578,11 +631,12 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "--state",
     "on",
     "--source",
-    `pi-v3@1.10.0#${piStamp}@${piEof}`,
+    `pi-v3@1.10.0#${piFile}`,
   );
   assert.equal(prom["rollout"], "canary");
   assert.equal(prom["synthetic"], false);
   assert.equal(prom["version"], "1.10.0");
+  assert.equal(prom["eof"], Buffer.byteLength(preAttach));
 
   const agyDir = new URL("../packages/agy", import.meta.url).pathname;
   const agySha = createHash("sha256")
@@ -606,7 +660,9 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "--out",
     M.dir + "/adp-agy",
   );
-  // agy promotion via operator CLI MUST be refused even with an active adapter grant
+  const agyFile = M.dir + "/agy-live.jsonl";
+  writeFileSync(agyFile, "", { mode: 0o600 });
+  // Unverified agy version MUST be refused via operator CLI
   const agyRefused = spawnSync(
     process.execPath,
     M.args(
@@ -618,12 +674,12 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
       "--state",
       "on",
       "--source",
-      "agy-headless@1.5.31",
+      `agy-headless@1.4.0#${agyFile}`,
     ),
     { encoding: "utf8", timeout: 15000 },
   );
   assert.notEqual(agyRefused.status, 0);
-  assert.match(agyRefused.stderr, /unverified host: agy/);
+  assert.match(agyRefused.stderr, /unverified version/);
 
   // Request view projection to open a Follow lease for pi:p
   M.call("view", "projection", "--follow", pInc);
@@ -815,7 +871,7 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "--state",
     "on",
     "--source",
-    `pi-v3@1.10.0#${piStamp}@${piEof}`,
+    `pi-v3@1.10.0#${piFile}`,
   );
 
   // 2) Unverified version 1.11.0 on authenticated grant -> AUTO-REVERT to hold + audit
@@ -851,14 +907,9 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   assert.match(JSON.stringify(inbox), /mail survives revert/);
   M.call("p2", "ack", msgId);
 
-  // 3) Re-promote pi bound to badFile, then feed 50 unknown records via REAL `ext bridge` -> DRIFT REVERT
+  // 3) Re-promote pi bound to empty badFile (daemon observes EOF=0), then append 50 unknown records via REAL `ext bridge` -> DRIFT REVERT
   const badFile = M.dir + "/pi-bad.jsonl";
-  writeFileSync(
-    badFile,
-    Array.from({ length: 50 }, () => JSON.stringify({ bad: 1 })).join("\n") + "\n",
-    { mode: 0o600 },
-  );
-  const badStamp = fileIdentity(badFile);
+  writeFileSync(badFile, "", { mode: 0o600 });
   M.call(
     "op",
     "content",
@@ -868,7 +919,11 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "--state",
     "on",
     "--source",
-    `pi-v3@1.10.0#${badStamp}@0`,
+    `pi-v3@1.10.0#${badFile}`,
+  );
+  appendFileSync(
+    badFile,
+    Array.from({ length: 50 }, () => JSON.stringify({ bad: 1 })).join("\n") + "\n",
   );
   M.call("view", "projection", "--follow", pInc);
   const rDrift = spawnSync(
@@ -910,7 +965,13 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   M.call("op", "grant", "adapter", "claude:c1", "--project", "lab", "--package", clSha, "--out", M.dir + "/adp-cl");
   M.call("op", "grant", "adapter", "opencode:o1", "--project", "lab", "--package", ocSha, "--out", M.dir + "/adp-oc");
   const clFile = M.dir + "/claude-live.jsonl";
-  writeFileSync(
+  writeFileSync(clFile, "", { mode: 0o600 });
+  const ocFile = M.dir + "/opencode-live.jsonl";
+  writeFileSync(ocFile, "", { mode: 0o600 });
+  M.call("op", "content", "claude:c1", "--project", "lab", "--state", "on", "--source", `claude-display@2.1.348#${clFile}`);
+  M.call("op", "content", "opencode:o1", "--project", "lab", "--state", "on", "--source", `opencode-local@2.5.1#${ocFile}`);
+  M.call("op", "content", "agy:a", "--project", "lab", "--state", "on", "--source", `agy-headless@1.5.31#${agyFile}`);
+  appendFileSync(
     clFile,
     JSON.stringify({
       hook_event_name: "MessageDisplay",
@@ -921,10 +982,8 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
       delta: "Claude native bridge ok",
       final: true,
     }) + "\n",
-    { mode: 0o600 },
   );
-  const ocFile = M.dir + "/opencode-live.jsonl";
-  writeFileSync(
+  appendFileSync(
     ocFile,
     [
       JSON.stringify({
@@ -947,10 +1006,17 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
         },
       }),
     ].join("\n") + "\n",
-    { mode: 0o600 },
   );
-  M.call("op", "content", "claude:c1", "--project", "lab", "--state", "on", "--source", `claude-display@2.1.348#${fileIdentity(clFile)}@0`);
-  M.call("op", "content", "opencode:o1", "--project", "lab", "--state", "on", "--source", `opencode-local@2.5.1#${fileIdentity(ocFile)}@0`);
+  appendFileSync(
+    agyFile,
+    [
+      JSON.stringify({ event: "init", conversation_id: "a", init: { session_id: "a" } }),
+      JSON.stringify({
+        event: "result",
+        result: { conversation_id: "a", status: "SUCCESS", response: "Agy native bridge ok", num_turns: 1 },
+      }),
+    ].join("\n") + "\n",
+  );
 
   M.call("view", "projection", "--follow", String(clReg["inc"]));
   const rCl = spawnSync(
@@ -976,6 +1042,19 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     /OpenCode native bridge ok/,
   );
 
+  // agy:a native bridge check
+  M.call("view", "projection", "--follow", aInc);
+  const rAgy = spawnSync(
+    process.execPath,
+    [extBin, "bridge", join(stageDir, agySha), agySha, M.root, M.dir + "/adp-agy", agyFile],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.equal(rAgy.status, 0, rAgy.stderr);
+  assert.match(
+    JSON.stringify(M.call("view", "projection", "--follow", aInc)["content"]),
+    /Agy native bridge ok/,
+  );
+
   // 4) Re-promote pi, then stop daemon and restart with -builtin:harness-pi:
   // existing real grant MUST be fenced on projection/demand/publish!
   M.call(
@@ -987,7 +1066,7 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "--state",
     "on",
     "--source",
-    `pi-v3@1.10.0#${piStamp}@${piEof}`,
+    `pi-v3@1.10.0#${piFile}`,
   );
   d.kill();
   await new Promise((r) => d.once("close", r));

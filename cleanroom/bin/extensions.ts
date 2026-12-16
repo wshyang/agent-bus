@@ -248,7 +248,7 @@ async function main() {
         };
       const prof = String(demand.data["profile"] ?? "");
       const okProf = bridge
-        ? prof.startsWith(m.name + "-") && m.name !== "agy"
+        ? prof.startsWith(m.name + "-")
         : prof.startsWith("synthetic." + m.name + "-");
       if (!okProf)
         return {
@@ -310,10 +310,7 @@ async function main() {
       }
       return fail("metadata source unavailable");
     } else if (bridge) {
-      check(
-        isHarnessHost(m.name) && m.name !== "agy",
-        "unverified host: " + m.name,
-      );
+      check(isHarnessHost(m.name), "unsupported host: " + m.name);
       check(
         Boolean(preset && preset.trim().length > 0),
         "native source path required",

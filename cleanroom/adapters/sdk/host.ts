@@ -76,12 +76,12 @@ export async function host(
         st.size < offset
       )
         throw Error("source handle fenced");
-      // For Pi when resuming past offset 0, verify line 1 is the bound v3 header.
-      if (harness === "pi" && offset > 0) {
-        const hbuf = Buffer.alloc(Math.min(4096, st.size));
+      // For Pi and Agy when resuming past offset 0, verify line 1 is the bound init/session header.
+      if ((harness === "pi" || harness === "agy") && offset > 0) {
+        const hbuf = Buffer.alloc(Math.min(8192, st.size));
         const hn = readSync(fd, hbuf, 0, hbuf.length, 0);
         const hlf = hbuf.subarray(0, hn).indexOf(10);
-        if (hlf < 0) throw Error("missing pi session header");
+        if (hlf < 0) throw Error(`missing ${harness} session header`);
         headerLine = new TextDecoder("utf8", { fatal: true }).decode(
           hbuf.subarray(0, hlf),
         );
