@@ -133,7 +133,9 @@ export function isHarnessHost(x: string): x is HarnessHost {
 }
 
 function parseSemver(v: string): readonly [number, number, number] | null {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+ ].*)?$/.exec(v.trim());
+  // Strict major.minor.patch only (optional leading "v"): prerelease
+  // suffixes like "2.5.1-dev" are rejected fail-closed.
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(v.trim());
   if (!m) return null;
   const major = Number(m[1]);
   const minor = Number(m[2]);

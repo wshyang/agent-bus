@@ -887,12 +887,14 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
       "body": z.string().min(1).optional(),
     }),
     positional: ["body"],
-    // 4.4c: stats present upgrades publish to write (audit/txn);
-    // no-stats publish stays the byte-identical read path.
+    // 4.4c / 6.2: stats or version present upgrades publish to write
+    // (audit/txn); no-stats/no-version publish stays the read path.
     access: (args) => {
       try {
         const b: unknown = JSON.parse(args["body"] ?? "");
-        return b && typeof b === "object" && "stats" in b ? "write" : "read";
+        return b && typeof b === "object" && ("stats" in b || "version" in b)
+          ? "write"
+          : "read";
       } catch {
         return "read";
       }

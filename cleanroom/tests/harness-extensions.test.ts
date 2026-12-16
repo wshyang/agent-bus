@@ -1,11 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { realpathSync } from "node:fs";
-import { lab, parse, ready } from "./util.ts";
+import { lab, parse, ready, val } from "./util.ts";
 import { command, owner } from "../src/common.ts";
 import type { Clock } from "../src/clock.ts";
 import { empty, identity, peer } from "../src/domain.ts";
@@ -67,15 +75,17 @@ function makePeer(id: string) {
   });
 }
 
-test("6.2 version rule: exact match or newer patch in same minor; new minor rejected", () => {
+test("6.2 version rule: exact match or newer patch in same minor; prereleases & new minor rejected", () => {
   assert.equal(isVerifiedVersion("1.10.0", ["1.10.0"]), true);
   assert.equal(isVerifiedVersion("1.10.5", ["1.10.0"]), true);
   assert.equal(isVerifiedVersion("v1.10.1", ["1.10.0"]), true);
   assert.equal(isVerifiedVersion("1.9.9", ["1.10.0"]), false);
   assert.equal(isVerifiedVersion("1.11.0", ["1.10.0"]), false);
+  assert.equal(isVerifiedVersion("1.10.0-rc.1", ["1.10.0"]), false);
   assert.equal(isVerifiedVersion("2.1.348", ["2.1.348"]), true);
   assert.equal(isVerifiedVersion("2.1.347", ["2.1.348"]), false);
   assert.equal(isVerifiedVersion("2.2.0", ["2.1.348"]), false);
+  assert.equal(isVerifiedVersion("2.5.1-dev", ["2.5.1"]), false);
 });
 
 test("6.2 & 6.6 independent gating, agy promotion refusal, missing managed evidence", () => {
@@ -265,7 +275,7 @@ test("6.4 claude live MessageDisplay (delta+final, ticket 26) and privacy canary
   assert.equal(excerpt(canarySecret), "[redacted]");
 });
 
-test("6.5 opencode live JSON event stream (ticket 27, v2.5.1) and privacy canary", () => {
+test("6.5 opencode live JSON event stream (ticket 27, v2.5.1): nested session binding, finalized text, privacy canary", () => {
   const d = opencode("ses-27");
   assert.deepEqual(
     d({
@@ -281,9 +291,50 @@ test("6.5 opencode live JSON event stream (ticket 27, v2.5.1) and privacy canary
       type: "text",
       timestamp: 1797457695549,
       sessionID: "ses-27",
-      part: { id: "p2", sessionID: "ses-27", messageID: "m1", type: "text", text: "OK" },
+      part: {
+        id: "p2",
+        sessionID: "ses-27",
+        messageID: "m1",
+        type: "text",
+        text: "OK",
+        time: { start: 1797457695532, end: 1797457695549 },
+      },
     }),
     [{ kind: "excerpt", text: "OK" }],
+  );
+  // Nested part.sessionID mismatch MUST fail closed with gap()
+  assert.deepEqual(
+    d({
+      type: "text",
+      timestamp: 1797457695550,
+      sessionID: "ses-27",
+      part: {
+        id: "p-cross",
+        sessionID: "other-session",
+        messageID: "m1",
+        type: "text",
+        text: "LEAK",
+        time: { start: 1, end: 2 },
+      },
+    }),
+    [{ kind: "gap" }],
+  );
+  // Unfinalized text (missing time.end) MUST fail closed with gap()
+  assert.deepEqual(
+    d({
+      type: "text",
+      timestamp: 1797457695550,
+      sessionID: "ses-27",
+      part: {
+        id: "p-unfin",
+        sessionID: "ses-27",
+        messageID: "m1",
+        type: "text",
+        text: "partial",
+        time: { start: 1 },
+      },
+    }),
+    [{ kind: "gap" }],
   );
   // Replay of same part id deduplicates
   assert.deepEqual(
@@ -291,7 +342,14 @@ test("6.5 opencode live JSON event stream (ticket 27, v2.5.1) and privacy canary
       type: "text",
       timestamp: 1797457695549,
       sessionID: "ses-27",
-      part: { id: "p2", sessionID: "ses-27", messageID: "m1", type: "text", text: "OK" },
+      part: {
+        id: "p2",
+        sessionID: "ses-27",
+        messageID: "m1",
+        type: "text",
+        text: "OK",
+        time: { start: 1797457695532, end: 1797457695549 },
+      },
     }),
     [],
   );
@@ -315,6 +373,7 @@ test("6.5 opencode live JSON event stream (ticket 27, v2.5.1) and privacy canary
       messageID: "m2",
       type: "text",
       text: "OPENCODE_CANARY_TOKEN=sk-secret999999",
+      time: { start: 1797457695550, end: 1797457695555 },
     },
   });
   assert.deepEqual(red, [{ kind: "excerpt", text: "[redacted]" }]);
@@ -408,4 +467,206 @@ test("6.2 one host disabled (-builtin:harness-claude): other three remain loaded
   assert.equal(byHost["pi"]?.["enabled"], true);
   assert.equal(byHost["opencode"]?.["enabled"], true);
   assert.equal(byHost["agy"]?.["enabled"], true);
+});
+
+test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, drift revert, and unaffected managed mail", async (t) => {
+  const M = lab("managed");
+  const d = M.child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+
+  // Register pi:p, pi:peer2, and agy:a
+  const pReg = M.issue("p", "pi:p");
+  M.issue("p2", "pi:peer2");
+  M.issue("a", "agy:a");
+  const pInc = String(pReg["inc"]);
+
+  // Stage approved packages/pi and packages/web
+  const stageDir = M.dir + "/stage";
+  const piDir = new URL("../packages/pi", import.meta.url).pathname;
+  const webDir = new URL("../packages/web", import.meta.url).pathname;
+  const piSha = createHash("sha256")
+    .update(readFileSync(join(piDir, "manifest.json")))
+    .digest("hex");
+  const webSha = createHash("sha256")
+    .update(readFileSync(join(webDir, "manifest.json")))
+    .digest("hex");
+  const extBin = new URL("../bin/extensions.ts", import.meta.url).pathname;
+  assert.equal(
+    spawnSync(process.execPath, [extBin, "stage", piDir, stageDir, piSha], {
+      encoding: "utf8",
+    }).status,
+    0,
+  );
+  assert.equal(
+    spawnSync(process.execPath, [extBin, "stage", webDir, stageDir, webSha], {
+      encoding: "utf8",
+    }).status,
+    0,
+  );
+
+  // Grant adapter + view
+  M.call(
+    "op",
+    "grant",
+    "adapter",
+    "pi:p",
+    "--project",
+    "lab",
+    "--package",
+    piSha,
+    "--out",
+    M.dir + "/adp",
+  );
+  M.call(
+    "op",
+    "grant",
+    "view",
+    "--project",
+    "lab",
+    "--package",
+    webSha,
+    "--out",
+    M.dir + "/view",
+  );
+
+  // Operator promotes pi via single production command `content --source pi-v3@1.10.0`
+  const prom = M.call(
+    "op",
+    "content",
+    "pi:p",
+    "--project",
+    "lab",
+    "--state",
+    "on",
+    "--source",
+    "pi-v3@1.10.0",
+  );
+  assert.equal(prom["rollout"], "canary");
+  assert.equal(prom["synthetic"], false);
+  assert.equal(prom["version"], "1.10.0");
+
+  const agyDir = new URL("../packages/agy", import.meta.url).pathname;
+  const agySha = createHash("sha256")
+    .update(readFileSync(join(agyDir, "manifest.json")))
+    .digest("hex");
+  assert.equal(
+    spawnSync(process.execPath, [extBin, "stage", agyDir, stageDir, agySha], {
+      encoding: "utf8",
+    }).status,
+    0,
+  );
+  M.call(
+    "op",
+    "grant",
+    "adapter",
+    "agy:a",
+    "--project",
+    "lab",
+    "--package",
+    agySha,
+    "--out",
+    M.dir + "/adp-agy",
+  );
+  // agy promotion via operator CLI MUST be refused even with an active adapter grant
+  const agyRefused = spawnSync(
+    process.execPath,
+    M.args(
+      "op",
+      "content",
+      "agy:a",
+      "--project",
+      "lab",
+      "--state",
+      "on",
+      "--source",
+      "agy-headless@1.5.31",
+    ),
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.notEqual(agyRefused.status, 0);
+  assert.match(agyRefused.stderr, /unverified host: agy/);
+
+  // Request view projection to open a Follow lease for pi:p
+  M.call("view", "projection", "--follow", pInc);
+
+  // 1) Verified version 1.10.0 through REAL installed supervisor -> ACCEPTED
+  const piArgs = [
+    extBin,
+    "sample",
+    join(stageDir, piSha),
+    piSha,
+    M.root,
+    M.dir + "/adp",
+  ];
+  const goodBatch = JSON.stringify([
+    { type: "session", id: "p", version: 3 },
+    {
+      type: "message",
+      id: "e1",
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Canary live ok" }],
+      },
+    },
+  ]);
+  const rGood = spawnSync(process.execPath, [...piArgs, "1.10.0"], {
+    input: goodBatch + "\n",
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(rGood.status, 0, rGood.stderr);
+  const proj = M.call("view", "projection", "--follow", pInc);
+  assert.match(JSON.stringify(proj["content"]), /Canary live ok/);
+
+  // 2) Unverified version 1.11.0 through REAL supervisor -> AUTO-REVERT to hold + audit
+  await new Promise((r) => setTimeout(r, 1100));
+  M.call("view", "projection", "--follow", pInc);
+  const rBadVer = spawnSync(process.execPath, [...piArgs, "1.11.0"], {
+    input: goodBatch + "\n",
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(rBadVer.status, 0, rBadVer.stderr);
+  const stAfterVer = M.call("p", "status");
+  const hsAfterVer = stAfterVer["harnesses"];
+  assert.ok(Array.isArray(hsAfterVer));
+  const piAfterVer = hsAfterVer.find((h) => h["host"] === "pi");
+  assert.equal(piAfterVer?.["rollout"], "hold");
+  assert.equal(piAfterVer?.["revertedReason"], "unverified_version");
+
+  // Managed pull delivery (send -> inbox -> ack) MUST stay completely unaffected
+  const sent = M.call("p", "send", "--to", "pi:peer2", "--body", "mail survives revert");
+  const msgId = String(val(sent, "id"));
+  const inbox = M.call("p2", "inbox");
+  assert.match(JSON.stringify(inbox), /mail survives revert/);
+  M.call("p2", "ack", msgId);
+
+  // 3) Re-promote pi, then send 50 unknown/malformed records through REAL supervisor -> DRIFT REVERT
+  M.call(
+    "op",
+    "content",
+    "pi:p",
+    "--project",
+    "lab",
+    "--state",
+    "on",
+    "--source",
+    "pi-v3@1.10.0",
+  );
+  M.call("view", "projection", "--follow", pInc);
+  const badBatch = JSON.stringify(Array.from({ length: 50 }, () => ({ bad: 1 })));
+  const rDrift = spawnSync(process.execPath, [...piArgs, "1.10.0"], {
+    input: badBatch + "\n",
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(rDrift.status, 0, rDrift.stderr);
+  const stAfterDrift = M.call("p", "status");
+  const hsAfterDrift = stAfterDrift["harnesses"];
+  assert.ok(Array.isArray(hsAfterDrift));
+  const piAfterDrift = hsAfterDrift.find((h) => h["host"] === "pi");
+  assert.equal(piAfterDrift?.["rollout"], "hold");
+  assert.equal(piAfterDrift?.["revertedReason"], "drift");
 });

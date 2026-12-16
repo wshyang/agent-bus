@@ -106,12 +106,34 @@ export class Hub {
     );
   }
   driftWouldTrip(k: string, bad: boolean) {
+    return this.driftBatchWouldTrip(k, [bad]);
+  }
+  driftBatch(k: string, flags: readonly boolean[]) {
     const s = this.sources.get(k);
-    if (!s) return false;
+    if (!s || flags.length === 0) return false;
+    let d = this.drifts.get(k);
+    if (!d || d.profile !== s.profile) {
+      d = { profile: s.profile, ring: [] };
+      this.drifts.set(k, d);
+    }
+    for (const bad of flags) {
+      d.ring.push(bad);
+      if (d.ring.length > 500) d.ring.shift();
+    }
+    const bads = d.ring.reduce((n, b) => n + (b ? 1 : 0), 0);
+    if (d.ring.length >= 50 && bads / d.ring.length > 0.01) {
+      this.drifts.delete(k);
+      return true;
+    }
+    return false;
+  }
+  driftBatchWouldTrip(k: string, flags: readonly boolean[]) {
+    const s = this.sources.get(k);
+    if (!s || flags.length === 0) return false;
     const cur = this.drifts.get(k),
       ring = cur && cur.profile === s.profile ? cur.ring : [],
-      next = [...ring, bad];
-    if (next.length > 500) next.shift();
+      next = [...ring, ...flags];
+    if (next.length > 500) next.splice(0, next.length - 500);
     const bads = next.reduce((n, b) => n + (b ? 1 : 0), 0);
     return next.length >= 50 && bads / next.length > 0.01;
   }

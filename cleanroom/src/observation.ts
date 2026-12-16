@@ -4,8 +4,10 @@ import { bytes, check, id, num, hash, name, type Data } from "./common.ts";
 import { resolve, human, required, live, type Context } from "./domain.ts";
 import {
   HARNESS_PROFILES,
+  checkHarnessVersion,
   harnessEnabled,
   isHarnessHost,
+  promoteHarness,
   readHarnessState,
   revertHarness,
 } from "./harness.ts";
@@ -48,6 +50,10 @@ export function observe(
       });
       return { enabled: false };
     }
+    const rawSource = z.string().min(1).max(128).parse(a["source"]);
+    const atIdx = rawSource.indexOf("@");
+    const srcPart = atIdx >= 0 ? rawSource.slice(0, atIdx) : rawSource;
+    const promoteVersion = atIdx >= 0 ? rawSource.slice(atIdx + 1) : undefined;
     const src = z
       .enum([
         "synthetic.pi-v3",
@@ -59,20 +65,27 @@ export function observe(
         "opencode-local",
         "agy-headless",
       ])
-      .parse(a["source"]);
+      .parse(srcPart);
     const hostPrefix = p.id.split(":")[0] ?? "";
     const synthetic = src.startsWith("synthetic.");
+    check(!(synthetic && promoteVersion !== undefined), "source mismatch");
     const bare = synthetic ? src.slice("synthetic.".length) : src;
     check(bare.startsWith(hostPrefix + "-"), "source mismatch");
+    let promoted: string | undefined;
     if (isHarnessHost(hostPrefix) && !synthetic) {
       check(harnessEnabled(hostPrefix), "harness extension disabled");
-      if (hostPrefix === "agy")
-        check(
-          false,
-          HARNESS_PROFILES.agy.unverifiedReason ?? "unverified host: agy",
-        );
-      const hs = readHarnessState(s)[hostPrefix];
-      check(hs.rollout === "canary", `harness at hold: ${hostPrefix}`);
+      if (promoteVersion !== undefined) {
+        promoteHarness(s, hostPrefix, promoteVersion);
+        promoted = promoteVersion;
+      } else {
+        if (hostPrefix === "agy")
+          check(
+            false,
+            HARNESS_PROFILES.agy.unverifiedReason ?? "unverified host: agy",
+          );
+        const hs = readHarnessState(s)[hostPrefix];
+        check(hs.rollout === "canary", `harness at hold: ${hostPrefix}`);
+      }
     }
     const old = p.grant;
     p.source = src;
@@ -82,7 +95,9 @@ export function observe(
       if (deferred) hub.expire(now);
       if (old) hub.revoke(old);
     });
-    return { source: src, synthetic };
+    return promoted !== undefined
+      ? { source: src, synthetic, rollout: "canary", version: promoted }
+      : { source: src, synthetic };
   }
   if (cmd.action === "demand" || cmd.action === "publish") {
     const p = required(c);
@@ -93,10 +108,15 @@ export function observe(
       .strictObject({
         ticket: name,
         events: z.unknown(),
+        version: z.string().min(1).max(64).optional(),
         stats: z
           .strictObject({
             events: z.int().nonnegative().optional(),
             bytes: z.int().nonnegative().optional(),
+            records: z.int().nonnegative().max(1000).optional(),
+            unknown: z.int().nonnegative().max(1000).optional(),
+            crash: z.boolean().optional(),
+            privacyFail: z.boolean().optional(),
           })
           .optional(),
       })
@@ -110,19 +130,64 @@ export function observe(
     // ring sample is rolled back if the write itself fails.
     hub.checkTicket(p.grant, q.ticket, now);
     const events = hub.parseEvents(q.events);
+    const hostPrefix = p.id.split(":")[0] ?? "";
+    const isReal = !p.source.startsWith("synthetic.") && isHarnessHost(hostPrefix);
+    // 6.2 real-source runtime checks: unverified version, decoder crash,
+    // and privacy failure immediately drop the host to hold with audit.
+    if (isReal && isHarnessHost(hostPrefix)) {
+      if (q.version !== undefined) {
+        const verOut = checkHarnessVersion(s, hostPrefix, q.version, at);
+        if (verOut.reverted) {
+          const grant = p.grant;
+          queue(() => {
+            hub.expire(now);
+            if (grant) hub.revoke(grant);
+            for (const g of verOut.revokedGrants) hub.revoke(g);
+          });
+          return { accepted: false, hold: true, error: "unverified version" };
+        }
+      }
+      if (q.stats?.crash === true || q.stats?.privacyFail === true) {
+        const reason =
+          q.stats.crash === true ? "decoder_crash" : "privacy_failure";
+        const grant = p.grant;
+        const revOut = revertHarness(s, hostPrefix, reason, at);
+        queue(() => {
+          hub.expire(now);
+          if (grant) hub.revoke(grant);
+          for (const g of revOut.revokedGrants) hub.revoke(g);
+        });
+        return {
+          accepted: false,
+          hold: true,
+          error: reason === "decoder_crash" ? "decoder crash" : "privacy failure",
+        };
+      }
+    }
     if (q.stats) {
       const len = Array.isArray(q.events) ? q.events.length : -1,
         size = bytes(JSON.stringify(q.events) ?? ""),
-        bad =
+        mismatch =
           (q.stats.events !== undefined && q.stats.events !== len) ||
           (q.stats.bytes !== undefined && q.stats.bytes !== size);
+      const flags: boolean[] = [];
+      if (
+        isReal &&
+        q.stats.records !== undefined &&
+        q.stats.records > 0
+      ) {
+        const unk = Math.min(q.stats.unknown ?? 0, q.stats.records);
+        for (let i = 0; i < q.stats.records; i++) flags.push(i < unk);
+      } else {
+        flags.push(mismatch);
+      }
       if (deferred) {
         const grant = p.grant;
-        if (hub.driftWouldTrip(grant, bad)) {
-          const hostPrefix = p.id.split(":")[0] ?? "";
-          const revoked = isHarnessHost(hostPrefix)
-            ? revertHarness(s, hostPrefix, "drift", at).revokedGrants
-            : [];
+        if (hub.driftBatchWouldTrip(grant, flags)) {
+          const revoked =
+            isReal && isHarnessHost(hostPrefix)
+              ? revertHarness(s, hostPrefix, "drift", at).revokedGrants
+              : [];
           p.hold = true;
           p.source = "";
           p.grant = "";
@@ -135,19 +200,19 @@ export function observe(
         }
         queue(() => {
           hub.expire(now);
-          hub.drift(grant, bad);
+          hub.driftBatch(grant, flags);
           hub.put(grant, q.ticket, now, events);
         });
         return { accepted: true };
       }
       const before = hub.driftCopy(p.grant);
       try {
-        if (hub.drift(p.grant, bad)) {
+        if (hub.driftBatch(p.grant, flags)) {
           const old = p.grant;
-          const hostPrefix = p.id.split(":")[0] ?? "";
-          const revoked = isHarnessHost(hostPrefix)
-            ? revertHarness(s, hostPrefix, "drift", at).revokedGrants
-            : [];
+          const revoked =
+            isReal && isHarnessHost(hostPrefix)
+              ? revertHarness(s, hostPrefix, "drift", at).revokedGrants
+              : [];
           p.hold = true;
           p.source = "";
           p.grant = "";

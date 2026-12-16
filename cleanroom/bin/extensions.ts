@@ -283,20 +283,24 @@ async function main() {
       return fail("metadata source unavailable");
     } else if (sample) {
       const first = await demandTicket();
-      check(
-        String(first.profile).startsWith("synthetic." + m.name + "-"),
-        "active synthetic grant required",
-      );
+      const prof = String(first.profile ?? "");
+      const isSynth = prof.startsWith("synthetic." + m.name + "-");
+      const isReal = prof.startsWith(m.name + "-") && m.name !== "agy";
+      check(isSynth || isReal, "active synthetic or canary grant required");
       const ticket = first.ticket;
       check(ticket, "demand returned no ticket");
       const records = z
         .unknown()
         .array()
-        .max(32)
+        .max(64)
         .parse(
           JSON.parse((await lines(process.stdin, 48000).next()).value ?? ""),
         );
-      send({ ticket, records });
+      send(
+        preset
+          ? { ticket, records, real: isReal, version: preset }
+          : { ticket, records, real: isReal },
+      );
     } else {
       const event = z
         .strictObject({

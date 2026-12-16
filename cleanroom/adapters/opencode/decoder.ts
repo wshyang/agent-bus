@@ -32,15 +32,27 @@ export function opencode(session: string) {
       return ref(x["id"]) && typeof x["directory"] === "string" ? [] : gap();
     }
     // Live opencode v2.5.1 JSON event stream (ticket 27): carries `sessionID`.
+    // Never trust outer sessionID over nested part.sessionID: fail closed
+    // with gap() on mismatch or missing messageID/finalized timestamp.
     if (typeof x["sessionID"] === "string" && x["session_id"] === undefined) {
       const liveSid = x["sessionID"];
       if (!ref(liveSid)) return gap();
       if (liveSid !== session) return [];
-      if (t === "step_start") return [];
+      const part = x["part"];
+      if (part !== undefined) {
+        if (
+          !obj(part) ||
+          !ref(part["sessionID"]) ||
+          part["sessionID"] !== session ||
+          !ref(part["messageID"])
+        )
+          return gap();
+      }
+      if (t === "step_start") return obj(part) ? [] : gap();
       if (t === "step_finish") {
+        if (!obj(part)) return gap();
         retryStreak = 0;
-        const part = x["part"];
-        const reason = obj(part) ? part["reason"] : undefined;
+        const reason = part["reason"];
         if (reason === "stop" || reason === "length" || reason === "toolUse")
           return [{ kind: "stopped", reason, streak: 0 }];
         return [];
@@ -63,8 +75,13 @@ export function opencode(session: string) {
         return issue(msg);
       }
       if (t === "text") {
-        const part = x["part"];
-        if (!obj(part) || !ref(part["id"]) || part["type"] !== "text")
+        if (
+          !obj(part) ||
+          !ref(part["id"]) ||
+          part["type"] !== "text" ||
+          !obj(part["time"]) ||
+          typeof part["time"]["end"] !== "number"
+        )
           return gap();
         const seen = once(part["id"], x);
         if (seen) return seen;
