@@ -13,7 +13,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  rmdirSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -252,55 +251,220 @@ export function dirLock(dir: string, wait = true): () => void {
     return () => closeSync(fd);
   }
   const lockPath = dir + ".lockdir",
+    pidPath = lockPath + "/pid",
+    guardPath = lockPath + ".steal",
     deadline = Date.now() + (wait ? 5000 : 0);
-  for (;;) {
+  const readPid = (base: string): number | null => {
     try {
-      mkdirSync(lockPath, { mode: 0o700 });
-      break;
+      const n = Number(readFileSync(base + "/pid", "utf8").trim());
+      return n > 0 ? n : null;
     } catch (e) {
-      if (
-        !(e instanceof Error) ||
-        !("code" in e) ||
-        e.code !== "EEXIST"
-      )
-        throw e;
+      if (e instanceof Error && "code" in e && e.code === "ENOENT") return null;
+      throw e;
     }
-    let stale = false;
+  };
+  const staleLock = ():
+    | { dev: number; ino: number; pid: number | null }
+    | undefined => {
     try {
-      const holder = Number(
-        readFileSync(lockPath + "/pid", "utf8").trim(),
-      );
-      if (holder > 0 && holder !== process.pid) {
+      const st = lstatSync(lockPath),
+        pid = readPid(lockPath);
+      if (pid !== null) {
+        if (pid === process.pid) return undefined;
         try {
-          process.kill(holder, 0);
-        } catch {
-          stale = true;
+          process.kill(pid, 0);
+          return undefined;
+        } catch (e) {
+          if (
+            !(e instanceof Error && "code" in e && e.code === "ESRCH")
+          )
+            return undefined;
+        }
+      } else if (Date.now() - st.mtimeMs <= 2000) return undefined;
+      return { dev: st.dev, ino: st.ino, pid };
+    } catch (e) {
+      if (e instanceof Error && "code" in e && e.code === "ENOENT")
+        return undefined;
+      throw e;
+    }
+  };
+  const dropOwnedFile = (
+    path: string,
+    st: { dev: number; ino: number },
+  ) => {
+    try {
+      const cur = lstatSync(path);
+      if (cur.dev !== st.dev || cur.ino !== st.ino) return;
+      const gone =
+        path + ".drop-" + process.pid + "-" +
+        randomBytes(4).toString("hex");
+      renameSync(path, gone);
+      const moved = lstatSync(gone);
+      if (moved.dev === st.dev && moved.ino === st.ino) {
+        unlinkSync(gone);
+      } else if (!existsSync(path)) {
+        renameSync(gone, path);
+      }
+    } catch {}
+  };
+  const clearGuard = () => {
+    try {
+      const st = lstatSync(guardPath),
+        gpid = Number(readFileSync(guardPath, "utf8").trim()),
+        age = Date.now() - st.mtimeMs;
+      let dead = false;
+      if (gpid > 0) {
+        try {
+          process.kill(gpid, 0);
+        } catch (e) {
+          dead =
+            e instanceof Error && "code" in e && e.code === "ESRCH";
         }
       }
-    } catch {
-      stale = Date.now() - statSync(lockPath).mtimeMs > 2000;
-    }
-    if (stale) {
-      const dead = lockPath + ".stale-" + process.pid;
+      if (age > 2000 && (dead || !(gpid > 0)))
+        dropOwnedFile(guardPath, st);
+    } catch {}
+  };
+  const create = (): (() => void) | undefined => {
+    const tmp =
+      lockPath + ".new-" + process.pid + "-" +
+      randomBytes(4).toString("hex");
+    mkdirSync(tmp, { mode: 0o700 });
+    try {
+      writeFileSync(tmp + "/pid", String(process.pid), {
+        mode: 0o600,
+        flag: "wx",
+      });
+      const st = statSync(tmp);
+      if (existsSync(lockPath)) return undefined;
       try {
-        renameSync(lockPath, dead);
-        rmSync(dead, { recursive: true, force: true });
-      } catch {}
+        renameSync(tmp, lockPath);
+      } catch (e) {
+        if (
+          e instanceof Error &&
+          "code" in e &&
+          (e.code === "EEXIST" ||
+            e.code === "ENOTEMPTY" ||
+            e.code === "ENOTDIR" ||
+            e.code === "EISDIR")
+        )
+          return undefined;
+        throw e;
+      }
+      return () => {
+        try {
+          const cur = lstatSync(lockPath);
+          if (cur.dev !== st.dev || cur.ino !== st.ino) return;
+          if (
+            Number(readFileSync(pidPath, "utf8").trim()) !== process.pid
+          )
+            return;
+          const gone =
+            lockPath + ".release-" + process.pid + "-" +
+            randomBytes(4).toString("hex");
+          renameSync(lockPath, gone);
+          rmSync(gone, { recursive: true, force: true });
+        } catch {}
+      };
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  for (;;) {
+    if (existsSync(guardPath)) {
+      clearGuard();
+      if (Date.now() >= deadline) fail("root busy", 1);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      continue;
+    }
+    const got = create();
+    if (got) return got;
+    const stale = staleLock();
+    if (stale) {
+      // Serialize stealers; after renaming, verify the moved dir is still
+      // the exact inode+pid judged dead. If not, restore it immediately.
+      let fd: number | undefined,
+        guardSt: { dev: number; ino: number } | undefined;
+      try {
+        fd = openSync(guardPath, "wx", 0o600);
+        const gst = fstatSync(fd);
+        guardSt = { dev: Number(gst.dev), ino: Number(gst.ino) };
+        writeFileSync(fd, String(process.pid));
+      } catch (e) {
+        if (fd !== undefined) {
+          closeSync(fd);
+          fd = undefined;
+          if (guardSt) dropOwnedFile(guardPath, guardSt);
+        }
+        if (
+          !(e instanceof Error && "code" in e && e.code === "EEXIST")
+        )
+          throw e;
+        clearGuard();
+      }
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+          const again = staleLock();
+          if (
+            again &&
+            again.dev === stale.dev &&
+            again.ino === stale.ino &&
+            again.pid === stale.pid
+          ) {
+            const moved =
+              lockPath + ".stale-" + process.pid + "-" +
+              randomBytes(4).toString("hex");
+            let renamed = false;
+            try {
+              renameSync(lockPath, moved);
+              renamed = true;
+            } catch (e) {
+              if (
+                !(e instanceof Error && "code" in e && e.code === "ENOENT")
+              )
+                throw e;
+            }
+            if (renamed) {
+              let same = false;
+              try {
+                const m = lstatSync(moved),
+                  mp = readPid(moved);
+                same =
+                  m.dev === again.dev &&
+                  m.ino === again.ino &&
+                  mp === again.pid;
+              } catch {}
+              if (same) {
+                rmSync(moved, { recursive: true, force: true });
+                const retry = create();
+                if (retry) return retry;
+              } else {
+                // We moved a live or replaced lock; put it back only if the
+                // lock path is still free, otherwise this is a real bug.
+                if (!existsSync(lockPath)) {
+                  try {
+                    renameSync(moved, lockPath);
+                  } catch (e) {
+                    if (existsSync(lockPath))
+                      fail("lock steal conflict", 1);
+                    throw e;
+                  }
+                } else fail("lock steal conflict", 1);
+              }
+            }
+          }
+        } finally {
+          if (guardSt) dropOwnedFile(guardPath, guardSt);
+        }
+      }
+      if (Date.now() >= deadline) fail("root busy", 1);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
       continue;
     }
     if (Date.now() >= deadline) fail("root busy", 1);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
   }
-  writeFileSync(lockPath + "/pid", String(process.pid), {
-    mode: 0o600,
-    flag: "wx",
-  });
-  return () => {
-    try {
-      unlinkSync(lockPath + "/pid");
-      rmdirSync(lockPath);
-    } catch {}
-  };
 }
 export function fault(at: string) {
   if (process.env["AIR_TEST_FAULT"] === at)
