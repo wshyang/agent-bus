@@ -316,7 +316,10 @@ async function main() {
         send(r);
         continue;
       }
-      check(!r.code, "operation failed");
+      check(
+        !r.code,
+        "operation failed: " + String(r.data["error"] ?? r.code),
+      );
       const data = JSON.stringify(r.data);
       check(bytes(data) <= 8191, "result exceeds native limit");
       return write(r.data);

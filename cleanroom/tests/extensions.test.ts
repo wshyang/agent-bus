@@ -2,7 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { writeFileSync, chmodSync, cpSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  writeFileSync,
+  chmodSync,
+  cpSync,
+  readFileSync,
+  mkdirSync,
+} from "node:fs";
 import { lab, ready, val, parse, temp } from "./util.ts";
 const tool = resolve("bin/extensions.ts");
 export function extension(a: string[], input = "", code = 0) {
@@ -85,4 +92,88 @@ test("all deployable directories stage independently", () => {
       digest = val(extension(["inspect", path]), "digest");
     extension(["stage", path, temp() + "/stage", digest]);
   }
+});
+
+test("sample publish RPC failure surfaces daemon error text", async (t) => {
+  const { root, dir, child, call, issue } = lab("managed");
+  const daemon = child("op", "daemon", "start");
+  t.after(() => daemon.kill());
+  await ready(daemon);
+  const peer = issue("a", "pi:p"),
+    inc = val(peer, "inc");
+  call(
+    "op",
+    "grant",
+    "view",
+    "--project",
+    "lab",
+    "--package",
+    createHash("sha256").update("view").digest("hex"),
+    "--out",
+    dir + "/view",
+  );
+  const src = temp() + "/pkg";
+  mkdirSync(src);
+  const main = `import { createInterface } from "node:readline";
+const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+const raw = String((await input.next()).value);
+process.stdout.write(raw + "\\n");
+const hello = JSON.parse(raw);
+await input.next();
+process.stdout.write(JSON.stringify({
+  action: "publish",
+  args: { body: JSON.stringify({ ticket: "wrong-ticket", events: [] }) },
+  op: hello.nonce,
+}) + "\\n");
+`;
+  const sha = createHash("sha256").update(main).digest("hex");
+  writeFileSync(src + "/main.ts", main);
+  writeFileSync(
+    src + "/manifest.json",
+    JSON.stringify({
+      name: "pi",
+      version: "1.0.0",
+      wire: 1,
+      node: process.version,
+      os: process.platform,
+      argv: ["main.ts"],
+      kind: "adapter",
+      grants: ["publish"],
+      files: { "main.ts": sha },
+      maxFrame: 65536,
+    }),
+  );
+  const digest = val(extension(["inspect", src]), "digest");
+  const path = val(extension(["stage", src, dir + "/stage", digest]), "path");
+  call(
+    "op",
+    "grant",
+    "adapter",
+    "pi:p",
+    "--project",
+    "lab",
+    "--package",
+    digest,
+    "--out",
+    dir + "/bad",
+  );
+  call(
+    "op",
+    "content",
+    "pi:p",
+    "--project",
+    "lab",
+    "--state",
+    "on",
+    "--source",
+    "synthetic.pi-v3",
+  );
+  call("view", "projection", "--follow", inc);
+  const r = spawnSync(
+    process.execPath,
+    [tool, "sample", path, digest, root, dir + "/bad"],
+    { input: "[]\n", encoding: "utf8", timeout: 8000 },
+  );
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /stale content ticket/);
 });

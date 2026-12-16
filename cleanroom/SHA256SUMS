@@ -27,7 +27,7 @@ d7f37d369179a41aa20f3e693fc98c3364f2bbe5232c8a9c99c69ac4e1be201e  ./adapters/web
 7a054957d3604a9a558a90fcc6e9e89bfe473d70e282852c3570ca4709cab61d  ./adapters/web/main.ts
 61a2f1b70eebc7e4b1cff93b465a928b1e50e792bc43f8d260b70a92bc673790  ./bin/build.ts
 9e87541ce7277b33b058f1a76e05355b60be03353abda72ca44a68e265fe05d3  ./bin/bus.ts
-9c052e3571080e875dd35d4d50c3c10de8c2ed1ca97fc1a8e5546d9f10afd769  ./bin/extensions.ts
+f9f4a7585be90e6c47a692d3d77559c93d22f36e71466894e1d263f836447408  ./bin/extensions.ts
 3b8b85247d316ce56f69849f1dd4c2016de2df65448ce63492a337e70fe71fe5  ./bin/skill-manager.ts
 0abe81b39d6aff08fd23e825e8599b928ddbfb1c7463bd607ca2e0d1fa899535  ./docs/adr/0001-in-process-extensions.md
 2139565eb454329eead3cb42b7f43d9efc571e3e491123ceab7a36f1eacf138d  ./docs/adr/0002-no-daemon-requests.md
@@ -185,7 +185,7 @@ f91475cf5a2b92dad20145b51fcaba7950ec8dc25e7e5dbb4c752aca881fc45f  ./tests/ext-di
 617da61bd0a47db32905e29dcd1aafb27cfacd7a117521dc7b033ccb920d1128  ./tests/ext-load.test.ts
 4829522f11b81340497720258f261627a145dc2710093d0e2444cc5bf5b942f1  ./tests/ext-packs.test.ts
 8e8cf0c55513fb58edd64c0f70f218a112ca5bb2e4bac0963909c213f2d137f6  ./tests/ext-usage.test.ts
-788284697c1d9fb5b18079155aa6a6e3d70f19c572d912972e57baf99d250ad1  ./tests/extensions.test.ts
+d2119d3ae24c6fde64d696d213127e8be971e59a2f4541456eca9b26427bf5e4  ./tests/extensions.test.ts
 d6303d21b3912000fc064a800f17a784c47d64c941687ba31103c52f2fdd4994  ./tests/fixtures/context/extension.json
 318b2fd77f4b9fcecf781cd7fe0ac0dd5610704e8287c1b639df7887ff43b0a0  ./tests/fixtures/context/main.ts
 3c31cdc826f3d98f1fb25b280657db39d4f908beec67d3cdc0abd354439e3530  ./tests/fixtures/ext-access-throws/extension.json
