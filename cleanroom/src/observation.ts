@@ -5,11 +5,14 @@ import { resolve, human, required, live, type Context } from "./domain.ts";
 import {
   HARNESS_PROFILES,
   checkHarnessVersion,
+  deleteGrantBinding,
   harnessEnabled,
   isHarnessHost,
   promoteHarness,
+  readGrantBinding,
   readHarnessState,
   revertHarness,
+  writeGrantBinding,
 } from "./harness.ts";
 const seen = new Map<string, { seq: number; at: number }>();
 const deferredEffects = new WeakMap<Context, () => void>();
@@ -50,6 +53,7 @@ export function observe(
     check(!p.nested && p.adapter && live(p, at));
     if (z.enum(["on", "off"]).parse(a["state"]) === "off") {
       const old = p.grant;
+      if (old) deleteGrantBinding(s, old);
       p.source = "";
       p.grant = "";
       queue(() => {
@@ -58,10 +62,30 @@ export function observe(
       });
       return { enabled: false };
     }
-    const rawSource = z.string().min(1).max(128).parse(a["source"]);
-    const atIdx = rawSource.indexOf("@");
-    const srcPart = atIdx >= 0 ? rawSource.slice(0, atIdx) : rawSource;
-    const promoteVersion = atIdx >= 0 ? rawSource.slice(atIdx + 1) : undefined;
+    // Real-source format: `<profile>[@<version>][#<stamp>[@<eofOffset>]]`
+    // where `<stamp>` is the operator-approved `dev:ino:birthtimeMs` handle
+    // and `<eofOffset>` is the pre-attach EOF baseline in bytes.
+    const rawSource = z.string().min(1).max(256).parse(a["source"]);
+    const hashIdx = rawSource.indexOf("#");
+    const beforeHash = hashIdx >= 0 ? rawSource.slice(0, hashIdx) : rawSource;
+    const handleSpec = hashIdx >= 0 ? rawSource.slice(hashIdx + 1) : undefined;
+    const atIdx = beforeHash.indexOf("@");
+    const srcPart = atIdx >= 0 ? beforeHash.slice(0, atIdx) : beforeHash;
+    const promoteVersion = atIdx >= 0 ? beforeHash.slice(atIdx + 1) : undefined;
+    let approvedStamp: string | undefined;
+    let baselineCursor = 0;
+    if (handleSpec !== undefined) {
+      const curIdx = handleSpec.lastIndexOf("@");
+      approvedStamp = curIdx >= 0 ? handleSpec.slice(0, curIdx) : handleSpec;
+      check(approvedStamp.length > 0 && approvedStamp.length <= 128, "invalid source handle");
+      if (curIdx >= 0) {
+        baselineCursor = Number(handleSpec.slice(curIdx + 1));
+        check(
+          Number.isSafeInteger(baselineCursor) && baselineCursor >= 0,
+          "invalid baseline cursor",
+        );
+      }
+    }
     const src = z
       .enum([
         "synthetic.pi-v3",
@@ -76,7 +100,10 @@ export function observe(
       .parse(srcPart);
     const hostPrefix = p.id.split(":")[0] ?? "";
     const synthetic = src.startsWith("synthetic.");
-    check(!(synthetic && promoteVersion !== undefined), "source mismatch");
+    check(
+      !(synthetic && (promoteVersion !== undefined || approvedStamp !== undefined)),
+      "source mismatch",
+    );
     const bare = synthetic ? src.slice("synthetic.".length) : src;
     check(bare.startsWith(hostPrefix + "-"), "source mismatch");
     let promoted: string | undefined;
@@ -96,9 +123,12 @@ export function observe(
       }
     }
     const old = p.grant;
+    if (old) deleteGrantBinding(s, old);
     p.source = src;
     p.grant = id();
     p.hold = false; // 4.4c rebind is the only hold revert
+    if (!synthetic && approvedStamp !== undefined)
+      writeGrantBinding(s, p.grant, { stamp: approvedStamp, cursor: baselineCursor });
     queue(() => {
       if (deferred) hub.expire(now);
       if (old) hub.revoke(old);
@@ -113,18 +143,24 @@ export function observe(
     if (cmd.action === "demand") {
       if (!realGrantActive(s, p)) {
         if (p.grant) hub.revoke(p.grant);
-        return { ticket: null, profile: null, grant: null };
+        return { ticket: null, profile: null, grant: null, stamp: null, cursor: null };
       }
+      const binding = readGrantBinding(s, p.grant);
       return {
         ticket: hub.reserve(p.grant, now),
         profile: p.source || null,
         grant: p.grant || null,
+        stamp: binding?.stamp ?? null,
+        cursor: binding?.cursor ?? null,
       };
     }
     const q = z
       .strictObject({
         ticket: name,
         grant: name.optional(),
+        stamp: z.string().min(1).max(128).optional(),
+        cursor: z.int().nonnegative().optional(),
+        nextCursor: z.int().nonnegative().optional(),
         events: z.unknown(),
         version: z.string().min(1).max(64).optional(),
         stats: z
@@ -181,11 +217,23 @@ export function observe(
         q.version !== undefined &&
           q.stats !== undefined &&
           q.stats.records !== undefined &&
-          q.stats.records > 0 &&
           q.stats.flags !== undefined &&
           q.stats.flags.length === q.stats.records,
         "real-source publish requires version and qualifying stats",
       );
+      const binding = readGrantBinding(s, p.grant);
+      if (binding) {
+        check(
+          q.stamp === binding.stamp,
+          "source handle does not match operator-approved grant",
+        );
+        check(
+          q.cursor === binding.cursor &&
+            q.nextCursor !== undefined &&
+            q.nextCursor >= binding.cursor,
+          "stale source cursor",
+        );
+      }
       const verOut = checkHarnessVersion(s, hostPrefix, q.version, at);
       if (verOut.reverted) {
         const grant = p.grant;
@@ -196,6 +244,11 @@ export function observe(
         });
         return { accepted: false, hold: true, error: "unverified version" };
       }
+      if (binding && q.nextCursor !== undefined)
+        writeGrantBinding(s, p.grant, {
+          stamp: binding.stamp,
+          cursor: q.nextCursor,
+        });
     }
     const events = hub.parseEvents(q.events);
     if (q.stats) {

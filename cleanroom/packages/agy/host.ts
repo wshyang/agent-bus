@@ -65,6 +65,8 @@ export async function host(
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     let rawChunk = "";
+    let nextCursor = offset;
+    let headerLine: string | undefined;
     try {
       const st = fstatSync(fd);
       if (
@@ -73,33 +75,60 @@ export async function host(
         st.size < offset
       )
         throw Error("source handle fenced");
+      // For Pi when resuming past offset 0, verify line 1 is the bound v3 header.
+      if (harness === "pi" && offset > 0) {
+        const hbuf = Buffer.alloc(Math.min(4096, st.size));
+        const hn = readSync(fd, hbuf, 0, hbuf.length, 0);
+        const hlf = hbuf.subarray(0, hn).indexOf(10);
+        if (hlf < 0) throw Error("missing pi session header");
+        headerLine = new TextDecoder("utf8", { fatal: true }).decode(
+          hbuf.subarray(0, hlf),
+        );
+      }
       const maxRead = Math.min(65536, st.size - offset);
       const buf = Buffer.alloc(maxRead);
       const n = maxRead > 0 ? readSync(fd, buf, 0, maxRead, offset) : 0;
       const stAfter = fstatSync(fd);
       if (fileStamp(stAfter) !== approved || identity(path) !== approved)
         throw Error("source handle changed during read");
-      rawChunk = new TextDecoder("utf8", { fatal: true }).decode(
-        buf.subarray(0, n),
-      );
+      // SPEC.md:1790: LF-complete records ONLY; never parse unterminated JSON.
+      const lastLf = buf.subarray(0, n).lastIndexOf(10);
+      if (lastLf >= 0) {
+        rawChunk = new TextDecoder("utf8", { fatal: true }).decode(
+          buf.subarray(0, lastLf),
+        );
+        nextCursor = offset + lastLf + 1;
+      }
     } finally {
       closeSync(fd);
     }
     const decode = factory(hello["session"].slice(harness.length + 1));
-    const lines = rawChunk.split(/\r?\n/).filter((l) => l.length > 0);
+    if (headerLine !== undefined) {
+      const hObj: unknown = JSON.parse(headerLine);
+      if (decode(hObj).length > 0) throw Error("pi session header mismatch");
+    }
+    const lines = rawChunk
+      ? rawChunk.split(/\r?\n/).filter((l) => l.length > 0)
+      : [];
     const events: Event[] = [];
     const flags: boolean[] = [];
     let unknown = 0;
     let crash = false;
     let privacyFail = false;
     for (const line of lines) {
+      if (Buffer.byteLength(line) > 65536) {
+        flags.push(true);
+        unknown++;
+        if (events.length < 128) events.push({ kind: "gap" });
+        continue;
+      }
       let rec: unknown;
       try {
         rec = JSON.parse(line);
       } catch {
         flags.push(true);
         unknown++;
-        events.push({ kind: "gap" });
+        if (events.length < 128) events.push({ kind: "gap" });
         continue;
       }
       try {
@@ -134,6 +163,9 @@ export async function host(
         body: JSON.stringify({
           ticket: x["ticket"],
           grant: x["grant"],
+          stamp: approved,
+          cursor: offset,
+          nextCursor,
           version: x["version"],
           events: outEvents,
           stats,

@@ -237,15 +237,29 @@ async function main() {
             typeof demand.data["grant"] === "string"
               ? demand.data["grant"]
               : "",
+          stamp:
+            typeof demand.data["stamp"] === "string"
+              ? demand.data["stamp"]
+              : "",
+          cursor:
+            typeof demand.data["cursor"] === "number"
+              ? demand.data["cursor"]
+              : 0,
         };
       const prof = String(demand.data["profile"] ?? "");
       const okProf = bridge
         ? prof.startsWith(m.name + "-") && m.name !== "agy"
         : prof.startsWith("synthetic." + m.name + "-");
       if (!okProf)
-        return { ticket: null, profile: demand.data["profile"], grant: "" };
+        return {
+          ticket: null,
+          profile: demand.data["profile"],
+          grant: "",
+          stamp: "",
+          cursor: 0,
+        };
     }
-    return { ticket: null, profile: null, grant: "" };
+    return { ticket: null, profile: null, grant: "", stamp: "", cursor: 0 };
   };
   try {
     send(h);
@@ -305,7 +319,7 @@ async function main() {
         "native source path required",
       );
       const sourcePath = preset ?? "";
-      const stamp = identity(sourcePath);
+      const observedStamp = identity(sourcePath);
       const version = observeHostVersion(m.name);
       const first = await demandTicket();
       const prof = String(first.profile ?? "");
@@ -313,17 +327,24 @@ async function main() {
         prof.startsWith(m.name + "-") && Boolean(first.grant),
         "active canary grant required",
       );
+      // Enforce operator-approved source handle pinned to the daemon grant.
+      check(
+        Boolean(first.stamp) && observedStamp === first.stamp,
+        "source handle does not match operator-approved grant",
+      );
       const ticket = first.ticket;
       check(ticket, "demand returned no ticket");
       realSampleTicket = ticket;
       realSampleGrant = first.grant;
       realSampleVersion = version;
-      const offset = role !== undefined ? Number(role) : 0;
-      check(
-        Number.isSafeInteger(offset) && offset >= 0,
-        "invalid source offset",
-      );
-      send({ path: sourcePath, stamp, ticket, grant: first.grant, version, offset });
+      send({
+        path: sourcePath,
+        stamp: first.stamp,
+        ticket,
+        grant: first.grant,
+        version,
+        offset: first.cursor,
+      });
     } else if (sample) {
       const first = await demandTicket();
       const prof = String(first.profile ?? "");

@@ -317,6 +317,55 @@ export function checkHarnessVersion(
   return revertHarness(s, host, "unverified_version", at);
 }
 
+export type GrantBinding = {
+  stamp: string;
+  cursor: number;
+};
+
+const grantBindingSchema = z.strictObject({
+  stamp: z.string().min(1).max(128),
+  cursor: z.int().nonnegative(),
+});
+
+export function readGrantBinding(
+  s: State,
+  grant: string,
+): GrantBinding | null {
+  const mapParsed = z.record(z.string(), z.unknown()).safeParse(s.ext["harnessGrants"]);
+  if (!mapParsed.success || !Object.hasOwn(mapParsed.data, grant)) return null;
+  const parsed = grantBindingSchema.safeParse(mapParsed.data[grant]);
+  return parsed.success ? parsed.data : null;
+}
+
+export function writeGrantBinding(
+  s: State,
+  grant: string,
+  binding: GrantBinding,
+): void {
+  const rawMap = s.ext["harnessGrants"];
+  const next: Record<string, Data> = {};
+  if (rawMap && typeof rawMap === "object" && !Array.isArray(rawMap)) {
+    for (const [k, v] of Object.entries(rawMap)) {
+      const p = grantBindingSchema.safeParse(v);
+      if (p.success) next[k] = { stamp: p.data.stamp, cursor: p.data.cursor };
+    }
+  }
+  next[grant] = { stamp: binding.stamp, cursor: binding.cursor };
+  s.ext["harnessGrants"] = next;
+}
+
+export function deleteGrantBinding(s: State, grant: string): void {
+  const rawMap = s.ext["harnessGrants"];
+  if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) return;
+  const next: Record<string, Data> = {};
+  for (const [k, v] of Object.entries(rawMap)) {
+    if (k === grant) continue;
+    const p = grantBindingSchema.safeParse(v);
+    if (p.success) next[k] = { stamp: p.data.stamp, cursor: p.data.cursor };
+  }
+  s.ext["harnessGrants"] = next;
+}
+
 export function harnessStatusSummary(
   s: State,
   profiles: Record<HarnessHost, HostProfile> = HARNESS_PROFILES,

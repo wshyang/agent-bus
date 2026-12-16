@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   mkdtempSync,
   readdirSync,
@@ -14,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { realpathSync } from "node:fs";
 import { lab, parse, ready, val } from "./util.ts";
+import { identity as fileIdentity } from "../adapters/sdk/reader.ts";
 import { command, owner } from "../src/common.ts";
 import type { Clock } from "../src/clock.ts";
 import { empty, identity, peer } from "../src/domain.ts";
@@ -530,7 +532,26 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     M.dir + "/view",
   );
 
-  // Operator promotes pi via single production command `content --source pi-v3@1.10.0`
+  // Create Pi v3 file with pre-attach history BEFORE operator binds EOF baseline
+  const piFile = M.dir + "/pi-live.jsonl";
+  const preAttach =
+    [
+      JSON.stringify({ type: "session", id: "p", version: 3 }),
+      JSON.stringify({
+        type: "message",
+        id: "pre1",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "PREATTACH_HISTORY_MUST_NOT_REPLAY" }],
+        },
+      }),
+    ].join("\n") + "\n";
+  writeFileSync(piFile, preAttach, { mode: 0o600 });
+  const piStamp = fileIdentity(piFile);
+  const piEof = statSync(piFile).size;
+
+  // Operator promotes pi AND pins exact handle + EOF baseline via single CLI command
   const prom = M.call(
     "op",
     "content",
@@ -540,7 +561,7 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "--state",
     "on",
     "--source",
-    "pi-v3@1.10.0",
+    `pi-v3@1.10.0#${piStamp}@${piEof}`,
   );
   assert.equal(prom["rollout"], "canary");
   assert.equal(prom["synthetic"], false);
@@ -607,25 +628,30 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   assert.notEqual(rSampleRefused.status, 0);
   assert.match(rSampleRefused.stderr, /active synthetic grant required/);
 
-  // 1) REAL native bridge (`ext bridge`) observes installed `pi --version`
-  // and reads a handle-fenced Pi v3 JSONL file (O_NOFOLLOW, dev:ino:birthtimeMs)
-  const piFile = M.dir + "/pi-live.jsonl";
-  writeFileSync(
-    piFile,
-    [
-      JSON.stringify({ type: "session", id: "p", version: 3 }),
-      JSON.stringify({
-        type: "message",
-        id: "e1",
-        message: {
-          role: "assistant",
-          stopReason: "stop",
-          content: [{ type: "text", text: "Canary live ok" }],
-        },
-      }),
-    ].join("\n") + "\n",
-    { mode: 0o600 },
+  // 1) REAL native bridge (`ext bridge`) enforces operator-approved handle,
+  // EOF baseline (no pre-attach replay), LF-complete records only, and cursor advance.
+  // 1a) Different valid file with matching session fields MUST be refused!
+  const decoyFile = M.dir + "/pi-decoy.jsonl";
+  writeFileSync(decoyFile, preAttach, { mode: 0o600 });
+  const rDecoy = spawnSync(
+    process.execPath,
+    [extBin, "bridge", join(stageDir, piSha), piSha, M.root, M.dir + "/adp", decoyFile],
+    { encoding: "utf8", timeout: 15000 },
   );
+  assert.notEqual(rDecoy.status, 0);
+  assert.match(rDecoy.stderr, /source handle does not match operator-approved grant/);
+
+  // 1b) Unterminated non-LF JSON object MUST NOT display before trailing \n!
+  const liveLine = JSON.stringify({
+    type: "message",
+    id: "e1",
+    message: {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Canary live ok" }],
+    },
+  });
+  appendFileSync(piFile, liveLine); // NO trailing LF yet!
   const bridgeArgs = [
     extBin,
     "bridge",
@@ -637,6 +663,19 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   ];
   await new Promise((r) => setTimeout(r, 1100));
   M.call("view", "projection", "--follow", pInc);
+  const rNoLf = spawnSync(process.execPath, bridgeArgs, {
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(rNoLf.status, 0, rNoLf.stderr);
+  const projNoLf = M.call("view", "projection", "--follow", pInc);
+  assert.doesNotMatch(JSON.stringify(projNoLf["content"]), /Canary live ok/);
+  assert.doesNotMatch(JSON.stringify(projNoLf["content"]), /PREATTACH_HISTORY/);
+
+  // Now append LF -> excerpt displays, pre-attach history still never replayed!
+  appendFileSync(piFile, "\n");
+  await new Promise((r) => setTimeout(r, 1100));
+  M.call("view", "projection", "--follow", pInc);
   const rGood = spawnSync(process.execPath, bridgeArgs, {
     encoding: "utf8",
     timeout: 15000,
@@ -644,6 +683,18 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   assert.equal(rGood.status, 0, rGood.stderr);
   const proj = M.call("view", "projection", "--follow", pInc);
   assert.match(JSON.stringify(proj["content"]), /Canary live ok/);
+  assert.doesNotMatch(JSON.stringify(proj["content"]), /PREATTACH_HISTORY/);
+
+  // 1c) Calling bridge again with no new bytes MUST NOT replay already-consumed bytes!
+  await new Promise((r) => setTimeout(r, 1100));
+  M.call("view", "projection", "--follow", pInc);
+  const rAgain = spawnSync(process.execPath, bridgeArgs, {
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(rAgain.status, 0, rAgain.stderr);
+  const projAgain = M.call("view", "projection", "--follow", pInc);
+  assert.doesNotMatch(JSON.stringify(projAgain["content"]), /Canary live ok/);
 
   // 1b) Direct metadata-less publish, empty stats {}, and stale source generation
   // MUST fail closed WITHOUT mutating canary state or revoking the hub grant!
@@ -756,7 +807,14 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   assert.match(JSON.stringify(inbox), /mail survives revert/);
   M.call("p2", "ack", msgId);
 
-  // 3) Re-promote pi, then feed 50 unknown records via REAL `ext bridge` -> DRIFT REVERT
+  // 3) Re-promote pi bound to badFile, then feed 50 unknown records via REAL `ext bridge` -> DRIFT REVERT
+  const badFile = M.dir + "/pi-bad.jsonl";
+  writeFileSync(
+    badFile,
+    Array.from({ length: 50 }, () => JSON.stringify({ bad: 1 })).join("\n") + "\n",
+    { mode: 0o600 },
+  );
+  const badStamp = fileIdentity(badFile);
   M.call(
     "op",
     "content",
@@ -766,15 +824,9 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "--state",
     "on",
     "--source",
-    "pi-v3@1.10.0",
+    `pi-v3@1.10.0#${badStamp}@0`,
   );
   M.call("view", "projection", "--follow", pInc);
-  const badFile = M.dir + "/pi-bad.jsonl";
-  writeFileSync(
-    badFile,
-    Array.from({ length: 50 }, () => JSON.stringify({ bad: 1 })).join("\n") + "\n",
-    { mode: 0o600 },
-  );
   const rDrift = spawnSync(
     process.execPath,
     [extBin, "bridge", join(stageDir, piSha), piSha, M.root, M.dir + "/adp", badFile],
@@ -813,9 +865,6 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   );
   M.call("op", "grant", "adapter", "claude:c1", "--project", "lab", "--package", clSha, "--out", M.dir + "/adp-cl");
   M.call("op", "grant", "adapter", "opencode:o1", "--project", "lab", "--package", ocSha, "--out", M.dir + "/adp-oc");
-  M.call("op", "content", "claude:c1", "--project", "lab", "--state", "on", "--source", "claude-display@2.1.348");
-  M.call("op", "content", "opencode:o1", "--project", "lab", "--state", "on", "--source", "opencode-local@2.5.1");
-
   const clFile = M.dir + "/claude-live.jsonl";
   writeFileSync(
     clFile,
@@ -830,18 +879,6 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     }) + "\n",
     { mode: 0o600 },
   );
-  M.call("view", "projection", "--follow", String(clReg["inc"]));
-  const rCl = spawnSync(
-    process.execPath,
-    [extBin, "bridge", join(stageDir, clSha), clSha, M.root, M.dir + "/adp-cl", clFile],
-    { encoding: "utf8", timeout: 15000 },
-  );
-  assert.equal(rCl.status, 0, rCl.stderr);
-  assert.match(
-    JSON.stringify(M.call("view", "projection", "--follow", String(clReg["inc"]))["content"]),
-    /Claude native bridge ok/,
-  );
-
   const ocFile = M.dir + "/opencode-live.jsonl";
   writeFileSync(
     ocFile,
@@ -868,6 +905,21 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     ].join("\n") + "\n",
     { mode: 0o600 },
   );
+  M.call("op", "content", "claude:c1", "--project", "lab", "--state", "on", "--source", `claude-display@2.1.348#${fileIdentity(clFile)}@0`);
+  M.call("op", "content", "opencode:o1", "--project", "lab", "--state", "on", "--source", `opencode-local@2.5.1#${fileIdentity(ocFile)}@0`);
+
+  M.call("view", "projection", "--follow", String(clReg["inc"]));
+  const rCl = spawnSync(
+    process.execPath,
+    [extBin, "bridge", join(stageDir, clSha), clSha, M.root, M.dir + "/adp-cl", clFile],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.equal(rCl.status, 0, rCl.stderr);
+  assert.match(
+    JSON.stringify(M.call("view", "projection", "--follow", String(clReg["inc"]))["content"]),
+    /Claude native bridge ok/,
+  );
+
   M.call("view", "projection", "--follow", String(ocReg["inc"]));
   const rOc = spawnSync(
     process.execPath,
