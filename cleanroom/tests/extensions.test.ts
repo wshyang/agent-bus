@@ -119,10 +119,10 @@ const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const raw = String((await input.next()).value);
 process.stdout.write(raw + "\\n");
 const hello = JSON.parse(raw);
-await input.next();
+const payload = JSON.parse(String((await input.next()).value));
 process.stdout.write(JSON.stringify({
   action: "publish",
-  args: { body: JSON.stringify({ ticket: "wrong-ticket", events: [] }) },
+  args: { body: JSON.stringify({ ticket: payload.ticket, events: [{ kind: "bogus" }] }) },
   op: hello.nonce,
 }) + "\\n");
 `;
@@ -175,5 +175,5 @@ process.stdout.write(JSON.stringify({
     { input: "[]\n", encoding: "utf8", timeout: 8000 },
   );
   assert.equal(r.status, 2, r.stdout + r.stderr);
-  assert.match(r.stderr, /stale content ticket/);
+  assert.match(r.stderr, /operation failed: invalid input or schema/);
 });

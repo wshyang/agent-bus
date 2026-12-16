@@ -209,6 +209,34 @@ async function main() {
         child.stdin.writableLength < 220000,
     );
   };
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+  let lastDemandAt = 0;
+  const demandTicket = async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const wait = lastDemandAt + 1050 - Date.now();
+      if (lastDemandAt && wait > 0) await sleep(wait);
+      const demand = await rpc(c, { action: "demand", op: id(), args: {} });
+      lastDemandAt = Date.now();
+      check(
+        !demand.code,
+        "demand RPC failed: " +
+          String(demand.data["error"] ?? demand.code),
+      );
+      if (demand.data["ticket"] !== null)
+        return {
+          ticket: name.parse(demand.data["ticket"]),
+          profile: demand.data["profile"],
+        };
+      if (
+        !String(demand.data["profile"]).startsWith(
+          "synthetic." + m.name + "-",
+        )
+      )
+        return { ticket: null, profile: demand.data["profile"] };
+    }
+    return { ticket: null, profile: null };
+  };
   try {
     send(h);
     const frames = lines(child.stdout);
@@ -254,22 +282,13 @@ async function main() {
       }
       return fail("metadata source unavailable");
     } else if (sample) {
-      const demand = await rpc(c, { action: "demand", op: id(), args: {} });
-      // Check the RPC outcome BEFORE parsing ticket: a failed
-      // demand must surface its actual error/code, not a generic
-      // schema error from parsing a missing ticket.
+      const first = await demandTicket();
       check(
-        !demand.code,
-        "demand RPC failed: " +
-          String(demand.data["error"] ?? demand.code),
-      );
-      const ticket = name.parse(demand.data["ticket"]);
-      check(
-        String(demand.data["profile"]).startsWith(
-          "synthetic." + m.name + "-",
-        ),
+        String(first.profile).startsWith("synthetic." + m.name + "-"),
         "active synthetic grant required",
       );
+      const ticket = first.ticket;
+      check(ticket, "demand returned no ticket");
       const records = z
         .unknown()
         .array()
@@ -311,7 +330,32 @@ async function main() {
           grants.includes(q.action) &&
           !q.args["auto-ack"],
       );
-      const r: Reply = await rpc(c, q);
+      let r: Reply = await rpc(c, q);
+      let retries = 0;
+      while (
+        sample &&
+        q.action === "publish" &&
+        r.code &&
+        r.data["error"] === "stale content ticket" &&
+        retries < 3
+      ) {
+        retries++;
+        const fresh = await demandTicket();
+        if (!fresh.ticket) break;
+        const raw: unknown = JSON.parse(q.args["body"] ?? "");
+        check(
+          raw && typeof raw === "object" && !Array.isArray(raw),
+          "invalid publish body",
+        );
+        const body = z.record(z.string(), z.unknown()).parse(raw);
+        r = await rpc(c, {
+          ...q,
+          args: {
+            ...q.args,
+            body: JSON.stringify({ ...body, ticket: fresh.ticket }),
+          },
+        });
+      }
       if (web) {
         send(r);
         continue;
