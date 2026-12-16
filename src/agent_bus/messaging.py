@@ -249,6 +249,94 @@ def _save_idempotency_tx(
     )
 
 
+RECENT_DUPLICATE_WINDOW_SECONDS = 60
+
+_UNKNOWN_MENTION_HINT = (
+    "mentions are strict: pass --allow-unregistered-mentions to skip unknown mentions, "
+    "or wrap prose like `@pytest.fixture` in backticks so it is not treated as a mention"
+)
+
+
+def _find_recent_duplicate_tx(
+    conn: sqlite3.Connection,
+    *,
+    from_session: str,
+    project: str,
+    kind: str,
+    visibility: str,
+    to_target: str,
+    subject: str,
+    body: str,
+    reply_to: str | None,
+    mentions: list[str],
+    artifacts: list[str],
+    ts: int,
+    sender_verified: int | None = None,
+    passcode_pin_exists: bool = False,
+) -> sqlite3.Row | None:
+    """Keyless identical-retry lookup inside the caller's BEGIN IMMEDIATE tx.
+
+    Candidates are narrowed in SQL on (project, visibility, sender, kind,
+    canonical to_target, subject, recency, not cancelled); body/reply_to/
+    parsed mentions/artifacts equality is verified in Python.
+    """
+    # Passcode-bound pairs are excluded: the secret is not stored, so a changed
+    # pin cannot be proven identical. Passcodes are retired in schema v12, so
+    # callers pass False; the guard stays test-pinned for a future re-enable.
+    if passcode_pin_exists:
+        return None
+    rows = conn.execute(
+        "SELECT * FROM messages WHERE project = ? AND visibility = ? AND from_session = ? "
+        "AND kind = ? AND to_target = ? AND subject = ? AND created_at >= ? "
+        "AND state != 'cancelled' ORDER BY created_at DESC, id DESC LIMIT 20",
+        (project, visibility, from_session, kind, to_target, subject, ts - RECENT_DUPLICATE_WINDOW_SECONDS),
+    ).fetchall()
+    for row in rows:
+        if str(row["body"]) != body:
+            continue
+        if (row["reply_to"] or None) != (reply_to or None):
+            continue
+        if json.loads(str(row["mentions_json"] or "[]")) != list(mentions):
+            continue
+        if json.loads(str(row["artifacts_json"] or "[]")) != list(artifacts):
+            continue
+        # Attestation context must match exactly (None = unattested).
+        stored_verified = row["sender_verified"]
+        if (None if stored_verified is None else int(stored_verified)) != sender_verified:
+            continue
+        return row
+    return None
+
+
+def _resolve_unique_prefix(conn: sqlite3.Connection, *, project: str, token: str) -> str | None:
+    """Resolve a truncated session id by unique native-id prefix (project-scoped)."""
+    try:
+        harness, native_prefix = parse_session_id(token)
+    except ValueError:
+        return None
+    if len(native_prefix) < 8:
+        return None
+    rows = conn.execute(
+        "SELECT session_id FROM sessions WHERE project = ? AND status != 'offline' "
+        "AND session_id LIKE ?",
+        (project, f"{harness}:%"),
+    ).fetchall()
+    matches = [
+        str(r["session_id"]) for r in rows
+        if str(r["session_id"]).split(":", 1)[-1].startswith(native_prefix)
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        listed = ", ".join(sorted(matches)[:5])
+        raise FirewallError(
+            "AMBIGUOUS_MENTION",
+            f"Mention {token!r} matches {len(matches)} sessions in project {project!r}: {listed}; "
+            "use the full session id.",
+        )
+    return None
+
+
 def _linked_worktree_path(cwd: str) -> str | None:
     """Return cwd when it is inside a linked Git worktree (once-only check at register)."""
     # Fast path: no .git marker at or above cwd means not a (linked) worktree;
@@ -1331,7 +1419,7 @@ def _resolve_mention_recipients(
                     continue
                 raise FirewallError(
                     "UNKNOWN_ALIAS",
-                    f"No session with alias @{alias} found in project {project!r}",
+                    f"No session with alias @{alias} found in project {project!r}; {_UNKNOWN_MENTION_HINT}",
                 )
             sid = str(row["session_id"])
         else:
@@ -1340,13 +1428,23 @@ def _resolve_mention_recipients(
                 (token,),
             ).fetchone()
             if row is None:
-                if allow_unregistered:
-                    continue
-                raise FirewallError(
-                    "UNKNOWN_ALIAS",
-                    f"No active/stopped session {token!r} found in project {project!r}",
-                )
-            sid = str(row["session_id"])
+                # Truncated session id: unique native-prefix match (project-scoped).
+                sid = _resolve_unique_prefix(conn, project=project, token=token)
+                if sid is None:
+                    if allow_unregistered:
+                        continue
+                    try:
+                        _harness, native_prefix = parse_session_id(token)
+                    except ValueError:
+                        native_prefix = ""
+                    detail = (
+                        f"session id prefix {token!r} is too short (native part needs >= 8 chars)"
+                        if 0 < len(native_prefix) < 8 else
+                        f"No active/stopped session {token!r} found in project {project!r}"
+                    )
+                    raise FirewallError("UNKNOWN_ALIAS", f"{detail}; {_UNKNOWN_MENTION_HINT}")
+            else:
+                sid = str(row["session_id"])
         if sid not in seen:
             seen.add(sid)
             resolved.append(sid)
@@ -1366,6 +1464,7 @@ def post_board_message(
     reply_to: str | None = None,
     mentions: list[str] | None = None,
     allow_unregistered_mentions: bool = False,
+    tolerant_mentions: list[str] | None = None,
     allow_unreadable_artifacts: bool = False,
     artifacts: list[str] | None = None,
     fork_ref: str | None = None,
@@ -1382,6 +1481,10 @@ def post_board_message(
     # Actually: if someone posts on board with Mentions and doesn't pass kind/priority, callers pass kind='query'/'task.assign' or post defaults to kind='query' or 'notice' with normal priority when mentions exist!
     eff_priority = priority
     extracted_mentions = extract_mentions(body, mentions)
+    tolerant_tokens = list(tolerant_mentions or [])
+    canonical_mentions = extracted_mentions + [
+        tok for tok in tolerant_tokens if tok not in extracted_mentions
+    ]
     if eff_priority is None and kind == "notice" and extracted_mentions:
         eff_priority = "normal"
 
@@ -1437,12 +1540,42 @@ def post_board_message(
         if replay is not None:
             return replay
 
+        if idempotency_key is None:
+            dup = _find_recent_duplicate_tx(
+                conn,
+                from_session=from_session,
+                project=eff_project,
+                kind=env["kind"],
+                visibility="board",
+                to_target=f"board:{eff_project}",
+                subject=env["subject"],
+                body=env["body"],
+                reply_to=reply_to,
+                mentions=canonical_mentions,
+                artifacts=list(env["artifacts"] or []),
+                ts=ts,
+                sender_verified=None if caller_verified is None else int(bool(caller_verified)),
+            )
+            if dup is not None:
+                dup_dict = _decode_msg_json(row_to_dict(dup) or {})
+                dup_dict["duplicate_of"] = str(dup["id"])
+                dup_dict["duplicate_window_seconds"] = RECENT_DUPLICATE_WINDOW_SECONDS
+                return dup_dict
+
         recipient_ids = _resolve_mention_recipients(
             conn,
             project=eff_project,
             mentions=extracted_mentions,
             allow_unregistered=allow_unregistered_mentions,
         )
+        for sid in _resolve_mention_recipients(
+            conn,
+            project=eff_project,
+            mentions=tolerant_tokens,
+            allow_unregistered=True,
+        ):
+            if sid not in recipient_ids:
+                recipient_ids.append(sid)
 
         # Artifact readability guard: check exactly the delivery-resolved
         # mentioned recipients (offline already skipped by the resolver).
@@ -1466,7 +1599,7 @@ def post_board_message(
         eff_thread = thread_id.strip() if thread_id else gen_id("thr")
         msg_id = gen_id("msg")
         artifacts_json = json.dumps(env["artifacts"], separators=(",", ":"))
-        mentions_json = json.dumps(extracted_mentions, separators=(",", ":"))
+        mentions_json = json.dumps(canonical_mentions, separators=(",", ":"))
 
         token_ok = 0
         if attest_token:
@@ -1544,7 +1677,7 @@ def post_board_message(
             {
                 "id": msg_id,
                 "thread_id": eff_thread,
-                "mentions": extracted_mentions,
+                "mentions": canonical_mentions,
                 "notified": notified,
             },
             ts,
@@ -1831,7 +1964,6 @@ def send_message(
         resolved_to: str | None = None
         if env["target_type"] == "direct":
             resolved_to = env["target_info"]["session_id"]
-            _reject_unavailable_recipient(conn, resolved_to, allow_offline=allow_offline)
             if resolved_to == from_session and not allow_self:
                 raise FirewallError(
                     "SELF_REPLY",
@@ -1851,7 +1983,6 @@ def send_message(
                     f"No session with alias @{alias} found in project {eff_project!r}",
                 )
             resolved_to = str(target_row["session_id"])
-            _reject_unavailable_recipient(conn, resolved_to, allow_offline=allow_offline)
             if resolved_to == from_session and not allow_self:
                 raise FirewallError(
                     "SELF_REPLY",
@@ -1918,6 +2049,35 @@ def send_message(
 
         passcode_ok = None  # passcodes retired (schema v12); column kept for compat
         sender_verified = None if caller_verified is None else int(bool(caller_verified))
+
+        # Keyless dedupe (direct/alias only; queue:/project: excluded) runs after
+        # sender-filter gates and before availability rejection, inside the same
+        # BEGIN IMMEDIATE tx as the insert below.
+        if idempotency_key is None and resolved_to and env["target_type"] in ("direct", "alias"):
+            dup = _find_recent_duplicate_tx(
+                conn,
+                from_session=from_session,
+                project=eff_project,
+                kind=env["kind"],
+                visibility="direct",
+                to_target=env["to_target"],
+                subject=env["subject"],
+                body=env["body"],
+                reply_to=reply_to,
+                mentions=[],
+                artifacts=list(env["artifacts"] or []),
+                ts=ts,
+                sender_verified=sender_verified,
+                passcode_pin_exists=False,
+            )
+            if dup is not None:
+                dup_dict = _decode_msg_json(row_to_dict(dup) or {})
+                dup_dict["duplicate_of"] = str(dup["id"])
+                dup_dict["duplicate_window_seconds"] = RECENT_DUPLICATE_WINDOW_SECONDS
+                return dup_dict
+        if resolved_to:
+            _reject_unavailable_recipient(conn, resolved_to, allow_offline=allow_offline)
+
         token_ok = 0
         if attest_token and resolved_to:
             digest = attest_op_digest_send(from_session, to_target, kind, body)
@@ -2011,6 +2171,8 @@ def reply_message(
     caller_verified: bool | None = None,
     allow_offline: bool = False,
     allow_self: bool = False,
+    idempotency_key: str | None = None,
+    allow_unregistered_mentions: bool = False,
     allow_unreadable_artifacts: bool = False,
     attest_token: str | None = None,
     now: int | None = None,
@@ -2055,11 +2217,12 @@ def reply_message(
             priority=priority,
             thread_id=str(parent["thread_id"]),
             reply_to=parent_msg_id,
-            mentions=explicit_mentions,
-            allow_unregistered_mentions=True,
+            allow_unregistered_mentions=allow_unregistered_mentions,
+            tolerant_mentions=explicit_mentions,
             allow_unreadable_artifacts=allow_unreadable_artifacts,
             artifacts=artifacts,
             leader_epoch=leader_epoch,
+            idempotency_key=idempotency_key,
             caller_verified=caller_verified,
             attest_token=attest_token,
             now=ts,
@@ -2124,6 +2287,7 @@ def reply_message(
             caller_verified=caller_verified,
             allow_offline=allow_offline,
             allow_self=allow_self,
+            idempotency_key=idempotency_key,
             allow_unreadable_artifacts=allow_unreadable_artifacts,
             attest_token=None if rerouted else attest_token,
             now=ts,

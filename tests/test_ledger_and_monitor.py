@@ -355,9 +355,10 @@ class SwarmObservabilityTests(unittest.TestCase):
         return [f for f in findings if f["code"] == "STOPPED_UNACKED_TASK"]
 
     def _aged_assign(self, to_sid: str, *, state: str = "delivered", age: int = 200, kind: str = "task.assign", at: int | None = None) -> str:
+        self._aged_n = getattr(self, "_aged_n", 0) + 1  # unique per send: keyless 60s dedupe must not collapse fixtures
         sent = send_message(
-            self.conn, from_session="pi:orch", to_target=to_sid, kind="task.assign",
-            subject="Work", body="Body", project="proj-m", now=self.now, root=self.root,
+            self.conn, from_session="pi:orch", to_target=to_sid, kind=kind,
+            subject=f"Work-{self._aged_n}", body=f"Body-{self._aged_n}", project="proj-m", now=self.now, root=self.root,
         )
         mid = sent["id"]
         base = self.now if at is None else at

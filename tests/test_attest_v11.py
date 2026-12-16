@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -48,8 +49,10 @@ class _AttestCase(unittest.TestCase):
         return trust.attest_mint(self.conn, session_id=frm, op_digest=digest, minter_pid=os.getpid(), **kw)
 
     def _send(self, token: str | None = None, body: str = BODY, **kw) -> dict:
+        # Unique subject per send: wave2 keyless dedupe collapses identical sends.
+        subject = kw.pop("subject", f"s-{uuid.uuid4().hex[:12]}")
         return send_message(
-            self.conn, from_session=A, to_target=X, kind="query", subject="s", body=body,
+            self.conn, from_session=A, to_target=X, kind="query", subject=subject, body=body,
             project=PROJ, caller_verified=True, attest_token=token,
             root=self.root, **kw,
         )

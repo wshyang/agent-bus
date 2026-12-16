@@ -52,9 +52,9 @@ class _TrustCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def _send(self, to: str = X, verified: bool | None = True, frm: str = A,
-              kind: str = "query") -> dict:
+              kind: str = "query", subject: str = "s") -> dict:
         return send_message(
-            self.conn, from_session=frm, to_target=to, kind=kind, subject="s", body="hello",
+            self.conn, from_session=frm, to_target=to, kind=kind, subject=subject, body="hello",
             project=PROJ, caller_verified=verified, root=self.root,
         )
 
@@ -85,8 +85,8 @@ class SendRuleTests(_TrustCase):
     def test_attested_send_renders_attested(self) -> None:
         self.assertEqual(self._state(self._send()["id"])["state"], "attested")
     def test_send_never_requires_passcode(self) -> None:
-        self._send()
-        self._send()
+        self._send(subject="s1")  # distinct subjects: keyless 60s dedupe collapses identical sends
+        self._send(subject="s2")
         self.assertEqual(self._count(), 2)
     def test_no_passcode_api_remains(self) -> None:
         self.assertFalse(hasattr(trust, "check_passcode_tx"))
