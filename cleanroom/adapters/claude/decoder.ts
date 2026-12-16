@@ -40,17 +40,26 @@ export function claude(session: string) {
     if (type !== "MessageDisplay" && type !== "StopFailure") return [];
     if (!ref(session) || x["session_id"] !== session) return gap();
     if (type === "StopFailure") return issue("");
+    // Ticket 26 live capture (Claude Code 2.1.348): real MessageDisplay
+    // payloads carry `delta` (string) + `final` (boolean), whereas the
+    // synthetic fixture shape uses `text` (string) + `last` (boolean).
+    // Require a matching pair so malformed mixed shapes still gap().
+    const hasLive =
+      typeof x["delta"] === "string" && typeof x["final"] === "boolean";
+    const hasSynth =
+      typeof x["text"] === "string" && typeof x["last"] === "boolean";
     const turn = x["turn_id"],
       msg = x["message_id"],
       i = x["index"],
-      s = x["text"];
+      s = hasLive ? x["delta"] : hasSynth ? x["text"] : undefined,
+      isFinal = hasLive ? x["final"] : hasSynth ? x["last"] : undefined;
     if (
       !ref(turn) ||
       !ref(msg) ||
       typeof s !== "string" ||
       typeof i !== "number" ||
       !Number.isInteger(i) ||
-      typeof x["last"] !== "boolean"
+      typeof isFinal !== "boolean"
     )
       return gap();
     const k = JSON.stringify([turn, msg]),
@@ -71,7 +80,7 @@ export function claude(session: string) {
     }
     value.index++;
     value.text += s;
-    if (!x["last"]) {
+    if (!isFinal) {
       pending.set(k, value);
       return [];
     }

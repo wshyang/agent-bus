@@ -5,31 +5,72 @@ import {
   guard,
   visible,
   gap,
+  issue,
   str,
   type Event,
 } from "../sdk/safe.ts";
 
 /**
- * Opencode file-record decoder (ticket 40 pin Option A, task 6.5).
- * Input is the persisted JSONL record shape captured under
- * .scratch/cleanroom-parity/assets/fixtures/opencode/: envelope
- * {id, session_id, type, seq, data{content:[{type:"text",text} |
- * {type:"reasoning",native,...}]}}. The live event-bus shape
- * (session.text.ended, ticket 27) is NOT decoded here.
- * Reasoning parts are dropped (owner pin). Unknown record types for
- * this session gap() so drift counters see them; session headers
- * carry no events. seq is the global per-session stream sequence:
- * the first record sets the base, a jump emits one gap and resyncs.
+ * Opencode decoder (task 6.5, ticket 27 + ticket 40 Option A).
+ * Accepts:
+ * 1) Persisted SQLite/JSONL record shape (`session_message` / `session_v2`):
+ *    `{id, session_id, type, seq, data{content:[{type:"text",text} | ...]}}`.
+ * 2) Live `opencode v2.5.1 --format json` event-stream shape (ticket 27):
+ *    `{type: "step_start"|"text"|"step_finish"|"retry"|"error", sessionID, part?: {...}}`.
+ * Reasoning parts are dropped. Unknown record types for this session gap()
+ * so drift counters see them.
  */
 export function opencode(session: string) {
   const once = distinct();
   let seq: number | null = null;
+  let retryStreak = 0;
   return guard((x) => {
     if (!obj(x)) return gap();
     const t = x["type"];
     if (typeof t !== "string") {
       // Session header record (id/slug/directory/...): no event.
       return ref(x["id"]) && typeof x["directory"] === "string" ? [] : gap();
+    }
+    // Live opencode v2.5.1 JSON event stream (ticket 27): carries `sessionID`.
+    if (typeof x["sessionID"] === "string" && x["session_id"] === undefined) {
+      const liveSid = x["sessionID"];
+      if (!ref(liveSid)) return gap();
+      if (liveSid !== session) return [];
+      if (t === "step_start") return [];
+      if (t === "step_finish") {
+        retryStreak = 0;
+        const part = x["part"];
+        const reason = obj(part) ? part["reason"] : undefined;
+        if (reason === "stop" || reason === "length" || reason === "toolUse")
+          return [{ kind: "stopped", reason, streak: 0 }];
+        return [];
+      }
+      if (t === "retry") {
+        const attempt =
+          typeof x["attempt"] === "number" &&
+          Number.isInteger(x["attempt"]) &&
+          x["attempt"] > 0
+            ? x["attempt"]
+            : ++retryStreak;
+        retryStreak = attempt;
+        return [{ kind: "retry", streak: attempt }];
+      }
+      if (t === "error") {
+        const err = x["error"];
+        const msg = obj(err)
+          ? [err["message"], err["type"]].find(str) ?? ""
+          : "";
+        return issue(msg);
+      }
+      if (t === "text") {
+        const part = x["part"];
+        if (!obj(part) || !ref(part["id"]) || part["type"] !== "text")
+          return gap();
+        const seen = once(part["id"], x);
+        if (seen) return seen;
+        return visible(part["text"]);
+      }
+      return gap();
     }
     const sid = x["session_id"];
     if (!ref(sid)) return gap();

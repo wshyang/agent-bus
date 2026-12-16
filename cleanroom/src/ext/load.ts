@@ -512,13 +512,21 @@ async function doLoad(
     }
     byBuiltin.get(n)?.push(d);
   }
-  // builtin:views (ticket 31) owns no commands: it gates the
-  // front-door dump-frame rendering in bin/bus.ts, so it registers
-  // as a known builtin with an empty def set. Settings toggles
-  // apply as usual; the dump gate reads its loaded state.
-  if (!byBuiltin.has("views")) {
-    byBuiltin.set("views", []);
-    builtinNames.push("views");
+  // builtin:views (ticket 31) and builtin:harness-{pi,claude,opencode,agy}
+  // (tasks 6.2-6.6, D11) own no commands: they gate front-door dump
+  // rendering and per-host harness features, so they register as known
+  // builtins with empty def sets. Settings toggles apply as usual.
+  for (const cmdless of [
+    "views",
+    "harness-pi",
+    "harness-claude",
+    "harness-opencode",
+    "harness-agy",
+  ]) {
+    if (!byBuiltin.has(cmdless)) {
+      byBuiltin.set(cmdless, []);
+      builtinNames.push(cmdless);
+    }
   }
   const enabledBuiltins = new Set(builtinNames);
   type ExtWant = { name: string; pin: string | undefined };
@@ -665,9 +673,16 @@ function doKernelOnly(): LoadReport {
   for (const d of staticDefs)
     if (d.owner.startsWith("builtin:") && !builtinNames.includes(d.owner))
       builtinNames.push(d.owner);
-  // Command-less builtin:views (see doLoad) is disabled here too.
-  if (!builtinNames.includes("builtin:views"))
-    builtinNames.push("builtin:views");
+  // Command-less builtins (see doLoad) are disabled here too.
+  for (const cmdless of [
+    "builtin:views",
+    "builtin:harness-pi",
+    "builtin:harness-claude",
+    "builtin:harness-opencode",
+    "builtin:harness-agy",
+  ]) {
+    if (!builtinNames.includes(cmdless)) builtinNames.push(cmdless);
+  }
   installRegistry(kernelDefs);
   freezeRegistry();
   return {

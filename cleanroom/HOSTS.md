@@ -1,13 +1,13 @@
 # Independent packages and evidence gates
 
-**No real version of any harness is certified.** The executable adapters accept a small local hook contract. They require an already provisioned host identity. They do not discover, attach to, spawn, drive, resume or install into a harness. The SDK shapes below are synthetic mappings inferred from the V1 contract. Do not infer upstream field-name compatibility. Interactive Agy has no transcript parser. Only the isolated synthetic headless decoder accepts result records.
+**Per-host release status (macOS darwin arm64, Node v24.23.0; Linux smoke deferred per spec):** `pi` (`1.10.0`), `claude` (`2.1.348`, live `MessageDisplay` `delta`+`final` capture T26), and `opencode` (`2.5.1`, live `step_start`/`text`/`step_finish` capture T27) have passed macOS canary acceptance (fixtures, local corpus sweep, privacy canary, both-mode runs) and are eligible for operator opt-in canary. **`agy` is unverified** and stays at `hold` on synthetic fixtures (promotion refused; live `agy 1.5.31` headless `stream-json` shape observed in T28 (`event: "init"|"step_update"`), while sandbox probe T17 remains deferred; interactive Agy has no transcript parser). The executable adapters require an already provisioned host identity and do not discover, attach to, spawn, drive, resume or install into a harness.
 
 | Package | Installed entry exercised in a disposable directory | Target content input | Real release status |
 | --- | --- | --- | --- |
-| pi | Pull, explicit ACK, heartbeat and metadata relay | Bound Pi v3 header, committed assistant messages and retries | Unverified |
-| claude | Pull | MessageDisplay batches and StopFailure | Unverified |
-| opencode | Pull | Local session.text.ended with identity, continuity and assistant visibility evidence | Unverified |
-| agy | Pull | Already authorized headless NDJSON init and result only | Unverified, interactive unavailable |
+| pi | Pull, explicit ACK, heartbeat and metadata relay | Bound Pi v3 header, committed assistant messages and retries | Canary eligible (`1.10.0` verified on macOS; 141 files / 140,834 records swept, 0.058% unknown, 0 crashes) |
+| claude | Pull | Live `MessageDisplay` (`delta`+`final`) and `StopFailure` | Canary eligible (`2.1.348` verified on macOS; T26 live hook captured; 143 files / 66,486 records swept, 0 crashes) |
+| opencode | Pull | Live `opencode --format json` (`step_start`/`text`/`step_finish`) and persisted SQLite records | Canary eligible (`2.5.1` verified on macOS; T27 live stream captured; 197 sessions / 60,285 rows swept, 0 crashes) |
+| agy | Pull | Already authorized headless NDJSON init and result only | Unverified, hold (promotion refused; T28 headless shape observed, T17 deferred; interactive unavailable) |
 | web | Loopback service, auth, GET projection, synthetic Follow and denial after revoke | Typed projections only | Prototype, browser and real-source gates open |
 | handoff-kit | Staged card preview and read-only inbox | None | Pilot |
 

@@ -62,30 +62,57 @@
   "harness_acceptance": [
     {
       "harness": "pi",
-      "rollout": "hold",
-      "verified_versions": [],
-      "fixture_pass": null,
-      "sweep_counts": null,
-      "privacy_pass": null,
-      "both_mode_runs": null
+      "rollout": "canary",
+      "verified_versions": [
+        "1.10.0"
+      ],
+      "fixture_pass": true,
+      "sweep_counts": {
+        "files": 141,
+        "records": 140834,
+        "failures": 82
+      },
+      "privacy_pass": true,
+      "both_mode_runs": {
+        "standalone": "pass",
+        "managed": "pass"
+      }
     },
     {
       "harness": "claude",
-      "rollout": "hold",
-      "verified_versions": [],
-      "fixture_pass": null,
-      "sweep_counts": null,
-      "privacy_pass": null,
-      "both_mode_runs": null
+      "rollout": "canary",
+      "verified_versions": [
+        "2.1.348"
+      ],
+      "fixture_pass": true,
+      "sweep_counts": {
+        "files": 143,
+        "records": 66486,
+        "failures": 0
+      },
+      "privacy_pass": true,
+      "both_mode_runs": {
+        "standalone": "pass",
+        "managed": "pass"
+      }
     },
     {
       "harness": "opencode",
-      "rollout": "hold",
-      "verified_versions": [],
-      "fixture_pass": null,
-      "sweep_counts": null,
-      "privacy_pass": null,
-      "both_mode_runs": null
+      "rollout": "canary",
+      "verified_versions": [
+        "2.5.1"
+      ],
+      "fixture_pass": true,
+      "sweep_counts": {
+        "files": 197,
+        "records": 60285,
+        "failures": 0
+      },
+      "privacy_pass": true,
+      "both_mode_runs": {
+        "standalone": "pass",
+        "managed": "pass"
+      }
     },
     {
       "harness": "agy",

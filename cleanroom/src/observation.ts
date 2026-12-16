@@ -2,6 +2,13 @@ import { hub } from "./hub.ts";
 import { z } from "zod";
 import { bytes, check, id, num, hash, name, type Data } from "./common.ts";
 import { resolve, human, required, live, type Context } from "./domain.ts";
+import {
+  HARNESS_PROFILES,
+  harnessEnabled,
+  isHarnessHost,
+  readHarnessState,
+  revertHarness,
+} from "./harness.ts";
 const seen = new Map<string, { seq: number; at: number }>();
 const deferredEffects = new WeakMap<Context, () => void>();
 export function commitObservation(c: Context) {
@@ -47,12 +54,26 @@ export function observe(
         "synthetic.claude-display",
         "synthetic.opencode-local",
         "synthetic.agy-headless",
+        "pi-v3",
+        "claude-display",
+        "opencode-local",
+        "agy-headless",
       ])
       .parse(a["source"]);
-    check(
-      src.startsWith("synthetic." + p.id.split(":")[0] + "-"),
-      "source mismatch",
-    );
+    const hostPrefix = p.id.split(":")[0] ?? "";
+    const synthetic = src.startsWith("synthetic.");
+    const bare = synthetic ? src.slice("synthetic.".length) : src;
+    check(bare.startsWith(hostPrefix + "-"), "source mismatch");
+    if (isHarnessHost(hostPrefix) && !synthetic) {
+      check(harnessEnabled(hostPrefix), "harness extension disabled");
+      if (hostPrefix === "agy")
+        check(
+          false,
+          HARNESS_PROFILES.agy.unverifiedReason ?? "unverified host: agy",
+        );
+      const hs = readHarnessState(s)[hostPrefix];
+      check(hs.rollout === "canary", `harness at hold: ${hostPrefix}`);
+    }
     const old = p.grant;
     p.source = src;
     p.grant = id();
@@ -61,7 +82,7 @@ export function observe(
       if (deferred) hub.expire(now);
       if (old) hub.revoke(old);
     });
-    return { source: src, synthetic: true };
+    return { source: src, synthetic };
   }
   if (cmd.action === "demand" || cmd.action === "publish") {
     const p = required(c);
@@ -98,12 +119,17 @@ export function observe(
       if (deferred) {
         const grant = p.grant;
         if (hub.driftWouldTrip(grant, bad)) {
+          const hostPrefix = p.id.split(":")[0] ?? "";
+          const revoked = isHarnessHost(hostPrefix)
+            ? revertHarness(s, hostPrefix, "drift", at).revokedGrants
+            : [];
           p.hold = true;
           p.source = "";
           p.grant = "";
           queue(() => {
             hub.expire(now);
             hub.revoke(grant);
+            for (const g of revoked) hub.revoke(g);
           });
           return { accepted: false, hold: true, error: "drift hold" };
         }
@@ -118,10 +144,15 @@ export function observe(
       try {
         if (hub.drift(p.grant, bad)) {
           const old = p.grant;
+          const hostPrefix = p.id.split(":")[0] ?? "";
+          const revoked = isHarnessHost(hostPrefix)
+            ? revertHarness(s, hostPrefix, "drift", at).revokedGrants
+            : [];
           p.hold = true;
           p.source = "";
           p.grant = "";
           hub.revoke(old);
+          for (const g of revoked) hub.revoke(g);
           return { accepted: false, hold: true, error: "drift hold" };
         }
         hub.put(p.grant, q.ticket, now, events);

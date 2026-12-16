@@ -62,6 +62,7 @@ import {
 import { registry } from "./registry.ts";
 import { commitObservation, discardObservation, observe } from "./observation.ts";
 import { loadReport } from "./ext/load.ts";
+import { harnessStatusSummary } from "./harness.ts";
 import { artifactRow, buildContext, BUILTIN_CAPABILITIES } from "./ext/context.ts";
 import { resolveFork } from "./builtin/context.ts";
 import {
@@ -379,6 +380,7 @@ function execute(store: Store, c: Context): Data {
           .map((m) => m.id),
         delivery: "pull",
         automaticTurns: false,
+        harnesses: harnessStatusSummary(s),
       };
     }
     case "recover":
