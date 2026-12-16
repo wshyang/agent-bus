@@ -173,21 +173,23 @@ test("6.2 & 6.6 independent gating, agy promotion refusal, missing managed evide
   );
   assert.equal(piRes["source"], "pi-v3");
   assert.equal(piRes["synthetic"], false);
-  // Unbound real-source content (without #<stamp>@<eof>) MUST be refused
-  assert.throws(
-    () =>
-      observe(
-        makeCtx({
-          session: "pi:one",
-          project: "lab",
-          state: "on",
-          source: "pi-v3",
-        }),
-        "root",
-        [],
-      ),
-    /real-source content requires operator-approved handle/,
-  );
+  // Unbound real-source content, missing @<eof>, and empty @ MUST be refused
+  for (const badSrc of ["pi-v3", "pi-v3#1:2:3", "pi-v3#1:2:3@"]) {
+    assert.throws(
+      () =>
+        observe(
+          makeCtx({
+            session: "pi:one",
+            project: "lab",
+            state: "on",
+            source: badSrc,
+          }),
+          "root",
+          [],
+        ),
+      /real-source|baseline cursor/,
+    );
+  }
   assert.throws(
     () =>
       observe(
@@ -710,6 +712,30 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   assert.equal(rAgain.status, 0, rAgain.stderr);
   const projAgain = M.call("view", "projection", "--follow", pInc);
   assert.doesNotMatch(JSON.stringify(projAgain["content"]), /Canary live ok/);
+
+  // 1d) Oversized (>64 KiB) line followed by valid record: emits gap and advances
+  // cursor without stalling, then next poll delivers the valid record!
+  const oversizedLine = JSON.stringify({
+    type: "message",
+    id: "big1",
+    message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "x".repeat(70000) }] },
+  }) + "\n";
+  const afterBig = JSON.stringify({
+    type: "message",
+    id: "e2",
+    message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Recovered after 64KiB" }] },
+  }) + "\n";
+  appendFileSync(piFile, oversizedLine + afterBig);
+  await new Promise((r) => setTimeout(r, 1100));
+  M.call("view", "projection", "--follow", pInc);
+  const rClip1 = spawnSync(process.execPath, bridgeArgs, { encoding: "utf8", timeout: 15000 });
+  assert.equal(rClip1.status, 0, rClip1.stderr);
+  await new Promise((r) => setTimeout(r, 1100));
+  M.call("view", "projection", "--follow", pInc);
+  const rClip2 = spawnSync(process.execPath, bridgeArgs, { encoding: "utf8", timeout: 15000 });
+  assert.equal(rClip2.status, 0, rClip2.stderr);
+  const projRec = M.call("view", "projection", "--follow", pInc);
+  assert.match(JSON.stringify(projRec["content"]), /Recovered after 64KiB/);
 
   // 1b) Direct metadata-less publish, empty stats {}, and stale source generation
   // MUST fail closed WITHOUT mutating canary state or revoking the hub grant!

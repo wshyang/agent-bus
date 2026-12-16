@@ -62,7 +62,7 @@ import {
 import { registry } from "./registry.ts";
 import { commitObservation, discardObservation, observe } from "./observation.ts";
 import { loadReport } from "./ext/load.ts";
-import { harnessStatusSummary } from "./harness.ts";
+import { deleteGrantBinding, harnessStatusSummary } from "./harness.ts";
 import { artifactRow, buildContext, BUILTIN_CAPABILITIES } from "./ext/context.ts";
 import { resolveFork } from "./builtin/context.ts";
 import {
@@ -156,6 +156,7 @@ function provision(store: Store, c: Context): Data {
   if (k === "revoke" || k === "view.revoke") {
     store.db.prepare("DELETE FROM binding WHERE principal=?").run(principal);
     if (p) {
+      if (p.grant) deleteGrantBinding(s, p.grant);
       p.adapter = "";
       p.observation = "";
       p.source = "";
@@ -178,6 +179,7 @@ function provision(store: Store, c: Context): Data {
     generation: id(),
   };
   if (adapter && p) {
+    if (p.grant) deleteGrantBinding(s, p.grant);
     p.adapter = binding.generation;
     p.observation = "";
     p.source = "";

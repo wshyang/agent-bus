@@ -77,15 +77,16 @@ export function observe(
     let baselineCursor = 0;
     if (handleSpec !== undefined) {
       const curIdx = handleSpec.lastIndexOf("@");
-      approvedStamp = curIdx >= 0 ? handleSpec.slice(0, curIdx) : handleSpec;
+      check(curIdx > 0, "real-source handle requires explicit #<stamp>@<eof>");
+      approvedStamp = handleSpec.slice(0, curIdx);
+      const offsetStr = handleSpec.slice(curIdx + 1);
       check(approvedStamp.length > 0 && approvedStamp.length <= 128, "invalid source handle");
-      if (curIdx >= 0) {
-        baselineCursor = Number(handleSpec.slice(curIdx + 1));
-        check(
-          Number.isSafeInteger(baselineCursor) && baselineCursor >= 0,
-          "invalid baseline cursor",
-        );
-      }
+      check(/^\d+$/.test(offsetStr), "invalid baseline cursor");
+      baselineCursor = Number(offsetStr);
+      check(
+        Number.isSafeInteger(baselineCursor) && baselineCursor >= 0,
+        "invalid baseline cursor",
+      );
     }
     const src = z
       .enum([
