@@ -97,6 +97,7 @@ export class Hub {
     const s = this.sources.get(k);
     check(
       s &&
+        Number.isFinite(s.ticketAt) &&
         !(s.viewer && s.until <= now) &&
         ticket &&
         ticket === s.ticket &&

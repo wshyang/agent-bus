@@ -123,28 +123,74 @@ test("put consumes the ticket so a replay within the TTL is stale", () => {
   );
 });
 
-test("ticket TTL is decoupled from last rate-limit timestamp", () => {
+function assertLive(h: Hub, k: string, now: number) {
+  const s = h.sources.get(k);
+  assert.ok(s, "source must remain live");
+  assert.ok(s.viewer, "viewer lease must be present");
+  assert.ok(s.until > now, "viewer lease must be live");
+  return s;
+}
+
+test("decoupling A: old last (>1s) with fresh ticketAt accepts while live", () => {
+  const h = new Hub();
+  const t0 = 10000;
+  h.grant("p", "prof");
+  h.request("p", "v", t0);
+  state(h, "p");
+  const ticket = h.reserve("p", t0);
+  assert.ok(ticket);
+  const s = assertLive(h, "p", t0);
+  s.last = t0 - 5000; // old rate-limit timestamp; ticketAt is fresh at t0
+  assert.ok(t0 - s.last > 1000);
+  assert.equal(s.ticketAt, t0);
+  assert.doesNotThrow(() => h.put("p", ticket, t0, []));
+});
+
+test("decoupling B: fresh last (<1s) with stale ticketAt rejects while live", () => {
   const h = new Hub();
   const t0 = 10000;
   h.grant("p", "prof");
   h.request("p", "v", t0);
   const s = state(h, "p");
-  const first = h.reserve("p", t0);
-  assert.ok(first);
-  assert.equal(s.ticketAt, t0);
-  assert.equal(s.last, t0);
-  s.last = t0 - 5000; // old rate-limit timestamp, fresh ticketAt
-  assert.ok(t0 - s.last >= 1000);
-  assert.doesNotThrow(() => h.put("p", first, t0, []));
+  const ticket = h.reserve("p", t0);
+  assert.ok(ticket);
+  // Refresh the viewer lease before each expiry; keep the source live at put.
+  for (const t of [t0 + 3000, t0 + 6000, t0 + 9000]) {
+    const r = h.request("p", "v", t);
+    assert.ok(r, `source must remain live at ${t}`);
+    assert.equal(r.profile, "prof");
+  }
+  const now = t0 + 10000;
+  const live = assertLive(h, "p", now);
+  live.last = now - 1; // fresh rate-limit timestamp (<1000ms window)
+  assert.ok(now - live.last < 1000);
+  assert.ok(now - live.ticketAt >= 10_000);
+  assert.equal(live.ticketAt, s.ticketAt);
+  assert.throws(
+    () => h.put("p", ticket, now, []),
+    /stale content ticket/,
+  );
+});
 
-  h.request("p", "v", t0);
-  const second = h.reserve("p", t0 + 1000);
-  assert.ok(second);
-  for (let t = t0 + 4000; t < t0 + 11000; t += 3000)
-    h.request("p", "v", t);
-  const now = t0 + 11000;
-  s.last = now - 500; // fresh rate-limit timestamp, 10s-old ticketAt
-  assert.ok(now - s.last < 1000);
-  assert.ok(now - s.ticketAt >= 10_000);
-  assert.throws(() => h.put("p", second, now, []), /stale content ticket/);
+test("non-finite ticketAt never validates a ticket", () => {
+  for (const bad of [
+    Number.NaN,
+    Infinity,
+    -Infinity,
+    undefined,
+  ]) {
+    const h = new Hub();
+    const t0 = 10000;
+    h.grant("p", "prof");
+    h.request("p", "v", t0);
+    const s = state(h, "p");
+    const ticket = h.reserve("p", t0);
+    assert.ok(ticket);
+    Reflect.set(s, "ticketAt", bad);
+    assertLive(h, "p", t0);
+    assert.throws(
+      () => h.put("p", ticket, t0, []),
+      /stale content ticket/,
+    );
+  }
 });
