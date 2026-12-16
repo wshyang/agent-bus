@@ -16,7 +16,7 @@ A **100% hand-rolled, zero-dependency, strictly local** coordination bus for ind
   - **Portable Context Packs & Stopped-Slot Resume**: `agent-bus context create` + `--fork <pack_id|@alias>` with `0400` artifacts, plus resumable `stopped` `@alias` slots across restarts.
   - **Isolated Git Worktrees + Atomic Leases**: `agent-bus worktree create` (`share`/`branch`) bound atomically to file-glob/resource Leases, `worktree conflicts` overlap checks, and dirty/unmerged deletion guards (exit code `7`).
   - **Model Tags, Quota Pause & Grounded Handoff**: Voluntary `--model`, `agent-bus quota pause|resume`, `--require-model` queue filtering, and `agent-bus handoff-task` transferring Worktrees, Leases, and Context Packs across Harnesses.
-  - **Sharded Fanout, Verifier Gate & Semantic Stall Monitor**: Atomic `fanout` + scoped `cancel`, `swarm` / `tasks` ledger with `tasks verify` gate, `monitor` 5-class stall detection + cooldown nudges, and full-swarm Project Master failover (`epoch`, `STALE_EPOCH`).
+  - **Sharded Fanout, Verifier Gate & Semantic Stall Monitor**: Atomic `fanout` + scoped `cancel`, `swarm` / `tasks` ledger with `tasks verify` gate, `monitor` stall detection (incl. `STOPPED_UNACKED_TASK`, `SWARM_LEDGER_DRIFT`, live `models:` diversity) + cooldown nudges, register cwd launch warnings, and full-swarm Project Master failover (`epoch`, `STALE_EPOCH`).
   - **Cross-Harness Team Protocol**: `swarm init --request-file` anchors the original request as a Context Pack every slice and review carries (`REQUEST_PACK:`); `--independent-verify` makes the bus refuse review claims/approvals from a Session sharing the implementer's model vendor (unknown models fail closed, `human:*` always allowed) and strips implementer-authored packs from reviews.
   - **Interactive Terminal Command Center**: Zero-dependency stdlib `curses` TUI (`agent-bus board --tui` or `--dump-frame 100x28 --view board|artifacts|locks`) with Overview, Roster, Posts, Inspector, Artifact Timeline (`a`), Locks/Epoch (`l`), and inline human compose/reply (`c`/`r`).
 
@@ -83,7 +83,8 @@ agent-bus headless claude --alias hw1 --queues   # headless claude worker (defau
 # Cross-harness team: anchored request + review by a different model vendor
 agent-bus swarm init --title "CSV export" --verifier queue:any/reviewer --request-file request.md --independent-verify
 
-# Detect Coordination Stalls (WAIT_CYCLE, ALL_IDLE_OPEN_WORK, UNACKED_DELIVERY, UNSTAFFED_QUEUE, ORPHANED_ESCALATION)
+# Detect Coordination Stalls (WAIT_CYCLE, ALL_IDLE_OPEN_WORK, UNACKED_DELIVERY, UNSTAFFED_QUEUE,
+# ORPHANED_ESCALATION, STOPPED_UNACKED_TASK, SWARM_LEDGER_DRIFT); register warns on bad launch cwd
 agent-bus monitor --notify
 
 # Per-session sender filters: blocklist + PID-attested allow-list (schema v8)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -78,7 +79,7 @@ def analyze_stalls(
         sessions = [
             row_to_dict(r) or {}
             for r in conn.execute(
-                "SELECT * FROM sessions WHERE project = ? AND status NOT IN ('offline','stopped')",
+                "SELECT * FROM sessions WHERE project = ? AND status NOT IN ('offline','stopped') AND role != 'subagent'",
                 (proj,),
             ).fetchall()
         ]
@@ -279,6 +280,94 @@ def analyze_stalls(
                         },
                     }
                 )
+
+        # 6. STOPPED_UNACKED_TASK: aged assigns held by stopped / recently-offline recipients.
+        # Offline rows older than 6h and pre-run assigns are history, not backlog (AAI3 flood guard).
+        _run_bound = int(active_run["created_at"]) if active_run is not None else None
+        stopped_rows = conn.execute(
+            "SELECT m.id, m.kind, m.resolved_to, m.from_session, m.delivered_at, m.created_at, s.status "
+            "FROM messages m JOIN sessions s ON s.session_id = m.resolved_to "
+            "WHERE m.project = ? AND m.kind IN ('task.assign','handoff') "
+            "AND m.state IN ('queued','delivered') AND m.priority != 'low' "
+            "AND (? - COALESCE(m.delivered_at, m.created_at)) >= ? "
+            "AND (s.status = 'stopped' OR (s.status = 'offline' AND (? - s.last_seen) <= 21600)) "
+            "AND (? IS NULL OR m.created_at >= ?) "
+            "ORDER BY COALESCE(m.delivered_at, m.created_at) ASC",
+            (proj, ts, ack_threshold, ts, _run_bound, _run_bound),
+        ).fetchall()
+        _total_stopped = len(stopped_rows)
+        for _idx, row in enumerate(stopped_rows[:5], start=1):
+            _sid = str(row["resolved_to"])
+            _assigner = str(row["from_session"])
+            _waiting_since = int(row["delivered_at"] or row["created_at"])
+            findings.append(
+                {
+                    "code": "STOPPED_UNACKED_TASK",
+                    "severity": "high",
+                    "project": proj,
+                    "fingerprint": _make_fingerprint("STOPPED_UNACKED_TASK", [str(row["id"]), _sid]),
+                    "summary": (
+                        f"{_sid} ({row['status']}) holds unacked {row['kind']} {row['id']} "
+                        f"from {_assigner} for {ts - _waiting_since}s "
+                        f"({_idx} of {_total_stopped} held unacked assigns)"
+                    ),
+                    "unstick_target": live_master or (_assigner if _assigner in live_ids else None),
+                    "evidence": {
+                        "session_id": _sid,
+                        "status": str(row["status"]),
+                        "message_id": str(row["id"]),
+                        "assigner": _assigner,
+                        "waiting_since": _waiting_since,
+                    },
+                }
+            )
+
+        # 7. SWARM_LEDGER_DRIFT: all tasks still pending while a worker board post
+        # claims completion in its subject. Subject-anchored match only; posts by
+        # the run creator or current leader (roster/protocol text) never fire it.
+        if active_run is not None:
+            _all_states = [
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT state FROM swarm_tasks WHERE run_id = ?", (active_run["id"],)
+                ).fetchall()
+            ]
+            if _all_states and all(s == "pending" for s in _all_states):
+                _excluded_authors = {str(active_run["created_by"])}
+                if live_master:
+                    _excluded_authors.add(live_master)
+                _drift_re = re.compile(r"^(\[#[^\]]+\]\s*)?(LANDED|VERIFIED)\b", re.IGNORECASE)
+                _posts = conn.execute(
+                    "SELECT id, subject, from_session FROM messages "
+                    "WHERE project = ? AND visibility = 'board' AND created_at >= ? "
+                    "ORDER BY created_at ASC",
+                    (proj, int(active_run["created_at"])),
+                ).fetchall()
+                _hits = [
+                    str(r["id"])
+                    for r in _posts
+                    if str(r["from_session"]) not in _excluded_authors
+                    and _drift_re.match(str(r["subject"] or ""))
+                ]
+                if _hits:
+                    findings.append(
+                        {
+                            "code": "SWARM_LEDGER_DRIFT",
+                            "severity": "medium",
+                            "project": proj,
+                            "fingerprint": _make_fingerprint("SWARM_LEDGER_DRIFT", [str(active_run["id"])]),
+                            "summary": (
+                                f"Swarm run {active_run['id']} still has {len(_all_states)} pending "
+                                f"task(s) while board posts already claim completion"
+                            ),
+                            "unstick_target": live_master,
+                            "evidence": {
+                                "run_id": str(active_run["id"]),
+                                "pending_task_count": len(_all_states),
+                                "board_message_ids": _hits[:5],
+                            },
+                        }
+                    )
 
     findings.sort(key=lambda f: (f["code"], f["fingerprint"]))
     return findings
