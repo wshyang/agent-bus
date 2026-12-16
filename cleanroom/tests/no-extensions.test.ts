@@ -219,6 +219,18 @@ const EXCEPTIONS: Record<string, { category: string; rationale: string }> = {
     category: "daemon-RPC-indirect",
     rationale: "exit-code assertion over daemon-backed scenario",
   },
+  "6.2 all four harness extensions disabled: standalone + managed messaging still work": {
+    category: "expected-refusal",
+    rationale: "exercises builtin:messaging send/inbox which --no-extensions disables",
+  },
+  "6.2 one host disabled (-builtin:harness-claude): other three remain loaded": {
+    category: "expected-refusal",
+    rationale: "asserts builtin:harness-{pi,opencode,agy} loaded, which --no-extensions disables",
+  },
+  "6.2 & 6.3 end-to-end installed-package canary promotion, version revert, drift revert, and unaffected managed mail": {
+    category: "expected-refusal",
+    rationale: "promotes builtin:harness-* real-source grants, which --no-extensions disables",
+  },
 };
 
 // Sanctioned timing-tolerated titles (coordinator ruling): in
