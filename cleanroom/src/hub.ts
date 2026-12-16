@@ -59,14 +59,18 @@ export class Hub {
       events: [],
     });
   }
-  revoke(k: string) {
+  release(k: string) {
     this.sources.delete(k);
     this.waiters.delete(k);
+  }
+  revoke(k: string) {
+    this.release(k);
+    this.drifts.delete(k);
   }
   // 4.4c drift window: per-grant ring of the last 500 stats samples
   // (true = published stats mismatched observed). Judge only at
   // >=50 samples; trip iff mismatches/window > 1% strictly. The ring
-  // lives outside lease-scoped State so viewer lapse/revoke survives.
+  // lives outside lease-scoped State so viewer lapse survives.
   drift(k: string, bad: boolean) {
     const s = this.sources.get(k);
     if (!s) return false;
@@ -86,7 +90,7 @@ export class Hub {
   }
   expire(now: number) {
     for (const [k, v] of this.sources)
-      if (v.viewer && v.until <= now) this.revoke(k);
+      if (v.viewer && v.until <= now) this.release(k);
   }
   request(k: string, viewer: string, now: number) {
     this.expire(now);
@@ -162,5 +166,5 @@ export class Hub {
 }
 export const hub = new Hub();
 export function endView(viewer: string) {
-  for (const [key, s] of hub.sources) if (s.viewer === viewer) hub.revoke(key);
+  for (const [key, s] of hub.sources) if (s.viewer === viewer) hub.release(key);
 }

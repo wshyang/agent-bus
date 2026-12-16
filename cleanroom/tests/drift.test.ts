@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { ended, lab, parse, ready, val } from "./util.ts";
-import { command, hash, profile, json } from "../src/common.ts";
+import { command, hash, owner, profile, json } from "../src/common.ts";
 import type { Clock } from "../src/clock.ts";
 import { Hub, hub } from "../src/hub.ts";
 import { observe } from "../src/observation.ts";
@@ -48,6 +48,7 @@ test("drift ring survives viewer lapse, clears on rebind and hold trip", () => {
   for (let i = 0; i < 49; i++) assert.equal(h.drift("g-lapse", true), false);
   h.expire(5000); // viewer lapse revokes the lease-scoped source
   assert.equal(h.sources.get("g-lapse"), undefined);
+  assert.equal(h.drifts.has("g-lapse"), true); // drift survives lapse
   h.grant("g-lapse", "prof"); // regrant same grant/profile keeps ring
   assert.equal(h.driftCopy("g-lapse")?.length, 49);
   assert.equal(h.drift("g-lapse", true), true); // 50th sample trips
@@ -62,6 +63,109 @@ test("drift ring survives viewer lapse, clears on rebind and hold trip", () => {
   assert.equal(h.drift("g-hold", true), true); // hold-trip clears
   assert.deepEqual(h.driftCopy("g-hold"), []);
   assert.equal(h.drift("g-hold", false), false); // fresh ring, no trip
+});
+
+test("content off and rebind prune drift entries; explicit revoke deletes", () => {
+  const pid = String(process.pid),
+    start = owner(pid);
+  const p = peer.parse({
+    id: "pi:content-prune",
+    alias: "cp",
+    source: "synthetic.pi-v3",
+    grant: "g-content-prune",
+    observation: "obs1",
+    adapter: "gen1",
+    inc: "inc1",
+    pid,
+    start,
+    role: "dev",
+    vendor: "pi",
+    seen: Date.now(),
+    stopped: 0,
+    paused: false,
+    busy: false,
+    listen: false,
+    nested: false,
+    block: [],
+    allow: null,
+    trust: [],
+    deny: [],
+    model: "",
+    desired: "",
+    generation: 0,
+    hold: false,
+  });
+  const s = empty();
+  s.peers.push(p);
+  const clock: Clock = { now: Date.now(), mono: 1_000_000 };
+  const ctx = (op: string, args: Record<string, string>) => ({
+    s,
+    who: identity.parse({
+      project: "lab",
+      principal: "p1",
+      kind: "owner",
+      session: "",
+      inc: "",
+      package: "",
+      generation: "",
+    }),
+    caller: {
+      principal: "p1",
+      kind: "owner" as const,
+      project: "lab",
+      session: "",
+      verified: true,
+    },
+    me: undefined,
+    at: clock.now,
+    clock,
+    cmd: command.parse({ action: "content", op, args }),
+    hint: () => {},
+    pledge: () => {},
+    consume: () => {},
+  });
+  const on = (op: string) =>
+    observe(
+      ctx(op, {
+        session: p.id,
+        project: "lab",
+        state: "on",
+        source: "synthetic.pi-v3",
+      }),
+      "root",
+      [],
+    );
+  const off = (op: string) =>
+    observe(
+      ctx(op, { session: p.id, project: "lab", state: "off" }),
+      "root",
+      [],
+    );
+  hub.revoke("g-content-prune");
+  on("c1");
+  const first = p.grant;
+  assert.ok(first);
+  hub.grant(first, p.source);
+  hub.drift(first, true);
+  assert.equal(hub.drifts.has(first), true);
+  off("c2");
+  assert.equal(hub.drifts.has(first), false);
+  assert.equal(hub.sources.has(first), false);
+  on("c3");
+  const second = p.grant;
+  assert.notEqual(second, first);
+  hub.grant(second, p.source);
+  hub.drift(second, true);
+  on("c4");
+  const third = p.grant;
+  assert.notEqual(third, second);
+  assert.equal(hub.drifts.has(second), false);
+  assert.equal(hub.sources.has(second), false);
+  hub.grant(third, p.source);
+  hub.drift(third, true);
+  hub.revoke(third);
+  assert.equal(hub.drifts.has(third), false);
+  assert.equal(hub.sources.has(third), false);
 });
 
 const EVENTS = [{ kind: "excerpt", text: "drift probe" }];

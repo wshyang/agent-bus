@@ -13,8 +13,10 @@ export function observe(c: Context, root: string, events: Data[]): Data {
     const p = resolve(s, a["session"] ?? "");
     check(!p.nested && p.adapter && live(p, at));
     if (z.enum(["on", "off"]).parse(a["state"]) === "off") {
+      const old = p.grant;
       p.source = "";
       p.grant = "";
+      if (old) hub.revoke(old);
       return { enabled: false };
     }
     const src = z
@@ -29,9 +31,11 @@ export function observe(c: Context, root: string, events: Data[]): Data {
       src.startsWith("synthetic." + p.id.split(":")[0] + "-"),
       "source mismatch",
     );
+    const old = p.grant;
     p.source = src;
     p.grant = id();
     p.hold = false; // 4.4c rebind is the only hold revert
+    if (old) hub.revoke(old);
     return { source: src, synthetic: true };
   }
   if (cmd.action === "demand" || cmd.action === "publish") {
@@ -212,7 +216,7 @@ export function observe(c: Context, root: string, events: Data[]): Data {
     (p) => p.inc === a["follow"] && p.source && p.grant && live(p, at),
   );
   for (const [k, x] of hub.sources)
-    if (x.viewer === who.generation && k !== followed?.grant) hub.revoke(k);
+    if (x.viewer === who.generation && k !== followed?.grant) hub.release(k);
   let content: Data | string = "unavailable";
   if (followed) {
     hub.grant(followed.grant, followed.source);
