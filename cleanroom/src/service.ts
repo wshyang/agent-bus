@@ -60,7 +60,7 @@ import {
   type CommittedEvent,
 } from "./ext/events.ts";
 import { registry } from "./registry.ts";
-import { observe } from "./observation.ts";
+import { commitObservation, discardObservation, observe } from "./observation.ts";
 import { loadReport } from "./ext/load.ts";
 import { artifactRow, buildContext, BUILTIN_CAPABILITIES } from "./ext/context.ts";
 import { resolveFork } from "./builtin/context.ts";
@@ -295,6 +295,7 @@ function execute(store: Store, c: Context): Data {
         c,
         store.m.root,
         k === "projection" ? audit(store, c) : [],
+        true,
       );
     case "watch":
     case "archive":
@@ -547,7 +548,8 @@ export function service(
   // Tier2#6: set inside invoke to the dispatch context carrying
   // staged pack publications; consumed post-commit (finalize) and
   // in the catch (discard) below.
-  let invokeCtx: Context | undefined;
+  let invokeCtx: Context | undefined,
+    retired: string[] = [];
   try {
     const { token, root, cmd } = request.parse(raw);
     check(root === store.m.root);
@@ -780,7 +782,7 @@ export function service(
           );
         }
       }
-      const retired =
+      retired =
         [
           "view.revoke",
           "grant.view",
@@ -943,7 +945,6 @@ export function service(
           evs.push({ event: e.event, payload: recordOf(e.payload) });
         pending = evs;
         changed = true;
-        for (const key of retired) if (key) hub.revoke(key);
       }
       // 4.4c held refusal on the read path (no stats): audit only.
       if (k === "publish" && !write && output["hold"] === true)
@@ -970,7 +971,11 @@ export function service(
     };
     const data =
       write || waitConfirm ? transaction(db, invoke) : invoke();
-    if (invokeCtx) discardPendingPublishes(invokeCtx);
+    if (invokeCtx) {
+      discardPendingPublishes(invokeCtx);
+      commitObservation(invokeCtx);
+    }
+    for (const key of retired) if (key) hub.revoke(key);
     if (changed) {
       fault("committed");
       try {
@@ -982,9 +987,12 @@ export function service(
     }
     return { code: 0, data };
   } catch (e) {
-    // Tier2#6: discard staged pack publications from the
-    // rolled-back invoke — no orphan pack, no leaked .tmp dir.
-    if (invokeCtx) discardPendingPublishes(invokeCtx);
+    // Tier2#6: discard staged pack publications and the deferred
+    // observation hub effect from the rolled-back invoke.
+    if (invokeCtx) {
+      discardPendingPublishes(invokeCtx);
+      discardObservation(invokeCtx);
+    }
     // Task 2.4 (shape i'): a failed verified write rolled its
     // seen-touch back with the transaction. Re-persist only that
     // touch — fresh re-read inside its own transaction so concurrent

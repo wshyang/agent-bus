@@ -3,11 +3,30 @@ import { z } from "zod";
 import { bytes, check, id, num, hash, name, type Data } from "./common.ts";
 import { resolve, human, required, live, type Context } from "./domain.ts";
 const seen = new Map<string, { seq: number; at: number }>();
-export function observe(c: Context, root: string, events: Data[]): Data {
+const deferredEffects = new WeakMap<Context, () => void>();
+export function commitObservation(c: Context) {
+  const effect = deferredEffects.get(c);
+  deferredEffects.delete(c);
+  effect?.();
+}
+export function discardObservation(c: Context) {
+  deferredEffects.delete(c);
+}
+export function observe(
+  c: Context,
+  root: string,
+  events: Data[],
+  defer = false,
+): Data {
   const { s, cmd, who, at } = c,
     a = cmd.args;
   const now = c.clock.mono;
-  hub.expire(now);
+  // HIGH2: writes prepare/validate without touching the hub; the single
+  // observation effect runs only after the writer transaction commits.
+  const deferred = defer && c.access?.canWrite === true;
+  const queue = (effect: () => void) =>
+    deferred ? deferredEffects.set(c, effect) : effect();
+  if (!deferred) hub.expire(now);
   if (cmd.action === "content") {
     human(c);
     const p = resolve(s, a["session"] ?? "");
@@ -16,7 +35,10 @@ export function observe(c: Context, root: string, events: Data[]): Data {
       const old = p.grant;
       p.source = "";
       p.grant = "";
-      if (old) hub.revoke(old);
+      queue(() => {
+        if (deferred) hub.expire(now);
+        if (old) hub.revoke(old);
+      });
       return { enabled: false };
     }
     const src = z
@@ -35,7 +57,10 @@ export function observe(c: Context, root: string, events: Data[]): Data {
     p.source = src;
     p.grant = id();
     p.hold = false; // 4.4c rebind is the only hold revert
-    if (old) hub.revoke(old);
+    queue(() => {
+      if (deferred) hub.expire(now);
+      if (old) hub.revoke(old);
+    });
     return { source: src, synthetic: true };
   }
   if (cmd.action === "demand" || cmd.action === "publish") {
@@ -69,8 +94,27 @@ export function observe(c: Context, root: string, events: Data[]): Data {
         size = bytes(JSON.stringify(q.events) ?? ""),
         bad =
           (q.stats.events !== undefined && q.stats.events !== len) ||
-          (q.stats.bytes !== undefined && q.stats.bytes !== size),
-        before = hub.driftCopy(p.grant);
+          (q.stats.bytes !== undefined && q.stats.bytes !== size);
+      if (deferred) {
+        const grant = p.grant;
+        if (hub.driftWouldTrip(grant, bad)) {
+          p.hold = true;
+          p.source = "";
+          p.grant = "";
+          queue(() => {
+            hub.expire(now);
+            hub.revoke(grant);
+          });
+          return { accepted: false, hold: true, error: "drift hold" };
+        }
+        queue(() => {
+          hub.expire(now);
+          hub.drift(grant, bad);
+          hub.put(grant, q.ticket, now, events);
+        });
+        return { accepted: true };
+      }
+      const before = hub.driftCopy(p.grant);
       try {
         if (hub.drift(p.grant, bad)) {
           const old = p.grant;
@@ -85,6 +129,14 @@ export function observe(c: Context, root: string, events: Data[]): Data {
         hub.restoreDrift(p.grant, before);
         throw e;
       }
+      return { accepted: true };
+    }
+    if (deferred) {
+      const grant = p.grant;
+      queue(() => {
+        hub.expire(now);
+        hub.put(grant, q.ticket, now, events);
+      });
       return { accepted: true };
     }
     hub.put(p.grant, q.ticket, now, events);

@@ -88,6 +88,29 @@ export class Hub {
     }
     return false;
   }
+  // Pure check: callers preparing a write must not expire/revoke live
+  // sources before the transaction commits. Expired leases still refuse.
+  checkTicket(k: string, ticket: string, now: number) {
+    const s = this.sources.get(k);
+    check(
+      s &&
+        !(s.viewer && s.until <= now) &&
+        ticket &&
+        ticket === s.ticket &&
+        now - s.last < 1000,
+      "stale content ticket",
+    );
+  }
+  driftWouldTrip(k: string, bad: boolean) {
+    const s = this.sources.get(k);
+    if (!s) return false;
+    const cur = this.drifts.get(k),
+      ring = cur && cur.profile === s.profile ? cur.ring : [],
+      next = [...ring, bad];
+    if (next.length > 500) next.shift();
+    const bads = next.reduce((n, b) => n + (b ? 1 : 0), 0);
+    return next.length >= 50 && bads / next.length > 0.01;
+  }
   expire(now: number) {
     for (const [k, v] of this.sources)
       if (v.viewer && v.until <= now) this.release(k);
@@ -125,16 +148,6 @@ export class Hub {
     s.last = now;
     this.starts.push(now);
     return s.ticket;
-  }
-  // Non-mutating ticket gate (tier2#2): callers validating before
-  // drift accounting must not consume the ticket on refusal.
-  checkTicket(k: string, ticket: string, now: number) {
-    this.expire(now);
-    const s = this.sources.get(k);
-    check(
-      s && ticket && ticket === s.ticket && now - s.last < 1000,
-      "stale content ticket",
-    );
   }
   parseEvents(raw: unknown) {
     return event.array().max(128).parse(raw);

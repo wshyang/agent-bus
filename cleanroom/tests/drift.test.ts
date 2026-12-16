@@ -304,6 +304,160 @@ test("publish drift: trip clears source, held refuses, rebind reverts (in-proces
   assert.equal(auditCount(), 2); // normal stats publish unaudited
 });
 
+test("HIGH2 failed receipt write leaves hub state unapplied until commit", async (t) => {
+  const { dir, root, issue, call, init, child } = lab("managed");
+  const d = child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+  const p = issue("a", "pi:x"),
+    inc = val(p, "inc");
+  for (const k of ["adapter", "view"])
+    call(
+      "op",
+      "grant",
+      k,
+      ...(k === "adapter" ? ["pi:x"] : []),
+      "--project",
+      "lab",
+      "--package",
+      hash(k),
+      "--out",
+      dir + "/" + k,
+    );
+  call(
+    "op",
+    "content",
+    "pi:x",
+    "--project",
+    "lab",
+    "--state",
+    "on",
+    "--source",
+    "synthetic.pi-v3",
+  );
+  d.kill();
+  await ended(d);
+  const clock = { now: Date.now(), mono: 1_000_000 };
+  const svc = (
+    p: string,
+    action: string,
+    op: string,
+    args: Record<string, string> = {},
+  ) => {
+    const prof = profile.parse(json(dir + "/" + p)),
+      s = open(root, val(init, "root"), true);
+    try {
+      return service(
+        s,
+        { root: prof.root, token: prof.token, cmd: { action, op, args } },
+        { scope: 5000, total: 50000 },
+        () => clock,
+        process.pid,
+      );
+    } finally {
+      s.close();
+    }
+  };
+  const view = (op: string) => {
+    const r = svc("view", "projection", op, { follow: inc });
+    assert.equal(r.code, 0);
+    return JSON.stringify(r.data);
+  };
+  const publish = (op: string, events: unknown, stats?: Record<string, number>) => {
+    seq++;
+    clock.mono += 1050;
+    clock.now += 1050;
+    assert.equal(svc("view", "projection", "vp" + seq, { follow: inc }).code, 0);
+    const demand = svc("adapter", "demand", "dm" + seq);
+    assert.equal(demand.code, 0);
+    const ticket = val(demand.data, "ticket");
+    lastTicket = ticket;
+    return svc("adapter", "publish", op, {
+      body: JSON.stringify({ ticket, events, ...(stats ? { stats } : {}) }),
+    });
+  };
+  let seq = 0,
+    lastTicket = "";
+  const storePath = join(root, "store");
+  const withDb = <T>(fn: (db: DatabaseSync) => T): T => {
+    const db = new DatabaseSync(storePath);
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  const receiptCount = (op: string) =>
+    withDb((db) =>
+      Number(
+        db.prepare("SELECT count(*) AS n FROM receipt WHERE op=?").get(op)?.["n"],
+      ),
+    );
+  const trigger = (op: string) =>
+    withDb((db) =>
+      db.exec(
+        `CREATE TRIGGER fail_receipt BEFORE INSERT ON receipt ` +
+          `WHEN NEW.op='${op}' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END`,
+      ),
+    );
+  const dropTrigger = () =>
+    withDb((db) => db.exec("DROP TRIGGER fail_receipt"));
+
+  const LEAK = [{ kind: "excerpt", text: "refused excerpt" }];
+  const LEAK_BYTES = Buffer.byteLength(JSON.stringify(LEAK), "utf8");
+  trigger("pb-fail");
+  const failed = publish("pb-fail", LEAK, {
+    events: 1,
+    bytes: LEAK_BYTES,
+  });
+  assert.notEqual(failed.code, 0);
+  assert.equal(receiptCount("pb-fail"), 0);
+  assert.doesNotMatch(view("after-fail"), /refused excerpt/);
+  dropTrigger();
+  const retried = publish("pb-fail", LEAK, {
+    events: 1,
+    bytes: LEAK_BYTES,
+  });
+  assert.equal(retried.code, 0);
+  assert.deepEqual(retried.data, { accepted: true });
+  assert.equal(receiptCount("pb-fail"), 1);
+  assert.match(view("after-retry"), /refused excerpt/);
+
+  // Fill the ring to 49 valid samples (1 non-mismatch + 48 mismatches).
+  for (let i = 0; i < 48; i++) {
+    const r = publish("pb-fill-" + i, EVENTS, { events: 99 });
+    assert.equal(r.code, 0);
+    assert.ok(typeof r.data === "object" && r.data !== null);
+    assert.equal(r.data["accepted"], true);
+  }
+  const HOLD = [{ kind: "excerpt", text: "hold probe" }];
+  trigger("pb-hold-fail");
+  const failedTrip = publish("pb-hold-fail", HOLD, { events: 99 });
+  assert.notEqual(failedTrip.code, 0);
+  assert.equal(receiptCount("pb-hold-fail"), 0);
+  // Neither the refused hold nor the source revoke/ring clear applied.
+  const still = view("after-hold-fail");
+  assert.match(still, /"profile":"synthetic.pi-v3"/);
+  assert.doesNotMatch(still, /hold probe/);
+  dropTrigger();
+  // Retry the same unconsumed ticket: ring survived, so it trips now.
+  const tripped = svc("adapter", "publish", "pb-hold-fail", {
+    body: JSON.stringify({
+      ticket: lastTicket,
+      events: HOLD,
+      stats: { events: 99 },
+    }),
+  });
+  assert.equal(tripped.code, 0);
+  assert.deepEqual(tripped.data, {
+    accepted: false,
+    hold: true,
+    error: "drift hold",
+  });
+  assert.equal(receiptCount("pb-hold-fail"), 1);
+
+});
+
 test("managed CLI publish integration proof (bounded spawn retry)", async (t) => {
   const { dir, child, issue, call, run, args } = lab("managed");
   const d = child("op", "daemon", "start");
