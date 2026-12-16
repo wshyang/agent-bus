@@ -6,7 +6,7 @@ const seen = new Map<string, { seq: number; at: number }>();
 export function observe(c: Context, root: string, events: Data[]): Data {
   const { s, cmd, who, at } = c,
     a = cmd.args;
-  const now = performance.now();
+  const now = c.clock.mono;
   hub.expire(now);
   if (cmd.action === "content") {
     human(c);

@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { lab, parse, ready, val } from "./util.ts";
-import { command, hash } from "../src/common.ts";
+import { ended, lab, parse, ready, val } from "./util.ts";
+import { command, hash, profile, json } from "../src/common.ts";
+import type { Clock } from "../src/clock.ts";
 import { Hub, hub } from "../src/hub.ts";
 import { observe } from "../src/observation.ts";
+import { open } from "../src/storage.ts";
+import { service } from "../src/service.ts";
 import { empty, identity, peer } from "../src/domain.ts";
 
 test("drift window boundaries: 50 floor, 1/100 no-trip, 1/51 trip, ring eviction", () => {
@@ -42,8 +45,7 @@ test("drift ring survives viewer lapse, clears on rebind and hold trip", () => {
   const h = new Hub();
   h.grant("g-lapse", "prof");
   h.request("g-lapse", "viewer", 1000);
-  for (let i = 0; i < 49; i++)
-    assert.equal(h.drift("g-lapse", true), false);
+  for (let i = 0; i < 49; i++) assert.equal(h.drift("g-lapse", true), false);
   h.expire(5000); // viewer lapse revokes the lease-scoped source
   assert.equal(h.sources.get("g-lapse"), undefined);
   h.grant("g-lapse", "prof"); // regrant same grant/profile keeps ring
@@ -56,8 +58,7 @@ test("drift ring survives viewer lapse, clears on rebind and hold trip", () => {
   assert.deepEqual(h.driftCopy("g-rebind"), []);
 
   h.grant("g-hold", "p1");
-  for (let i = 0; i < 49; i++)
-    assert.equal(h.drift("g-hold", true), false);
+  for (let i = 0; i < 49; i++) assert.equal(h.drift("g-hold", true), false);
   assert.equal(h.drift("g-hold", true), true); // hold-trip clears
   assert.deepEqual(h.driftCopy("g-hold"), []);
   assert.equal(h.drift("g-hold", false), false); // fresh ring, no trip
@@ -68,8 +69,8 @@ const BYTES = Buffer.byteLength(JSON.stringify(EVENTS), "utf8");
 const nap = (ms: number) =>
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-test("publish drift: trip clears source, held refuses, rebind reverts", async (t) => {
-  const { dir, root, child, issue, call, run, args } = lab("managed");
+test("publish drift: trip clears source, held refuses, rebind reverts (in-process clock)", async (t) => {
+  const { dir, root, issue, call, init, child } = lab("managed");
   const d = child("op", "daemon", "start");
   t.after(() => d.kill());
   await ready(d);
@@ -88,7 +89,8 @@ test("publish drift: trip clears source, held refuses, rebind reverts", async (t
       "--out",
       dir + "/" + k,
     );
-  const contentOn = [
+  call(
+    "op",
     "content",
     "pi:x",
     "--project",
@@ -97,10 +99,139 @@ test("publish drift: trip clears source, held refuses, rebind reverts", async (t
     "on",
     "--source",
     "synthetic.pi-v3",
-  ];
-  call("op", ...contentOn);
+  );
+  d.kill();
+  await ended(d);
+  const clock = { now: Date.now(), mono: 1_000_000 };
+  const svc = (
+    p: string,
+    action: string,
+    op: string,
+    args: Record<string, string> = {},
+  ) => {
+    const prof = profile.parse(json(dir + "/" + p)),
+      s = open(root, val(init, "root"), true);
+    try {
+      return service(
+        s,
+        { root: prof.root, token: prof.token, cmd: { action, op, args } },
+        { scope: 5000, total: 50000 },
+        () => clock,
+        process.pid,
+      );
+    } finally {
+      s.close();
+    }
+  };
+  const contentOn = {
+    session: "pi:x",
+    project: "lab",
+    state: "on",
+    source: "synthetic.pi-v3",
+  };
+  let lastTicket = "",
+    seq = 0;
+  const pub = (stats?: { events?: number; bytes?: number }) => {
+    seq++;
+    clock.mono += 1050; // hub reserve: one ticket per grant per second
+    clock.now += 1050;
+    assert.equal(
+      svc("view", "projection", "vp" + seq, { follow: inc }).code,
+      0,
+    );
+    const demand = svc("adapter", "demand", "dm" + seq);
+    assert.equal(demand.code, 0);
+    lastTicket = val(demand.data, "ticket");
+    const r = svc("adapter", "publish", "pb" + seq, {
+      body: JSON.stringify({
+        ticket: lastTicket,
+        events: EVENTS,
+        ...(stats ? { stats } : {}),
+      }),
+    });
+    assert.equal(r.code, 0);
+    return r.data;
+  };
+  // no-stats publish: existing read path unchanged
+  assert.deepEqual(pub(), { accepted: true });
+  // one matching stats sample (sample 1, no drift)
+  assert.deepEqual(pub({ events: 1, bytes: BYTES }), { accepted: true });
+  // 48 mismatches: samples 2..49, below the 50 floor, all accepted
+  for (let i = 0; i < 48; i++) {
+    assert.equal(pub({ events: 99 })["accepted"], true);
+    if (i === 23) {
+      clock.mono += 4000; // viewer lease lapses mid-loop; ring survives
+      clock.now += 4000;
+    }
+  }
+  // 49th mismatch = sample 50, 49/50 > 1% -> trip, pre-put refusal
+  assert.deepEqual(pub({ events: 99 }), {
+    accepted: false,
+    hold: true,
+    error: "drift hold",
+  });
+  const auditCount = () => {
+    const db = new DatabaseSync(join(root, "store"), { readOnly: true });
+    try {
+      return Number(
+        db
+          .prepare("SELECT count(*) AS n FROM audit WHERE action='drift_hold'")
+          .get()?.["n"],
+      );
+    } finally {
+      db.close();
+    }
+  };
+  assert.equal(auditCount(), 1);
+  // held: publish refused fail-closed even without stats; audited
+  const held = svc("adapter", "publish", "held1", {
+    body: JSON.stringify({ ticket: lastTicket, events: EVENTS }),
+  });
+  assert.equal(held.code, 0);
+  assert.deepEqual(held.data, {
+    accepted: false,
+    hold: true,
+    error: "drift hold",
+  });
+  assert.equal(auditCount(), 2);
+  // revert only via content-on rebind, which clears hold
+  assert.equal(svc("op", "content", "content2", contentOn).code, 0);
+  assert.deepEqual(pub({ events: 1, bytes: BYTES }), { accepted: true });
+  assert.equal(auditCount(), 2); // normal stats publish unaudited
+});
+
+test("managed CLI publish integration proof (bounded spawn retry)", async (t) => {
+  const { dir, child, issue, call, run, args } = lab("managed");
+  const d = child("op", "daemon", "start");
+  t.after(() => d.kill());
+  await ready(d);
+  const p = issue("a", "pi:x"),
+    inc = val(p, "inc");
+  for (const k of ["adapter", "view"])
+    call(
+      "op",
+      "grant",
+      k,
+      ...(k === "adapter" ? ["pi:x"] : []),
+      "--project",
+      "lab",
+      "--package",
+      hash(k),
+      "--out",
+      dir + "/" + k,
+    );
+  call(
+    "op",
+    "content",
+    "pi:x",
+    "--project",
+    "lab",
+    "--state",
+    "on",
+    "--source",
+    "synthetic.pi-v3",
+  );
   call("view", "projection", "--follow", inc);
-  let lastTicket = "";
   const publishRaw = (
     ticket: string,
     stats?: { events?: number; bytes?: number },
@@ -131,14 +262,12 @@ test("publish drift: trip clears source, held refuses, rebind reverts", async (t
       nap(1050); // hub reserve: one ticket per grant per second
       call("view", "projection", "--follow", inc); // refresh viewer lease
       const ticket = val(call("adapter", "demand"), "ticket");
-      lastTicket = ticket;
       const r = publishRaw(ticket, stats);
       if (r.ok) return r.body;
-      // Test timing only: the second CLI process (spawn+hello+attestation)
-      // can outlive hub's 1s ticket window; stale refusal is pre-sample.
-      // Re-demand a fresh ticket and retry publish ONCE on stale only.
+      // Test-only spawn latency: re-demand a fresh ticket and retry on
+      // stale only, up to the bounded retry budget (<=3 retries).
       assert.equal(r.body["error"], "stale content ticket");
-      assert.equal(attempt, 0, "stale content ticket persisted after retry");
+      assert.ok(attempt < 3, "stale content ticket persisted after 3 retries");
     }
   };
   // stats from a non-adapter session is refused (adapter check)
@@ -154,49 +283,10 @@ test("publish drift: trip clears source, held refuses, rebind reverts", async (t
     ],
     2,
   );
-  // no-stats publish: existing read path unchanged
+  // CLI publishes retained for setup/integration proof (50-sample drive
+  // is clock-injected in-process above, independent of CLI spawn latency).
   assert.deepEqual(pub(), { accepted: true });
-  // one matching stats sample (sample 1, no drift)
   assert.deepEqual(pub({ events: 1, bytes: BYTES }), { accepted: true });
-  // 48 mismatches: samples 2..49, below the 50 floor, all accepted
-  for (let i = 0; i < 48; i++) {
-    assert.equal(pub({ events: 99 })["accepted"], true);
-    if (i === 23) nap(4000); // viewer lease lapses mid-loop; ring survives
-  }
-  // 49th mismatch = sample 50, 49/50 > 1% -> trip, pre-put refusal
-  assert.deepEqual(pub({ events: 99 }), {
-    accepted: false,
-    hold: true,
-    error: "drift hold",
-  });
-  const auditCount = () => {
-    const db = new DatabaseSync(join(root, "store"), { readOnly: true });
-    try {
-      return Number(
-        db
-          .prepare("SELECT count(*) AS n FROM audit WHERE action='drift_hold'")
-          .get()?.["n"],
-      );
-    } finally {
-      db.close();
-    }
-  };
-  assert.equal(auditCount(), 1);
-  // held: publish refused fail-closed even without stats; audited
-  assert.deepEqual(
-    call(
-      "adapter",
-      "publish",
-      JSON.stringify({ ticket: lastTicket, events: EVENTS }),
-    ),
-    { accepted: false, hold: true, error: "drift hold" },
-  );
-  assert.equal(auditCount(), 2);
-  // revert only via content-on rebind, which clears hold
-  call("op", ...contentOn);
-  call("view", "projection", "--follow", inc);
-  assert.deepEqual(pub({ events: 1, bytes: BYTES }), { accepted: true });
-  assert.equal(auditCount(), 2); // normal stats publish unaudited
 });
 
 // tier2#2: drift accounting runs only for valid samples — current
@@ -233,6 +323,7 @@ function driftFixture(key: string) {
   });
   const s = empty();
   s.peers.push(p);
+  const clock: Clock = { now: Date.now(), mono: 1_000_000 };
   const who = identity.parse({
     project: "lab",
     principal: "p1",
@@ -255,8 +346,8 @@ function driftFixture(key: string) {
           verified: true,
         },
         me: p,
-        at: Date.now(),
-        clock: { now: Date.now(), mono: Date.now() },
+        at: clock.now,
+        clock,
         cmd: command.parse({
           action: "publish",
           op: "pub",
@@ -276,7 +367,7 @@ function driftFixture(key: string) {
   };
   const ticket = (t: string, ageMs = 0) => {
     src().ticket = t;
-    src().last = performance.now() - ageMs;
+    src().last = clock.mono - ageMs;
   };
   const ring = () => hub.driftCopy(key) ?? [];
   return { p, publish, src, ticket, ring };

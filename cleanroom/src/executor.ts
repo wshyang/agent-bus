@@ -1,4 +1,5 @@
 import { hub } from "./hub.ts";
+import { monoNow } from "./clock.ts";
 import { parentPort, workerData } from "node:worker_threads";
 import { z } from "zod";
 import { name, digest, hash, id, check, error, request } from "./common.ts";
@@ -27,7 +28,7 @@ await (x.noExtensions ? loadKernelOnly() : loadExtensions("managed"));
 deliverCommitted([
   { event: "daemon.start", payload: { generation } },
 ]);
-const sweep = setInterval(() => hub.expire(performance.now()), 500);
+const sweep = setInterval(() => hub.expire(monoNow()), 500);
 sweep.unref();
 const waitAborts = new Map<string, AbortController>();
 const waitProposals = new Map<
