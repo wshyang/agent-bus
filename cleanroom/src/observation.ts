@@ -165,20 +165,17 @@ export function observe(
           error: reason === "decoder_crash" ? "decoder crash" : "privacy failure",
         };
       }
-      if (q.version === undefined || q.stats === undefined) {
-        const grant = p.grant;
-        const revOut = revertHarness(s, hostPrefix, "unverified_version", at);
-        queue(() => {
-          hub.expire(now);
-          if (grant) hub.revoke(grant);
-          for (const g of revOut.revokedGrants) hub.revoke(g);
-        });
-        return {
-          accepted: false,
-          hold: true,
-          error: "missing real-source version or stats",
-        };
-      }
+      // Reject missing version or non-qualifying stats fail-closed WITHOUT
+      // mutating state or hub (metadata-less publishes classify as read).
+      check(
+        q.version !== undefined &&
+          q.stats !== undefined &&
+          q.stats.records !== undefined &&
+          q.stats.records > 0 &&
+          q.stats.flags !== undefined &&
+          q.stats.flags.length === q.stats.records,
+        "real-source publish requires version and qualifying stats",
+      );
       const verOut = checkHarnessVersion(s, hostPrefix, q.version, at);
       if (verOut.reverted) {
         const grant = p.grant;

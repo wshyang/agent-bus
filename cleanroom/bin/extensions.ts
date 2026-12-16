@@ -333,60 +333,8 @@ async function main() {
     }
     let start = Date.now(),
       count = 0;
-    for await (const line of frames) {
-      if (Date.now() - start >= 1000) {
-        count = 0;
-        start = Date.now();
-      }
-      check(++count <= 12, "extension rate");
-      const q = validate(command.parse(JSON.parse(line)));
-      check(
-        !registry.fenced(c.mode, q.args).has(q.action) &&
-          (sample ? q.action === "publish" : q.action !== "publish") &&
-          grants.includes(q.action) &&
-          !q.args["auto-ack"],
-      );
-      let r: Reply = await rpc(c, q);
-      let retries = 0;
-      while (
-        sample &&
-        q.action === "publish" &&
-        r.code &&
-        r.data["error"] === "stale content ticket" &&
-        retries < 3
-      ) {
-        retries++;
-        const fresh = await demandTicket();
-        if (!fresh.ticket) break;
-        const raw: unknown = JSON.parse(q.args["body"] ?? "");
-        check(
-          raw && typeof raw === "object" && !Array.isArray(raw),
-          "invalid publish body",
-        );
-        const body = z.record(z.string(), z.unknown()).parse(raw);
-        r = await rpc(c, {
-          ...q,
-          args: {
-            ...q.args,
-            body: JSON.stringify({ ...body, ticket: fresh.ticket }),
-          },
-        });
-      }
-        if (web) {
-        send(r);
-        continue;
-      }
-      check(
-        !r.code,
-        "operation failed: " + String(r.data["error"] ?? r.code),
-      );
-      if (realSampleTicket) realSamplePublished = true;
-      const data = JSON.stringify(r.data);
-      check(bytes(data) <= 8191, "result exceeds native limit");
-      return write(r.data);
-    }
-    if (realSampleTicket && !realSamplePublished) {
-      await rpc(c, {
+    const reportRealCrash = async (cause: string): Promise<never> => {
+      const crashReply = await rpc(c, {
         action: "publish",
         op: id(),
         args: {
@@ -394,11 +342,85 @@ async function main() {
             ticket: realSampleTicket,
             events: [],
             version: realSampleVersion,
-            stats: { events: 0, bytes: 2, records: 0, unknown: 0, crash: true },
+            stats: {
+              events: 0,
+              bytes: 2,
+              records: 0,
+              unknown: 0,
+              flags: [],
+              crash: true,
+            },
           }),
         },
       });
+      if (!crashReply.code && crashReply.data["hold"] === true)
+        return fail(`adapter crashed (${cause}); real grant retired to hold`);
+      return fail(
+        `adapter crashed (${cause}); hold retirement unconfirmed: ${String(crashReply.data["error"] ?? crashReply.code)}`,
+      );
+    };
+    try {
+      for await (const line of frames) {
+        if (Date.now() - start >= 1000) {
+          count = 0;
+          start = Date.now();
+        }
+        check(++count <= 12, "extension rate");
+        const q = validate(command.parse(JSON.parse(line)));
+        check(
+          !registry.fenced(c.mode, q.args).has(q.action) &&
+            (sample ? q.action === "publish" : q.action !== "publish") &&
+            grants.includes(q.action) &&
+            !q.args["auto-ack"],
+        );
+        let r: Reply = await rpc(c, q);
+        let retries = 0;
+        while (
+          sample &&
+          q.action === "publish" &&
+          r.code &&
+          r.data["error"] === "stale content ticket" &&
+          retries < 3
+        ) {
+          retries++;
+          const fresh = await demandTicket();
+          if (!fresh.ticket) break;
+          const raw: unknown = JSON.parse(q.args["body"] ?? "");
+          check(
+            raw && typeof raw === "object" && !Array.isArray(raw),
+            "invalid publish body",
+          );
+          const body = z.record(z.string(), z.unknown()).parse(raw);
+          r = await rpc(c, {
+            ...q,
+            args: {
+              ...q.args,
+              body: JSON.stringify({ ...body, ticket: fresh.ticket }),
+            },
+          });
+        }
+        if (web) {
+          send(r);
+          continue;
+        }
+        check(
+          !r.code,
+          "operation failed: " + String(r.data["error"] ?? r.code),
+        );
+        if (realSampleTicket) realSamplePublished = true;
+        const data = JSON.stringify(r.data);
+        check(bytes(data) <= 8191, "result exceeds native limit");
+        return write(r.data);
+      }
+    } catch (err: unknown) {
+      if (realSampleTicket && !realSamplePublished) {
+        const msg = err instanceof Error ? err.message : "child fault";
+        return await reportRealCrash(msg);
+      }
+      throw err;
     }
+    if (realSampleTicket && !realSamplePublished)
+      return await reportRealCrash("adapter detached");
     return fail("adapter detached");
   } finally {
     clearTimeout(deadline);

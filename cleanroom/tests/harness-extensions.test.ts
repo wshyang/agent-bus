@@ -631,6 +631,68 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   const proj = M.call("view", "projection", "--follow", pInc);
   assert.match(JSON.stringify(proj["content"]), /Canary live ok/);
 
+  // 1b) Direct metadata-less publish & empty stats {} MUST fail closed WITHOUT
+  // mutating canary state or revoking the hub grant!
+  await new Promise((r) => setTimeout(r, 1100));
+  M.call("view", "projection", "--follow", pInc);
+  const dem = M.call("adp", "demand");
+  const tk = String(dem["ticket"]);
+  assert.ok(tk);
+  const noMeta = spawnSync(
+    process.execPath,
+    M.args("adp", "publish", JSON.stringify({ ticket: tk, events: [] })),
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.notEqual(noMeta.status, 0);
+  assert.match(noMeta.stderr, /real-source publish requires version and qualifying stats/);
+  const emptyStats = spawnSync(
+    process.execPath,
+    M.args(
+      "adp",
+      "publish",
+      JSON.stringify({ ticket: tk, events: [], version: "1.10.0", stats: {} }),
+    ),
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.notEqual(emptyStats.status, 0);
+  assert.match(emptyStats.stderr, /real-source publish requires version and qualifying stats/);
+  // Status must STILL show pi at canary (no detached mutation!)
+  const stStillCanary = M.call("p", "status");
+  const hsStill = stStillCanary["harnesses"];
+  assert.ok(Array.isArray(hsStill));
+  assert.equal(hsStill.find((h) => h["host"] === "pi")?.["rollout"], "canary");
+
+  // 1c) Content-free privacyFail report retires grant to hold + audit
+  const privRep = M.call(
+    "adp",
+    "publish",
+    JSON.stringify({
+      ticket: tk,
+      events: [],
+      version: "1.10.0",
+      stats: { events: 0, bytes: 2, records: 1, unknown: 0, flags: [false], privacyFail: true },
+    }),
+  );
+  assert.equal(privRep["hold"], true);
+  const stAfterPriv = M.call("p", "status");
+  const hsAfterPriv = stAfterPriv["harnesses"];
+  assert.ok(Array.isArray(hsAfterPriv));
+  assert.equal(hsAfterPriv.find((h) => h["host"] === "pi")?.["rollout"], "hold");
+  assert.equal(hsAfterPriv.find((h) => h["host"] === "pi")?.["revertedReason"], "privacy_failure");
+
+  // Re-promote pi for unverified-version revert check
+  M.call(
+    "op",
+    "content",
+    "pi:p",
+    "--project",
+    "lab",
+    "--state",
+    "on",
+    "--source",
+    "pi-v3@1.10.0",
+  );
+
   // 2) Unverified version 1.11.0 through REAL supervisor -> AUTO-REVERT to hold + audit
   await new Promise((r) => setTimeout(r, 1100));
   M.call("view", "projection", "--follow", pInc);
