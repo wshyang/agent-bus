@@ -113,13 +113,18 @@ export function observe(
     if (cmd.action === "demand") {
       if (!realGrantActive(s, p)) {
         if (p.grant) hub.revoke(p.grant);
-        return { ticket: null, profile: null };
+        return { ticket: null, profile: null, grant: null };
       }
-      return { ticket: hub.reserve(p.grant, now), profile: p.source || null };
+      return {
+        ticket: hub.reserve(p.grant, now),
+        profile: p.source || null,
+        grant: p.grant || null,
+      };
     }
     const q = z
       .strictObject({
         ticket: name,
+        grant: name.optional(),
         events: z.unknown(),
         version: z.string().min(1).max(64).optional(),
         stats: z
@@ -149,6 +154,11 @@ export function observe(
     // every real publish; check crash/privacyFail BEFORE parseEvents so
     // content-free failure reports reliably retire the grant with audit.
     if (isReal && isHarnessHost(hostPrefix)) {
+      // Fence source generation: forbid joining generations across rebinds.
+      check(
+        q.grant !== undefined && q.grant === p.grant,
+        "stale source generation",
+      );
       if (q.stats?.crash === true || q.stats?.privacyFail === true) {
         const reason =
           q.stats.crash === true ? "decoder_crash" : "privacy_failure";

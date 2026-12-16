@@ -590,8 +590,8 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   // Request view projection to open a Follow lease for pi:p
   M.call("view", "projection", "--follow", pInc);
 
-  // 0) Unversioned real-source sample MUST fail closed (never accepted or projected)
-  const piArgs = [
+  // 0) `ext sample` MUST REFUSE real-source canary grants (synthetic-only fence)
+  const sampleArgs = [
     extBin,
     "sample",
     join(stageDir, piSha),
@@ -599,31 +599,45 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     M.root,
     M.dir + "/adp",
   ];
-  const goodBatch = JSON.stringify([
-    { type: "session", id: "p", version: 3 },
-    {
-      type: "message",
-      id: "e1",
-      message: {
-        role: "assistant",
-        stopReason: "stop",
-        content: [{ type: "text", text: "Canary live ok" }],
-      },
-    },
-  ]);
-  const rNoVer = spawnSync(process.execPath, piArgs, {
-    input: goodBatch + "\n",
+  const rSampleRefused = spawnSync(process.execPath, sampleArgs, {
+    input: JSON.stringify([{ type: "session", id: "p", version: 3 }]) + "\n",
     encoding: "utf8",
     timeout: 15000,
   });
-  assert.notEqual(rNoVer.status, 0);
-  assert.match(rNoVer.stderr, /real-source sample requires host version/);
+  assert.notEqual(rSampleRefused.status, 0);
+  assert.match(rSampleRefused.stderr, /active synthetic grant required/);
 
-  // 1) Verified version 1.10.0 through REAL installed supervisor -> ACCEPTED
+  // 1) REAL native bridge (`ext bridge`) observes installed `pi --version`
+  // and reads a handle-fenced Pi v3 JSONL file (O_NOFOLLOW, dev:ino:birthtimeMs)
+  const piFile = M.dir + "/pi-live.jsonl";
+  writeFileSync(
+    piFile,
+    [
+      JSON.stringify({ type: "session", id: "p", version: 3 }),
+      JSON.stringify({
+        type: "message",
+        id: "e1",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "Canary live ok" }],
+        },
+      }),
+    ].join("\n") + "\n",
+    { mode: 0o600 },
+  );
+  const bridgeArgs = [
+    extBin,
+    "bridge",
+    join(stageDir, piSha),
+    piSha,
+    M.root,
+    M.dir + "/adp",
+    piFile,
+  ];
   await new Promise((r) => setTimeout(r, 1100));
   M.call("view", "projection", "--follow", pInc);
-  const rGood = spawnSync(process.execPath, [...piArgs, "1.10.0"], {
-    input: goodBatch + "\n",
+  const rGood = spawnSync(process.execPath, bridgeArgs, {
     encoding: "utf8",
     timeout: 15000,
   });
@@ -631,16 +645,34 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   const proj = M.call("view", "projection", "--follow", pInc);
   assert.match(JSON.stringify(proj["content"]), /Canary live ok/);
 
-  // 1b) Direct metadata-less publish & empty stats {} MUST fail closed WITHOUT
-  // mutating canary state or revoking the hub grant!
+  // 1b) Direct metadata-less publish, empty stats {}, and stale source generation
+  // MUST fail closed WITHOUT mutating canary state or revoking the hub grant!
   await new Promise((r) => setTimeout(r, 1100));
   M.call("view", "projection", "--follow", pInc);
   const dem = M.call("adp", "demand");
   const tk = String(dem["ticket"]);
-  assert.ok(tk);
+  const gr = String(dem["grant"]);
+  assert.ok(tk && gr);
+  const staleGen = spawnSync(
+    process.execPath,
+    M.args(
+      "adp",
+      "publish",
+      JSON.stringify({
+        ticket: tk,
+        grant: "wrong-generation",
+        events: [],
+        version: "1.10.0",
+        stats: { events: 0, bytes: 2, records: 1, unknown: 0, flags: [false] },
+      }),
+    ),
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.notEqual(staleGen.status, 0);
+  assert.match(staleGen.stderr, /stale source generation/);
   const noMeta = spawnSync(
     process.execPath,
-    M.args("adp", "publish", JSON.stringify({ ticket: tk, events: [] })),
+    M.args("adp", "publish", JSON.stringify({ ticket: tk, grant: gr, events: [] })),
     { encoding: "utf8", timeout: 15000 },
   );
   assert.notEqual(noMeta.status, 0);
@@ -650,7 +682,7 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     M.args(
       "adp",
       "publish",
-      JSON.stringify({ ticket: tk, events: [], version: "1.10.0", stats: {} }),
+      JSON.stringify({ ticket: tk, grant: gr, events: [], version: "1.10.0", stats: {} }),
     ),
     { encoding: "utf8", timeout: 15000 },
   );
@@ -668,6 +700,7 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "publish",
     JSON.stringify({
       ticket: tk,
+      grant: gr,
       events: [],
       version: "1.10.0",
       stats: { events: 0, bytes: 2, records: 1, unknown: 0, flags: [false], privacyFail: true },
@@ -693,15 +726,22 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "pi-v3@1.10.0",
   );
 
-  // 2) Unverified version 1.11.0 through REAL supervisor -> AUTO-REVERT to hold + audit
+  // 2) Unverified version 1.11.0 on authenticated grant -> AUTO-REVERT to hold + audit
   await new Promise((r) => setTimeout(r, 1100));
   M.call("view", "projection", "--follow", pInc);
-  const rBadVer = spawnSync(process.execPath, [...piArgs, "1.11.0"], {
-    input: goodBatch + "\n",
-    encoding: "utf8",
-    timeout: 15000,
-  });
-  assert.equal(rBadVer.status, 0, rBadVer.stderr);
+  const dem2 = M.call("adp", "demand");
+  const verRep = M.call(
+    "adp",
+    "publish",
+    JSON.stringify({
+      ticket: String(dem2["ticket"]),
+      grant: String(dem2["grant"]),
+      events: [],
+      version: "1.11.0",
+      stats: { events: 0, bytes: 2, records: 1, unknown: 0, flags: [false] },
+    }),
+  );
+  assert.equal(verRep["hold"], true);
   const stAfterVer = M.call("p", "status");
   const hsAfterVer = stAfterVer["harnesses"];
   assert.ok(Array.isArray(hsAfterVer));
@@ -716,7 +756,7 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   assert.match(JSON.stringify(inbox), /mail survives revert/);
   M.call("p2", "ack", msgId);
 
-  // 3) Re-promote pi, then send 50 unknown/malformed records through REAL supervisor -> DRIFT REVERT
+  // 3) Re-promote pi, then feed 50 unknown records via REAL `ext bridge` -> DRIFT REVERT
   M.call(
     "op",
     "content",
@@ -729,12 +769,17 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "pi-v3@1.10.0",
   );
   M.call("view", "projection", "--follow", pInc);
-  const badBatch = JSON.stringify(Array.from({ length: 50 }, () => ({ bad: 1 })));
-  const rDrift = spawnSync(process.execPath, [...piArgs, "1.10.0"], {
-    input: badBatch + "\n",
-    encoding: "utf8",
-    timeout: 15000,
-  });
+  const badFile = M.dir + "/pi-bad.jsonl";
+  writeFileSync(
+    badFile,
+    Array.from({ length: 50 }, () => JSON.stringify({ bad: 1 })).join("\n") + "\n",
+    { mode: 0o600 },
+  );
+  const rDrift = spawnSync(
+    process.execPath,
+    [extBin, "bridge", join(stageDir, piSha), piSha, M.root, M.dir + "/adp", badFile],
+    { encoding: "utf8", timeout: 15000 },
+  );
   assert.equal(rDrift.status, 0, rDrift.stderr);
   const stAfterDrift = M.call("p", "status");
   const hsAfterDrift = stAfterDrift["harnesses"];
@@ -742,6 +787,98 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
   const piAfterDrift = hsAfterDrift.find((h) => h["host"] === "pi");
   assert.equal(piAfterDrift?.["rollout"], "hold");
   assert.equal(piAfterDrift?.["revertedReason"], "drift");
+
+  // 3b) REAL `ext bridge` end-to-end for Claude (2.1.348) and OpenCode (2.5.1)
+  const clReg = M.issue("cl", "claude:c1");
+  const ocReg = M.issue("oc", "opencode:o1");
+  const clDir = new URL("../packages/claude", import.meta.url).pathname;
+  const ocDir = new URL("../packages/opencode", import.meta.url).pathname;
+  const clSha = createHash("sha256")
+    .update(readFileSync(join(clDir, "manifest.json")))
+    .digest("hex");
+  const ocSha = createHash("sha256")
+    .update(readFileSync(join(ocDir, "manifest.json")))
+    .digest("hex");
+  assert.equal(
+    spawnSync(process.execPath, [extBin, "stage", clDir, stageDir, clSha], {
+      encoding: "utf8",
+    }).status,
+    0,
+  );
+  assert.equal(
+    spawnSync(process.execPath, [extBin, "stage", ocDir, stageDir, ocSha], {
+      encoding: "utf8",
+    }).status,
+    0,
+  );
+  M.call("op", "grant", "adapter", "claude:c1", "--project", "lab", "--package", clSha, "--out", M.dir + "/adp-cl");
+  M.call("op", "grant", "adapter", "opencode:o1", "--project", "lab", "--package", ocSha, "--out", M.dir + "/adp-oc");
+  M.call("op", "content", "claude:c1", "--project", "lab", "--state", "on", "--source", "claude-display@2.1.348");
+  M.call("op", "content", "opencode:o1", "--project", "lab", "--state", "on", "--source", "opencode-local@2.5.1");
+
+  const clFile = M.dir + "/claude-live.jsonl";
+  writeFileSync(
+    clFile,
+    JSON.stringify({
+      hook_event_name: "MessageDisplay",
+      session_id: "c1",
+      turn_id: "t1",
+      message_id: "m1",
+      index: 0,
+      delta: "Claude native bridge ok",
+      final: true,
+    }) + "\n",
+    { mode: 0o600 },
+  );
+  M.call("view", "projection", "--follow", String(clReg["inc"]));
+  const rCl = spawnSync(
+    process.execPath,
+    [extBin, "bridge", join(stageDir, clSha), clSha, M.root, M.dir + "/adp-cl", clFile],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.equal(rCl.status, 0, rCl.stderr);
+  assert.match(
+    JSON.stringify(M.call("view", "projection", "--follow", String(clReg["inc"]))["content"]),
+    /Claude native bridge ok/,
+  );
+
+  const ocFile = M.dir + "/opencode-live.jsonl";
+  writeFileSync(
+    ocFile,
+    [
+      JSON.stringify({
+        type: "step_start",
+        timestamp: 1797457694794,
+        sessionID: "o1",
+        part: { id: "p1", sessionID: "o1", messageID: "m1", type: "step-start" },
+      }),
+      JSON.stringify({
+        type: "text",
+        timestamp: 1797457695549,
+        sessionID: "o1",
+        part: {
+          id: "p2",
+          sessionID: "o1",
+          messageID: "m1",
+          type: "text",
+          text: "OpenCode native bridge ok",
+          time: { start: 1797457695532, end: 1797457695549 },
+        },
+      }),
+    ].join("\n") + "\n",
+    { mode: 0o600 },
+  );
+  M.call("view", "projection", "--follow", String(ocReg["inc"]));
+  const rOc = spawnSync(
+    process.execPath,
+    [extBin, "bridge", join(stageDir, ocSha), ocSha, M.root, M.dir + "/adp-oc", ocFile],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.equal(rOc.status, 0, rOc.stderr);
+  assert.match(
+    JSON.stringify(M.call("view", "projection", "--follow", String(ocReg["inc"]))["content"]),
+    /OpenCode native bridge ok/,
+  );
 
   // 4) Re-promote pi, then stop daemon and restart with -builtin:harness-pi:
   // existing real grant MUST be fenced on projection/demand/publish!

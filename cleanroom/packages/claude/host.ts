@@ -1,7 +1,30 @@
 import { activity } from "./activity.ts";
+import { identity } from "./reader.ts";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readSync,
+  type Stats,
+} from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Decoder } from "./safe.ts";
+import type { Decoder, Event } from "./safe.ts";
 import { send, start, receive, object } from "./channel.ts";
+
+function fileStamp(s: Stats): string {
+  if (
+    !s.isFile() ||
+    s.nlink !== 1 ||
+    (process.platform !== "win32" && s.uid !== process.getuid?.())
+  )
+    throw Error("invalid source handle");
+  return [s.dev, s.ino, s.birthtimeMs].join(":");
+}
+
+const LEAK_RE =
+  /\b(?:sk-|ghp_|bearer|password|token|secret|api.?key)|\w\s*=|\$\{?\w+/iu;
+
 export async function host(
   harness: string,
   factory: (session: string) => Decoder,
@@ -18,66 +41,118 @@ export async function host(
       await delay(1000);
     }
   }
+  if (hello["bridge"] === true) {
+    if (
+      typeof hello["session"] !== "string" ||
+      typeof x["path"] !== "string" ||
+      typeof x["stamp"] !== "string" ||
+      typeof x["ticket"] !== "string" ||
+      typeof x["grant"] !== "string" ||
+      typeof x["version"] !== "string"
+    )
+      throw Error("invalid bridge request");
+    const path = x["path"];
+    const approved = x["stamp"];
+    const offset =
+      typeof x["offset"] === "number" &&
+      Number.isSafeInteger(x["offset"]) &&
+      x["offset"] >= 0
+        ? x["offset"]
+        : 0;
+    if (identity(path) !== approved) throw Error("source handle changed");
+    const fd = openSync(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    let rawChunk = "";
+    try {
+      const st = fstatSync(fd);
+      if (
+        fileStamp(st) !== approved ||
+        identity(path) !== approved ||
+        st.size < offset
+      )
+        throw Error("source handle fenced");
+      const maxRead = Math.min(65536, st.size - offset);
+      const buf = Buffer.alloc(maxRead);
+      const n = maxRead > 0 ? readSync(fd, buf, 0, maxRead, offset) : 0;
+      const stAfter = fstatSync(fd);
+      if (fileStamp(stAfter) !== approved || identity(path) !== approved)
+        throw Error("source handle changed during read");
+      rawChunk = new TextDecoder("utf8", { fatal: true }).decode(
+        buf.subarray(0, n),
+      );
+    } finally {
+      closeSync(fd);
+    }
+    const decode = factory(hello["session"].slice(harness.length + 1));
+    const lines = rawChunk.split(/\r?\n/).filter((l) => l.length > 0);
+    const events: Event[] = [];
+    const flags: boolean[] = [];
+    let unknown = 0;
+    let crash = false;
+    let privacyFail = false;
+    for (const line of lines) {
+      let rec: unknown;
+      try {
+        rec = JSON.parse(line);
+      } catch {
+        flags.push(true);
+        unknown++;
+        events.push({ kind: "gap" });
+        continue;
+      }
+      try {
+        const evs = decode(rec);
+        const isUnknown = evs.some(
+          (e) => e.kind === "gap" || e.kind === "unavailable",
+        );
+        flags.push(isUnknown);
+        if (isUnknown) unknown++;
+        for (const e of evs) {
+          if (e.kind === "excerpt" && LEAK_RE.test(e.text)) privacyFail = true;
+          if (events.length < 128) events.push(e);
+        }
+      } catch {
+        crash = true;
+        flags.push(true);
+      }
+    }
+    const outEvents = privacyFail || crash ? [] : events;
+    const stats: Record<string, unknown> = {
+      events: outEvents.length,
+      bytes: Buffer.byteLength(JSON.stringify(outEvents)),
+      records: lines.length,
+      unknown,
+      flags,
+    };
+    if (crash) stats["crash"] = true;
+    if (privacyFail) stats["privacyFail"] = true;
+    send({
+      action: "publish",
+      args: {
+        body: JSON.stringify({
+          ticket: x["ticket"],
+          grant: x["grant"],
+          version: x["version"],
+          events: outEvents,
+          stats,
+        }),
+      },
+      op: hello["nonce"],
+    });
+    process.stdin.destroy();
+    return;
+  }
   if (hello["sample"] === true) {
     if (
       typeof hello["session"] !== "string" ||
       !Array.isArray(x["records"]) ||
-      x["records"].length > 64 ||
+      x["records"].length > 32 ||
       typeof x["ticket"] !== "string"
     )
       throw Error();
     const decode = factory(hello["session"].slice(harness.length + 1));
-    if (x["real"] === true) {
-      const events = [];
-      const flags: boolean[] = [];
-      let unknown = 0;
-      let crash = false;
-      let privacyFail = false;
-      const leakRe =
-        /\b(?:sk-|ghp_|bearer|password|token|secret|api.?key)|\w\s*=|\$\{?\w+/iu;
-      for (const v of x["records"]) {
-        try {
-          const evs = decode(v);
-          const isUnknown = evs.some(
-            (e) => e.kind === "gap" || e.kind === "unavailable",
-          );
-          flags.push(isUnknown);
-          if (isUnknown) unknown++;
-          for (const e of evs) {
-            if (e.kind === "excerpt" && leakRe.test(e.text)) privacyFail = true;
-            events.push(e);
-          }
-        } catch {
-          crash = true;
-          flags.push(true);
-        }
-      }
-      // Never forward suspect excerpts across supervisor IPC on privacy
-      // failure or crash: emit a content-free failure report instead.
-      const outEvents = privacyFail || crash ? [] : events;
-      const stats: Record<string, unknown> = {
-        events: outEvents.length,
-        bytes: Buffer.byteLength(JSON.stringify(outEvents)),
-        records: x["records"].length,
-        unknown,
-        flags,
-      };
-      if (crash) stats["crash"] = true;
-      if (privacyFail) stats["privacyFail"] = true;
-      const body: Record<string, unknown> = {
-        ticket: x["ticket"],
-        events: outEvents,
-        stats,
-      };
-      if (typeof x["version"] === "string") body["version"] = x["version"];
-      send({
-        action: "publish",
-        args: { body: JSON.stringify(body) },
-        op: hello["nonce"],
-      });
-      process.stdin.destroy();
-      return;
-    }
     const events = x["records"].flatMap((v: unknown) => decode(v));
     send({
       action: "publish",

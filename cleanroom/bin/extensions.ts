@@ -34,6 +34,9 @@ import { credentials } from "../src/storage.ts";
 import { lines, rpc } from "../src/wire.ts";
 import { validate } from "../src/commands.ts";
 import { registry } from "../src/registry.ts";
+import { observeHostVersion } from "../src/bridge.ts";
+import { isHarnessHost } from "../src/harness.ts";
+import { identity } from "../adapters/sdk/reader.ts";
 process.umask(0o077);
 const schema = z.strictObject({
   name: name,
@@ -128,9 +131,11 @@ async function main() {
     return write({ path: d });
   }
   const metadata = action === "metadata",
-    sample = action === "sample";
+    sample = action === "sample",
+    bridge = action === "bridge";
   check(
-    (action === "run" || ((metadata || sample) && m.kind === "adapter")) &&
+    (action === "run" ||
+      ((metadata || sample || bridge) && m.kind === "adapter")) &&
       sha === third &&
       path.endsWith("/" + sha) &&
       !(lstatSync(path).mode & 0o222),
@@ -184,6 +189,7 @@ async function main() {
   const h = {
     metadata,
     sample,
+    bridge,
     v: 1,
     nonce: id(),
     generation: name.parse(proof.data["generation"]),
@@ -227,15 +233,19 @@ async function main() {
         return {
           ticket: name.parse(demand.data["ticket"]),
           profile: demand.data["profile"],
+          grant:
+            typeof demand.data["grant"] === "string"
+              ? demand.data["grant"]
+              : "",
         };
       const prof = String(demand.data["profile"] ?? "");
-      const okProf =
-        prof.startsWith("synthetic." + m.name + "-") ||
-        (prof.startsWith(m.name + "-") && m.name !== "agy");
+      const okProf = bridge
+        ? prof.startsWith(m.name + "-") && m.name !== "agy"
+        : prof.startsWith("synthetic." + m.name + "-");
       if (!okProf)
-        return { ticket: null, profile: demand.data["profile"] };
+        return { ticket: null, profile: demand.data["profile"], grant: "" };
     }
-    return { ticket: null, profile: null };
+    return { ticket: null, profile: null, grant: "" };
   };
   try {
     send(h);
@@ -245,6 +255,7 @@ async function main() {
       "private handshake failed",
     );
     let realSampleTicket = "";
+    let realSampleGrant = "";
     let realSampleVersion = "";
     let realSamplePublished = false;
     if (web) {
@@ -284,35 +295,52 @@ async function main() {
         deadline.refresh();
       }
       return fail("metadata source unavailable");
+    } else if (bridge) {
+      check(
+        isHarnessHost(m.name) && m.name !== "agy",
+        "unverified host: " + m.name,
+      );
+      check(
+        Boolean(preset && preset.trim().length > 0),
+        "native source path required",
+      );
+      const sourcePath = preset ?? "";
+      const stamp = identity(sourcePath);
+      const version = observeHostVersion(m.name);
+      const first = await demandTicket();
+      const prof = String(first.profile ?? "");
+      check(
+        prof.startsWith(m.name + "-") && Boolean(first.grant),
+        "active canary grant required",
+      );
+      const ticket = first.ticket;
+      check(ticket, "demand returned no ticket");
+      realSampleTicket = ticket;
+      realSampleGrant = first.grant;
+      realSampleVersion = version;
+      const offset = role !== undefined ? Number(role) : 0;
+      check(
+        Number.isSafeInteger(offset) && offset >= 0,
+        "invalid source offset",
+      );
+      send({ path: sourcePath, stamp, ticket, grant: first.grant, version, offset });
     } else if (sample) {
       const first = await demandTicket();
       const prof = String(first.profile ?? "");
-      const isSynth = prof.startsWith("synthetic." + m.name + "-");
-      const isReal = prof.startsWith(m.name + "-") && m.name !== "agy";
-      check(isSynth || isReal, "active synthetic or canary grant required");
-      if (isReal)
-        check(
-          Boolean(preset && preset.trim().length > 0),
-          "real-source sample requires host version",
-        );
+      check(
+        prof.startsWith("synthetic." + m.name + "-"),
+        "active synthetic grant required",
+      );
       const ticket = first.ticket;
       check(ticket, "demand returned no ticket");
-      if (isReal) {
-        realSampleTicket = ticket;
-        realSampleVersion = preset ?? "";
-      }
       const records = z
         .unknown()
         .array()
-        .max(64)
+        .max(32)
         .parse(
           JSON.parse((await lines(process.stdin, 48000).next()).value ?? ""),
         );
-      send(
-        preset
-          ? { ticket, records, real: isReal, version: preset }
-          : { ticket, records, real: isReal },
-      );
+      send({ ticket, records });
     } else {
       const event = z
         .strictObject({
@@ -340,6 +368,7 @@ async function main() {
         args: {
           body: JSON.stringify({
             ticket: realSampleTicket,
+            grant: realSampleGrant,
             events: [],
             version: realSampleVersion,
             stats: {
@@ -359,65 +388,75 @@ async function main() {
         `adapter crashed (${cause}); hold retirement unconfirmed: ${String(crashReply.data["error"] ?? crashReply.code)}`,
       );
     };
-    try {
-      for await (const line of frames) {
+    for (;;) {
+      let line: string | undefined;
+      let q: ReturnType<typeof validate>;
+      try {
+        const next = await frames.next();
+        if (next.done) break;
+        line = next.value;
         if (Date.now() - start >= 1000) {
           count = 0;
           start = Date.now();
         }
         check(++count <= 12, "extension rate");
-        const q = validate(command.parse(JSON.parse(line)));
+        q = validate(command.parse(JSON.parse(line)));
         check(
           !registry.fenced(c.mode, q.args).has(q.action) &&
-            (sample ? q.action === "publish" : q.action !== "publish") &&
+            (sample || bridge ? q.action === "publish" : q.action !== "publish") &&
             grants.includes(q.action) &&
             !q.args["auto-ack"],
         );
-        let r: Reply = await rpc(c, q);
-        let retries = 0;
-        while (
-          sample &&
-          q.action === "publish" &&
-          r.code &&
-          r.data["error"] === "stale content ticket" &&
-          retries < 3
-        ) {
-          retries++;
-          const fresh = await demandTicket();
-          if (!fresh.ticket) break;
-          const raw: unknown = JSON.parse(q.args["body"] ?? "");
-          check(
-            raw && typeof raw === "object" && !Array.isArray(raw),
-            "invalid publish body",
-          );
-          const body = z.record(z.string(), z.unknown()).parse(raw);
-          r = await rpc(c, {
-            ...q,
-            args: {
-              ...q.args,
-              body: JSON.stringify({ ...body, ticket: fresh.ticket }),
-            },
-          });
+      } catch (err: unknown) {
+        // Only child stdout/protocol/validation faults trigger crash retirement;
+        // daemon RPC rejections and transport errors below stay separate.
+        if (realSampleTicket && !realSamplePublished) {
+          const msg = err instanceof Error ? err.message : "child fault";
+          return await reportRealCrash(msg);
         }
-        if (web) {
-          send(r);
-          continue;
-        }
+        throw err;
+      }
+      let r: Reply = await rpc(c, q);
+      let retries = 0;
+      // Never replay real-source batches across a stale ticket (forbids
+      // joining content generations across operator rebinds); synthetic only.
+      while (
+        sample &&
+        !realSampleTicket &&
+        q.action === "publish" &&
+        r.code &&
+        r.data["error"] === "stale content ticket" &&
+        retries < 3
+      ) {
+        retries++;
+        const fresh = await demandTicket();
+        if (!fresh.ticket) break;
+        const raw: unknown = JSON.parse(q.args["body"] ?? "");
         check(
-          !r.code,
-          "operation failed: " + String(r.data["error"] ?? r.code),
+          raw && typeof raw === "object" && !Array.isArray(raw),
+          "invalid publish body",
         );
-        if (realSampleTicket) realSamplePublished = true;
-        const data = JSON.stringify(r.data);
-        check(bytes(data) <= 8191, "result exceeds native limit");
-        return write(r.data);
+        const body = z.record(z.string(), z.unknown()).parse(raw);
+        r = await rpc(c, {
+          ...q,
+          args: {
+            ...q.args,
+            body: JSON.stringify({ ...body, ticket: fresh.ticket }),
+          },
+        });
       }
-    } catch (err: unknown) {
-      if (realSampleTicket && !realSamplePublished) {
-        const msg = err instanceof Error ? err.message : "child fault";
-        return await reportRealCrash(msg);
+      if (web) {
+        send(r);
+        continue;
       }
-      throw err;
+      check(
+        !r.code,
+        "operation failed: " + String(r.data["error"] ?? r.code),
+      );
+      if (realSampleTicket) realSamplePublished = true;
+      const data = JSON.stringify(r.data);
+      check(bytes(data) <= 8191, "result exceeds native limit");
+      return write(r.data);
     }
     if (realSampleTicket && !realSamplePublished)
       return await reportRealCrash("adapter detached");
