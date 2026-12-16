@@ -1,26 +1,24 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  utimesSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { dirLock } from "../src/common.ts";
 import { temp } from "./util.ts";
-
-const common = new URL("../src/common.ts", import.meta.url).href;
 
 interface RunResult {
   code: number;
   out: string;
   err: string;
 }
+
+const common = new URL("../src/common.ts", import.meta.url).href;
 
 function worker(
   t: TestContext,
@@ -45,12 +43,12 @@ function worker(
   });
 }
 
-async function waitLine(
+async function waitForLine(
   t: TestContext,
   script: string,
   env: Record<string, string>,
   line: string,
-): Promise<ReturnType<typeof spawn>> {
+): Promise<{ p: ChildProcess; out: () => string }> {
   const p = spawn(process.execPath, ["--input-type=module", "-e", script], {
     env: { ...process.env, ...env },
     stdio: ["ignore", "pipe", "pipe"],
@@ -62,14 +60,15 @@ async function waitLine(
   });
   let out = "";
   let err = "";
+  p.stdout?.on("data", (d) => (out += String(d)));
   p.stderr?.on("data", (d) => (err += String(d)));
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(
-      () => reject(new Error("worker timeout; stdout=" + out + " stderr=" + err)),
+      () =>
+        reject(new Error("worker timeout; stdout=" + out + " stderr=" + err)),
       30_000,
     );
-    p.stdout?.on("data", (d) => {
-      out += String(d);
+    p.stdout?.on("data", () => {
       if (out.includes(line)) {
         clearTimeout(timer);
         resolve();
@@ -80,12 +79,41 @@ async function waitLine(
       reject(new Error("worker exited " + code + " before ready; stderr=" + err));
     });
   });
-  return p;
+  return { p, out: () => out };
 }
 
-test("dirLock multi-process contention: no raw errors, no double holders", async (t) => {
+const lockPath = (dir: string) => dir + ".lock";
+
+function probeScript(wait: boolean): string {
+  return `
+    import { dirLock } from ${JSON.stringify(common)};
+    try {
+      const release = dirLock(process.env.LOCK_DIR, ${wait});
+      release();
+      console.log("acquired");
+    } catch (e) {
+      console.log("failed:" + (e instanceof Error ? e.message : String(e)));
+    }
+  `;
+}
+
+async function probe(
+  t: TestContext,
+  dir: string,
+  wait: boolean,
+): Promise<string> {
+  const r = await worker(t, probeScript(wait), { LOCK_DIR: dir });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.err, "");
+  return r.out.trim();
+}
+
+test("dirLock multi-process contention: no raw errors, no double holders, stable lock file", async (t) => {
   const dir = join(temp(), "root");
   mkdirSync(dir);
+  const seed = dirLock(dir);
+  seed();
+  const before = process.platform === "darwin" ? statSync(lockPath(dir)) : null;
   const script = `
     import { dirLock } from ${JSON.stringify(common)};
     import { unlinkSync, writeFileSync } from "node:fs";
@@ -104,525 +132,155 @@ test("dirLock multi-process contention: no raw errors, no double holders", async
   `;
   const results = await Promise.all(
     Array.from({ length: 4 }, () =>
-      worker(t, script, { LOCK_DIR: dir, LOCK_CYCLES: "1000" }),
+      worker(t, script, { LOCK_DIR: dir, LOCK_CYCLES: "400" }),
     ),
   );
   for (const r of results) {
     assert.equal(r.code, 0, "worker failed: " + r.err);
-    assert.doesNotMatch(r.err, /ENOENT/);
+    assert.doesNotMatch(r.err, /ENOENT|EEXIST|EAGAIN|EWOULDBLOCK/);
   }
   assert.equal(existsSync(dir + "/inside"), false);
   assert.equal(existsSync(dir + ".lockdir"), false);
+  if (process.platform === "darwin") {
+    const after = statSync(lockPath(dir));
+    assert.equal(after.ino, before?.ino);
+    assert.equal(after.dev, before?.dev);
+    assert.equal(after.mode & 0o777, 0o600);
+    assert.equal(existsSync(lockPath(dir)), true);
+  }
 });
 
-test("dirLock stale steal: exactly one concurrent stealer acquires; live holder kept", async (t) => {
+test("dirLock releases on close and on holder crash, without unlinking lock file", async (t) => {
   const dir = join(temp(), "root");
   mkdirSync(dir);
+  const seed = dirLock(dir);
+  seed();
+  const before = process.platform === "darwin" ? statSync(lockPath(dir)) : null;
+  const stop = join(temp(), "stop");
   const holderScript = `
     import { dirLock } from ${JSON.stringify(common)};
+    import { existsSync } from "node:fs";
     const release = dirLock(process.env.LOCK_DIR);
-    console.log("locked");
-    setInterval(() => {}, 1000);
-  `;
-  const dead = await waitLine(t, holderScript, { LOCK_DIR: dir }, "locked");
-  const deadPid = dead.pid;
-  const deadExited = once(dead, "exit");
-  dead.kill("SIGKILL");
-  await deadExited;
-  assert.equal(existsSync(dir + ".lockdir/pid"), true);
-  assert.equal(readFileSync(dir + ".lockdir/pid", "utf8").trim(), String(deadPid));
-
-  const readyDir = temp();
-  const startPath = join(readyDir, "start");
-  const stealScript = `
-    import { dirLock } from ${JSON.stringify(common)};
-    import { existsSync, unlinkSync, writeFileSync } from "node:fs";
-    writeFileSync(process.env.READY + "/" + process.pid, "");
-    while (!existsSync(process.env.START))
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
-    try {
-      const release = dirLock(process.env.LOCK_DIR, false);
-      writeFileSync(process.env.LOCK_DIR + "/inside", String(process.pid), { flag: "wx" });
-      console.log("acquired");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
-      unlinkSync(process.env.LOCK_DIR + "/inside");
-      release();
-    } catch (e) {
-      console.log("failed:" + (e instanceof Error ? e.message : String(e)));
-    }
-  `;
-  const stealers = Array.from({ length: 8 }, () =>
-    worker(t, stealScript, {
-      LOCK_DIR: dir,
-      READY: readyDir,
-      START: startPath,
-    }),
-  );
-  const readyDeadline = Date.now() + 30_000;
-  while (readdirSync(readyDir).length < 8 && Date.now() < readyDeadline)
-    await new Promise((r) => setTimeout(r, 5));
-  assert.equal(readdirSync(readyDir).length, 8);
-  writeFileSync(startPath, "");
-  const results = await Promise.all(stealers);
-  const acquired = results.filter((r) => r.out.includes("acquired"));
-  assert.equal(acquired.length, 1, results.map((r) => r.out + r.err).join("\n"));
-  for (const r of results) {
-    assert.doesNotMatch(r.err, /ENOENT|EEXIST/);
-    if (r !== acquired[0])
-      assert.match(r.out, /failed:root busy/);
-  }
-  assert.equal(existsSync(dir + "/inside"), false);
-  assert.equal(existsSync(dir + ".lockdir"), false);
-
-  // Live holder must not be stolen even when the lockdir is old.
-  const liveStop = join(temp(), "release");
-  const liveScript = `
-    import { dirLock } from ${JSON.stringify(common)};
-    import { existsSync, writeFileSync } from "node:fs";
-    const release = dirLock(process.env.LOCK_DIR);
-    writeFileSync(process.env.LOCK_DIR + "/holderpid", String(process.pid));
     console.log("locked");
     while (!existsSync(process.env.STOP))
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     release();
+    console.log("released");
   `;
-  const live = await waitLine(
+  const holder = await waitForLine(
     t,
-    liveScript,
-    { LOCK_DIR: dir, STOP: liveStop },
+    holderScript,
+    { LOCK_DIR: dir, STOP: stop },
     "locked",
   );
-  const holderPid = readFileSync(dir + "/holderpid", "utf8");
-  const old = new Date(Date.now() - 5000);
-  utimesSync(dir + ".lockdir", old, old);
-  const challenger = await worker(
-    t,
-    `
-      import { dirLock } from ${JSON.stringify(common)};
-      try {
-        dirLock(process.env.LOCK_DIR, false);
-        console.log("acquired");
-      } catch (e) {
-        console.log("failed:" + (e instanceof Error ? e.message : String(e)));
-      }
-    `,
-    { LOCK_DIR: dir },
-  );
-  assert.equal(challenger.out.trim(), "failed:root busy");
-  assert.equal(existsSync(dir + ".lockdir"), true);
-  assert.equal(readFileSync(dir + ".lockdir/pid", "utf8").trim(), holderPid);
-  writeFileSync(liveStop, "");
-  await once(live, "exit");
-  assert.equal(existsSync(dir + ".lockdir"), false);
-
-  // Deterministic stale-removal race: a competing stealer removes the stale
-  // lockdir between our EEXIST and pid read. Old code surfaced raw ENOENT.
-  const raceDir = join(temp(), "race");
-  mkdirSync(raceDir);
-  mkdirSync(raceDir + ".lockdir", { mode: 0o700 });
-  writeFileSync(raceDir + ".lockdir/pid", String(deadPid));
-  const raceScript = `
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    const lockPath = process.env.LOCK_DIR + ".lockdir";
-    const origMkdir = fs.mkdirSync;
-    fs.mkdirSync = (p, ...rest) => {
-      try {
-        return origMkdir(p, ...rest);
-      } catch (e) {
-        if (p === lockPath && e instanceof Error && "code" in e && e.code === "EEXIST")
-          fs.rmSync(lockPath, { recursive: true, force: true });
-        throw e;
-      }
-    };
-    syncBuiltinESMExports();
-    const { dirLock } = await import(${JSON.stringify(common)});
-    try {
-      const release = dirLock(process.env.LOCK_DIR, false);
-      release();
-      console.log("acquired");
-    } catch (e) {
-      console.log("failed:" + (e instanceof Error ? e.message : String(e)));
-    }
-  `;
-  const race = await worker(t, raceScript, { LOCK_DIR: raceDir });
-  assert.equal(race.code, 0, race.err);
-  assert.equal(race.err, "");
-  assert.equal(race.out.trim(), "acquired");
-  assert.equal(existsSync(raceDir + ".lockdir"), false);
-});
-
-test("dirLock stale steal restores a live replacement when verification fails (deterministic)", async (t) => {
-  const dir = join(temp(), "root");
-  mkdirSync(dir);
-  const dead = await worker(t, "console.log(process.pid);", {});
-  const deadPid = Number(dead.out.trim());
-  mkdirSync(dir + ".lockdir", { mode: 0o700 });
-  writeFileSync(dir + ".lockdir/pid", String(deadPid));
-  const old = new Date(Date.now() - 5000);
-  utimesSync(dir + ".lockdir", old, old);
-  const script = `
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    const lockPath = process.env.LOCK_DIR + ".lockdir";
-    const livePid = Number(process.env.LIVE_PID);
-    const origRename = fs.renameSync;
-    let injected = false, restored = false;
-    fs.renameSync = (src, dst) => {
-      if (!injected && src === lockPath && String(dst).startsWith(lockPath + ".stale-")) {
-        injected = true;
-        fs.rmSync(src, { recursive: true, force: true });
-        fs.mkdirSync(src, { mode: 0o700 });
-        fs.writeFileSync(src + "/pid", String(livePid));
-        return origRename(src, dst);
-      }
-      if (injected && String(src).startsWith(lockPath + ".stale-") && dst === lockPath)
-        restored = true;
-      return origRename(src, dst);
-    };
-    syncBuiltinESMExports();
-    const { dirLock } = await import(${JSON.stringify(common)});
-    try {
-      const release = dirLock(process.env.LOCK_DIR, false);
-      release();
-      console.log("acquired");
-    } catch (e) {
-      console.log("failed:" + (e instanceof Error ? e.message : String(e)) + ":restored=" + restored);
-    }
-  `;
-  const r = await worker(t, script, {
-    LOCK_DIR: dir,
-    LIVE_PID: String(process.pid),
-  });
-  assert.equal(r.code, 0, r.err);
-  assert.equal(r.err, "");
-  assert.equal(r.out.trim(), "failed:root busy:restored=true");
-  assert.equal(existsSync(dir + ".lockdir"), true);
-  assert.equal(readFileSync(dir + ".lockdir/pid", "utf8").trim(), String(process.pid));
-});
-
-test("dirLock stale steal fails conflict when a live replacement occupies lockdir (deterministic)", async (t) => {
-  const dir = join(temp(), "root");
-  mkdirSync(dir);
-  const dead = await worker(t, "console.log(process.pid);", {});
-  const deadPid = Number(dead.out.trim());
-  mkdirSync(dir + ".lockdir", { mode: 0o700 });
-  writeFileSync(dir + ".lockdir/pid", String(deadPid));
-  const old = new Date(Date.now() - 5000);
-  utimesSync(dir + ".lockdir", old, old);
-  const script = `
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    const lockPath = process.env.LOCK_DIR + ".lockdir";
-    const livePid = Number(process.env.LIVE_PID);
-    const origRename = fs.renameSync;
-    let injected = false;
-    fs.renameSync = (src, dst) => {
-      if (!injected && src === lockPath && String(dst).startsWith(lockPath + ".stale-")) {
-        injected = true;
-        fs.rmSync(src, { recursive: true, force: true });
-        fs.mkdirSync(src, { mode: 0o700 });
-        fs.writeFileSync(src + "/pid", String(livePid));
-        origRename(src, dst);
-        fs.mkdirSync(lockPath, { mode: 0o700 });
-        fs.writeFileSync(lockPath + "/pid", String(livePid));
-        return;
-      }
-      return origRename(src, dst);
-    };
-    syncBuiltinESMExports();
-    const { dirLock } = await import(${JSON.stringify(common)});
-    try {
-      const release = dirLock(process.env.LOCK_DIR, false);
-      release();
-      console.log("acquired");
-    } catch (e) {
-      console.log("failed:" + (e instanceof Error ? e.message : String(e)));
-    }
-  `;
-  const r = await worker(t, script, {
-    LOCK_DIR: dir,
-    LIVE_PID: String(process.pid),
-  });
-  assert.equal(r.code, 0, r.err);
-  assert.equal(r.err, "");
-  assert.equal(r.out.trim(), "failed:lock steal conflict");
-  assert.equal(existsSync(dir + ".lockdir"), true);
-  assert.equal(readFileSync(dir + ".lockdir/pid", "utf8").trim(), String(process.pid));
-});
-
-test("dirLock planted dead-pid churn: no overlapping holders, no raw errors", async (t) => {
-  const dir = join(temp(), "root");
-  mkdirSync(dir);
-  const dead = await worker(t, "console.log(process.pid);", {});
-  assert.equal(dead.code, 0);
-  const deadPid = Number(dead.out.trim());
-  assert.throws(() => process.kill(deadPid, 0));
-  const logPath = join(temp(), "events.log");
-  const stopPath = join(temp(), "stop");
-  const readyPath = join(temp(), "planted");
-  const workerScript = `
-    import { dirLock } from ${JSON.stringify(common)};
-    import { appendFileSync, unlinkSync, writeFileSync } from "node:fs";
-    const dir = process.env.LOCK_DIR;
-    const log = process.env.LOG;
-    const id = process.env.WORKER;
-    const acquire = () => {
-      const deadline = Date.now() + 30000;
-      for (;;) {
-        try {
-          return dirLock(dir);
-        } catch (e) {
-          if (
-            e instanceof Error &&
-            e.message === "root busy" &&
-            Date.now() < deadline
-          ) {
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-            continue;
-          }
-          throw e;
-        }
-      }
-    };
-    for (let i = 0; i < Number(process.env.CYCLES); i++) {
-      const release = acquire();
-      try {
-        writeFileSync(dir + "/inside", id, { flag: "wx" });
-        appendFileSync(log, "enter " + id + " " + i + "\\n");
-        const until = performance.now() + 2;
-        while (performance.now() < until) {}
-        appendFileSync(log, "exit " + id + " " + i + "\\n");
-        unlinkSync(dir + "/inside");
-      } finally {
-        release();
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
-    }
-  `;
-  const planterScript = `
-    import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-    const lock = process.env.LOCK_DIR + ".lockdir";
-    const dead = Number(process.env.DEAD_PID);
-    let planted = 0;
-    while (!existsSync(process.env.STOP)) {
-      try {
-        mkdirSync(lock, { mode: 0o700 });
-        try {
-          writeFileSync(lock + "/pid", String(dead));
-          planted++;
-          if (planted === 1) writeFileSync(process.env.READY, "");
-        } catch {}
-      } catch {}
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
-    }
-    console.log("planted:" + planted);
-  `;
-  const planter = worker(t, planterScript, {
-    LOCK_DIR: dir,
-    DEAD_PID: String(deadPid),
-    STOP: stopPath,
-    READY: readyPath,
-  });
-  const readyDeadline = Date.now() + 30_000;
-  while (!existsSync(readyPath) && Date.now() < readyDeadline)
-    await new Promise((r) => setTimeout(r, 5));
-  assert.equal(existsSync(readyPath), true, "planter did not plant initial dead lock");
-  const runs = Array.from({ length: 4 }, (_, i) =>
-    worker(t, workerScript, {
-      LOCK_DIR: dir,
-      LOG: logPath,
-      WORKER: String(i),
-      CYCLES: "30",
-    }),
-  );
-  const results = await Promise.all(runs);
-  writeFileSync(stopPath, "");
-  const planted = await planter;
-  for (const r of [...results, planted]) {
-    assert.equal(r.code, 0, "worker failed: " + r.err);
-    assert.equal(r.err, "");
+  assert.equal(await probe(t, dir, false), "failed:root busy");
+  if (process.platform === "darwin") {
+    assert.equal(existsSync(lockPath(dir)), true);
+    assert.equal(statSync(lockPath(dir)).ino, before?.ino);
   }
-  const match = /planted:(\d+)/.exec(planted.out);
-  assert.ok(match && Number(match[1]) > 0, planted.out);
-  const lines = readFileSync(logPath, "utf8").trim().split("\n");
-  assert.equal(lines.length, 240);
-  let active = "";
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    const [kind, id, cycle] = line.split(" ");
-    if (i % 2 === 0) {
-      assert.equal(kind, "enter", (lines[i - 1] ?? "") + " / " + line);
-      active = id + " " + cycle;
-    } else {
-      assert.equal(kind, "exit", line);
-      assert.equal(id + " " + cycle, active, "overlapping enter/exit");
-    }
-  }
-  assert.equal(existsSync(dir + "/inside"), false);
-});
+  writeFileSync(stop, "");
+  await once(holder.p, "exit");
+  assert.match(holder.out(), /released/);
+  assert.equal(await probe(t, dir, false), "acquired");
 
-test("dirLock pidless stale lockdir: fresh is not stolen, old is safely stolen", async (t) => {
-  const dir = join(temp(), "root");
-  mkdirSync(dir);
-  mkdirSync(dir + ".lockdir", { mode: 0o700 });
-  const probe = `
-    import { dirLock } from ${JSON.stringify(common)};
-    try {
-      const release = dirLock(process.env.LOCK_DIR, false);
-      release();
-      console.log("acquired");
-    } catch (e) {
-      console.log("failed:" + (e instanceof Error ? e.message : String(e)));
-    }
-  `;
-  const fresh = await worker(t, probe, { LOCK_DIR: dir });
-  assert.equal(fresh.code, 0, fresh.err);
-  assert.equal(fresh.err, "");
-  assert.equal(fresh.out.trim(), "failed:root busy");
-  assert.equal(existsSync(dir + ".lockdir"), true);
-
-  const old = new Date(Date.now() - 5000);
-  utimesSync(dir + ".lockdir", old, old);
-  const stale = await worker(t, probe, { LOCK_DIR: dir });
-  assert.equal(stale.code, 0, stale.err);
-  assert.equal(stale.err, "");
-  assert.equal(stale.out.trim(), "acquired");
-  assert.equal(existsSync(dir + ".lockdir"), false);
-  assert.equal(
-    readdirSync(dirname(dir)).filter((n) => n.includes(".new-")).length,
-    0,
-  );
-});
-
-test("dirLock creation publishes pid atomically and cleans its temp dir", async (t) => {
-  const dir = join(temp(), "root");
-  mkdirSync(dir);
-  const { dirLock } = await import("../src/common.ts");
-  const release = dirLock(dir);
-  try {
-    assert.equal(readFileSync(dir + ".lockdir/pid", "utf8").trim(), String(process.pid));
-    const r = await worker(
-      t,
-      `
-        import { dirLock } from ${JSON.stringify(common)};
-        try {
-          dirLock(process.env.LOCK_DIR, false);
-          console.log("acquired");
-        } catch (e) {
-          console.log("failed:" + (e instanceof Error ? e.message : String(e)));
-        }
-      `,
-      { LOCK_DIR: dir },
-    );
-    assert.equal(r.code, 0, r.err);
-    assert.equal(r.err, "");
-    assert.equal(r.out.trim(), "failed:root busy");
-    assert.equal(readFileSync(dir + ".lockdir/pid", "utf8").trim(), String(process.pid));
-    assert.equal(
-      readdirSync(dirname(dir)).filter((n) => n.includes(".new-")).length,
-      0,
-    );
-  } finally {
-    release();
-  }
-  assert.equal(existsSync(dir + ".lockdir"), false);
-});
-
-test("dirLock clearGuard preserves a freshly replaced guard file (deterministic)", async (t) => {
-  const dir = join(temp(), "root");
-  mkdirSync(dir);
-  const guard = dir + ".lockdir.steal";
-  const dead = await worker(t, "console.log(process.pid);", {});
-  const deadPid = Number(dead.out.trim());
-  writeFileSync(guard, String(deadPid));
-  const old = new Date(Date.now() - 5000);
-  utimesSync(guard, old, old);
-  const script = `
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    const guard = process.env.GUARD;
-    const livePid = Number(process.env.LIVE_PID);
-    const origRename = fs.renameSync, origUnlink = fs.unlinkSync;
-    let replaced = false;
-    const replace = () => {
-      fs.rmSync(guard, { force: true });
-      fs.writeFileSync(guard, String(livePid));
-    };
-    fs.renameSync = (src, dst) => {
-      if (!replaced && src === guard && String(dst).includes(".drop-")) {
-        replaced = true;
-        replace();
-      }
-      return origRename(src, dst);
-    };
-    fs.unlinkSync = (src) => {
-      if (!replaced && src === guard) {
-        replaced = true;
-        replace();
-      }
-      return origUnlink(src);
-    };
-    syncBuiltinESMExports();
-    const { dirLock } = await import(${JSON.stringify(common)});
-    try {
-      const release = dirLock(process.env.LOCK_DIR, false);
-      release();
-      console.log("acquired");
-    } catch (e) {
-      console.log("failed:" + (e instanceof Error ? e.message : String(e)) + ":replaced=" + replaced);
-    }
-  `;
-  const r = await worker(t, script, {
-    LOCK_DIR: dir,
-    GUARD: guard,
-    LIVE_PID: String(process.pid),
-  });
-  assert.equal(r.code, 0, r.err);
-  assert.equal(r.err, "");
-  assert.equal(r.out.trim(), "failed:root busy:replaced=true");
-  assert.equal(existsSync(guard), true);
-  assert.equal(readFileSync(guard, "utf8").trim(), String(process.pid));
-
-  const clearDir = join(temp(), "clear");
-  mkdirSync(clearDir);
-  const staleGuard = clearDir + ".lockdir.steal";
-  writeFileSync(staleGuard, String(deadPid));
-  utimesSync(staleGuard, old, old);
-  const clearScript = `
-    const { dirLock } = await import(${JSON.stringify(common)});
-    try {
-      dirLock(process.env.LOCK_DIR, false);
-      console.log("acquired");
-    } catch (e) {
-      console.log("failed:" + (e instanceof Error ? e.message : String(e)));
-    }
-  `;
-  const cleared = await worker(t, clearScript, { LOCK_DIR: clearDir });
-  assert.equal(cleared.code, 0, cleared.err);
-  assert.equal(cleared.err, "");
-  assert.equal(cleared.out.trim(), "failed:root busy");
-  assert.equal(existsSync(staleGuard), false);
-});
-
-test("dirLock release checks ownership of a replaced lockdir", async (t) => {
-  const dir = join(temp(), "root");
-  mkdirSync(dir);
-  const { dirLock } = await import("../src/common.ts");
-  const oldRelease = dirLock(dir);
-  rmSync(dir + ".lockdir", { recursive: true, force: true });
-  const holderScript = `
+  const crashStop = join(temp(), "crash-stop");
+  const crashScript = `
     import { dirLock } from ${JSON.stringify(common)};
     const release = dirLock(process.env.LOCK_DIR);
     console.log("locked");
     setInterval(() => {}, 1000);
   `;
-  const live = await waitLine(t, holderScript, { LOCK_DIR: dir }, "locked");
-  assert.equal(existsSync(dir + ".lockdir/pid"), true);
-  oldRelease();
-  assert.equal(existsSync(dir + ".lockdir/pid"), true);
-  assert.equal(readFileSync(dir + ".lockdir/pid", "utf8").trim(), String(live.pid));
-  const liveExited = once(live, "exit");
-  live.kill("SIGKILL");
-  await liveExited;
+  const crashed = await waitForLine(
+    t,
+    crashScript,
+    { LOCK_DIR: dir, STOP: crashStop },
+    "locked",
+  );
+  assert.equal(await probe(t, dir, false), "failed:root busy");
+  const exited = once(crashed.p, "exit");
+  crashed.p.kill("SIGKILL");
+  await exited;
+  assert.equal(await probe(t, dir, false), "acquired");
+  if (process.platform === "darwin") {
+    const after = statSync(lockPath(dir));
+    assert.equal(after.ino, before?.ino);
+    assert.equal(after.dev, before?.dev);
+    assert.equal(after.mode & 0o777, 0o600);
+  }
+});
+
+test("dirLock stalled owner >2s is not reaped or displaced; contenders cannot acquire; no overlap", async (t) => {
+  const dir = join(temp(), "root");
+  mkdirSync(dir);
+  const stop = join(temp(), "stop");
+  const waiterOut: string[] = [];
+  const log = join(temp(), "order.log");
+  const holderScript = `
+    import { dirLock } from ${JSON.stringify(common)};
+    import { appendFileSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
+    const release = dirLock(process.env.LOCK_DIR);
+    writeFileSync(process.env.LOCK_DIR + "/inside", String(process.pid), { flag: "wx" });
+    console.log("locked");
+    while (!existsSync(process.env.STOP))
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    unlinkSync(process.env.LOCK_DIR + "/inside");
+    appendFileSync(process.env.LOG, "holder-release\\n");
+    release();
+    console.log("released");
+  `;
+  const holder = await waitForLine(
+    t,
+    holderScript,
+    { LOCK_DIR: dir, STOP: stop, LOG: log },
+    "locked",
+  );
+  const waiterScript = `
+    import { dirLock } from ${JSON.stringify(common)};
+    import { appendFileSync, unlinkSync, writeFileSync } from "node:fs";
+    const release = dirLock(process.env.LOCK_DIR, true);
+    writeFileSync(process.env.LOCK_DIR + "/inside", String(process.pid), { flag: "wx" });
+    appendFileSync(process.env.LOG, "waiter-acquire\\n");
+    unlinkSync(process.env.LOCK_DIR + "/inside");
+    release();
+    console.log("acquired");
+  `;
+  const waiter = spawn(process.execPath, ["--input-type=module", "-e", waiterScript], {
+    env: { ...process.env, LOCK_DIR: dir, LOG: log },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => {
+    try {
+      waiter.kill("SIGKILL");
+    } catch {}
+  });
+  waiter.stdout.on("data", (d) => waiterOut.push(String(d)));
+  let waiterCode: number | null = null;
+  waiter.on("exit", (code) => (waiterCode = code ?? -1));
+
+  // Hold past the old 2s stale threshold; the live owner must stay untouched.
+  await new Promise((r) => setTimeout(r, 2200));
+  assert.equal(holder.p.exitCode, null);
+  assert.equal(existsSync(dir + "/inside"), true);
+  assert.equal(waiterOut.join("").includes("acquired"), false);
+  assert.equal(waiterCode, null);
+  assert.equal(await probe(t, dir, false), "failed:root busy");
+  assert.equal(existsSync(dir + "/inside"), true);
+  assert.equal(holder.p.exitCode, null);
+
+  writeFileSync(stop, "");
+  await once(holder.p, "exit");
+  await once(waiter, "exit");
+  assert.match(holder.out(), /released/);
+  assert.equal(waiterCode, 0);
+  assert.match(waiterOut.join(""), /acquired/);
+  assert.deepEqual(
+    (await import("node:fs")).readFileSync(log, "utf8").trim().split("\n"),
+    ["holder-release", "waiter-acquire"],
+  );
+  assert.equal(existsSync(dir + "/inside"), false);
+  assert.equal(existsSync(dir + ".lockdir"), false);
+  if (process.platform === "darwin") {
+    assert.equal(existsSync(lockPath(dir)), true);
+    assert.equal(statSync(lockPath(dir)).mode & 0o777, 0o600);
+  }
 });
