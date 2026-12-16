@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { Hub } from "../src/hub.ts";
-import { lab, ready, val } from "./util.ts";
+import { lab, parse, ready, val } from "./util.ts";
 import { hash } from "../src/common.ts";
 test("bounded per-view content, independent revocation, stale capabilities", () => {
   const h = new Hub(),
@@ -59,7 +60,7 @@ test("20 source burst, global input budget, stall and queue loss visible", () =>
   assert.equal(h.reserve("0", 16000), null);
 });
 test("managed projection synthetic-only, closed without active Follow, independent metadata", async (t) => {
-  const { dir, child, issue, call, run } = lab("managed");
+  const { dir, child, issue, call, run, args } = lab("managed");
   const d = child("op", "daemon", "start");
   t.after(() => d.kill());
   await ready(d);
@@ -94,15 +95,44 @@ test("managed projection synthetic-only, closed without active Follow, independe
   call("adapter", "signal", "1");
   const before = call("view", "projection");
   call("view", "projection", "--follow", inc);
-  const ticket = val(call("adapter", "demand"), "ticket");
-  call(
-    "adapter",
-    "publish",
-    JSON.stringify({
-      ticket,
-      events: [{ kind: "excerpt", text: "synthetic answer" }],
-    }),
-  );
+  const rawTicket = () => {
+    const raw = call("adapter", "demand")["ticket"];
+    assert.ok(raw === null || typeof raw === "string");
+    return raw;
+  };
+  let ticket = rawTicket();
+  for (let attempt = 0; ; attempt++) {
+    if (typeof ticket === "string") {
+      const pub = spawnSync(
+        process.execPath,
+        args(
+          "adapter",
+          "publish",
+          JSON.stringify({
+            ticket,
+            events: [{ kind: "excerpt", text: "synthetic answer" }],
+          }),
+        ),
+        { encoding: "utf8", timeout: 8000 },
+      );
+      if (pub.status === 0) {
+        assert.equal(pub.stderr, "");
+        parse(pub.stdout);
+        break;
+      }
+      assert.equal(pub.stdout, "");
+      assert.equal(pub.status, 2, pub.stderr);
+      assert.equal(parse(pub.stderr)["error"], "stale content ticket");
+      assert.ok(attempt < 3, "stale content ticket persisted after 3 retries");
+    } else {
+      assert.equal(ticket, null);
+      assert.ok(attempt < 3, "no content ticket persisted after 3 retries");
+      // null read-justified: wait out hub.reserve rate-limit window
+      await new Promise((r) => setTimeout(r, 1100));
+    }
+    call("view", "projection", "--follow", inc);
+    ticket = rawTicket();
+  }
   const after = call("view", "projection", "--follow", inc);
   assert.deepEqual(before["peers"], after["peers"]);
   assert.match(JSON.stringify(after["content"]), /synthetic answer/);

@@ -232,7 +232,7 @@ a9118c56e4eb080ae102227294f7422e7c70c1d2d5c6022139d48fda1272b096  ./tests/fixtur
 9e75be6c996a534e108ed94b6ebf1f734a5ed113528a2fc9e8187bf573c426d9  ./tests/fixtures/frames/scenarios.ts
 91a0eaa10ea2e7a433982ef8a1ff88c05ad9a39d194d2869924765ce605d922d  ./tests/fixtures/frames/too-small-39.txt
 34c478105ef856311dfbd5167e76548a9831a146c71b6fdd77adaa74b1a46528  ./tests/fixtures/frames/too-small.txt
-ab0ddfa15f67689b6b46171dc4f2efc16ec44ef7d2ae15e6ecca225929147d32  ./tests/follow.test.ts
+489b8c22e9bdca91b5cda2bdb8d978333aa9fb19991dae1fc323a011d25827b7  ./tests/follow.test.ts
 deba0e6f0d67785c690134debf9412a43f269fdeee227972fbc41cfe22a9cfa6  ./tests/frame.test.ts
 7d98f055ee7a6fa3e6f4676dad87e3c7f6917c3824a54e60bdf43303e7f37080  ./tests/generation.test.ts
 46bc5c21d4c68aa1e422ab0c8eff330dbceed01aec1b5e8889a643e1d63b43c5  ./tests/heartbeat.test.ts
@@ -246,7 +246,7 @@ ed432e160a32886c7a3a954e8ad836634a401f802d91e444f398455260effba9  ./tests/logs.t
 8c985644f634e84545f86e302fdf0e7ec40894b6b85fddecd67f93dbf0633b28  ./tests/manager.test.ts
 b06d1f163f49a535c9dc40b4f130c742d83ba5448479ed197a1fd8cb685049d2  ./tests/mcp.test.ts
 4904dd4d87c06e61301d804541a5e6b4808134b61e74e57cc0208be774b09204  ./tests/messaging-fork.test.ts
-995fb483b4173a0460a97109c2cf050e70aa96b160103f24120243ff97f1cf22  ./tests/no-extensions.test.ts
+6f82679f48141c67d85fc3e0e384ff9780857ceccc13dbd1dcb59d9a6d393ed9  ./tests/no-extensions.test.ts
 b7def12e057ae161aa20f210432e71dfab89a5e3ce7c0a73baea2819d0fb0f77  ./tests/opencode-decoder.test.ts
 78c9911a4354b9c35baad2cde68b07f8d40f7354f944a1bbd3d74a6ccb33febd  ./tests/policy.test.ts
 bb0ceaf37e67fbd749e2ebd6ece2fb5b3d5f4b47e84efe8ad9aaf1e633c74c3f  ./tests/privacy.test.ts

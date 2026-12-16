@@ -228,6 +228,62 @@ const TOLERATED = new Set([
   "managed projection synthetic-only, closed without active Follow, independent metadata",
 ]);
 
+const EXCERPT_MAX_LINES = 12;
+const EXCERPT_MAX_CHARS = 1500;
+const STDERR_MAX_CHARS = 2000;
+
+function diagnosticExcerpt(stdout: string, title: string): string | undefined {
+  const lines = stdout.split(/\r?\n/);
+  const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const marker = new RegExp(`^✖ ${escaped} \\(\\d+(?:\\.\\d+)?ms\\)$`);
+  const boundary = (line: string) =>
+    /^[✔✖ℹ▶] /.test(line) || /^test at /.test(line) || /^(?:file:|# )/.test(line);
+  for (let i = 0; i < lines.length; i++) {
+    if (!marker.test(lines[i] ?? "")) continue;
+    const block = [lines[i] ?? ""];
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j] ?? "";
+      if (boundary(line)) break;
+      block.push(line);
+    }
+    while (block.length > 1 && (block.at(-1) ?? "").trim() === "") block.pop();
+    if (block.length === 1) continue;
+    let excerpt = block.slice(0, EXCERPT_MAX_LINES).join("\n");
+    if (excerpt.length > EXCERPT_MAX_CHARS)
+      excerpt = excerpt.slice(0, EXCERPT_MAX_CHARS - 1) + "…";
+    return excerpt;
+  }
+  return undefined;
+}
+
+function underivedFailureMessage(
+  underived: string[],
+  stdout: string,
+  stderr: string,
+): string {
+  if (underived.length === 0) return "underived kernel-only failures";
+  const excerpts = underived
+    .map((title) => {
+      const excerpt = diagnosticExcerpt(stdout, title);
+      return `[${title}]\n${
+        excerpt ?? "(no diagnostic excerpt found in child stdout for this title)"
+      }`;
+    })
+    .join("\n\n");
+  const tail =
+    stderr.length > STDERR_MAX_CHARS
+      ? stderr.slice(-STDERR_MAX_CHARS)
+      : stderr;
+  return (
+    "underived kernel-only failures: " +
+    JSON.stringify(underived) +
+    "\n\n" +
+    excerpts +
+    "\n\nchild.stderr tail:\n" +
+    (tail || "(empty)")
+  );
+}
+
 const diagRecord = z.object({
   title: z.string(),
   action: z.string(),
@@ -290,7 +346,15 @@ test(
     const expected = [...new Set([...derived, ...exceptions])].sort();
     const underived = [...measured].filter((t) => !expected.includes(t));
     const overderived = expected.filter((t) => !measured.has(t));
-    assert.deepEqual(underived, [], "underived kernel-only failures");
+    assert.deepEqual(
+      underived,
+      [],
+      underivedFailureMessage(
+        underived,
+        child.stdout ?? "",
+        child.stderr ?? "",
+      ),
+    );
     assert.deepEqual(
       overderived.filter((t) => !TOLERATED.has(t)),
       [],
