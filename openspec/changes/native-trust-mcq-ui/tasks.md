@@ -14,7 +14,7 @@
 - [x] 2.5 Assemble accepted deliveries from `rendered` blocks prefixed with out-of-envelope `[agent-bus ui-decision: user chose ... for <sender>]` lines; after answers, re-fetch with `--mark-ids <answered ids>`; headless/no-UI (`!ctx?.hasUI`) fetches `--no-mark`, injects nothing for prompting states, leaves mail queued.
 
 ## 3. Docs
-- [ ] 3.1 Sync `skills/agent-bus/SKILL.md` Peer Trust: reworded note text, per-sender pi gate behavior (incl. headless leave-queued), Trust-this-peer only for `first-contact` via entered passcode; remove any claim that core notes promise pi auto-prompting.
+- [x] 3.1 Sync `skills/agent-bus/SKILL.md` Peer Trust: reworded note text, per-sender pi gate behavior (incl. headless leave-queued), Trust-this-peer only for `first-contact` via entered passcode; remove any claim that core notes promise pi auto-prompting. (2026-12-16: synced with rev.2 schema-v12 passcode retirement — no passcode collection; trust grant via `agent-bus trust add --from`.)
 - [x] 3.2 Verify `GLOSSARY.md` trust terms unchanged (no passcode-less trust term added) and add a short `README.md` peer-trust note if the section fits.
 
 ## 4. Tests & Verification
@@ -22,4 +22,4 @@
 - [x] 4.2 Core inbox tests: `rendered` field equals per-message digest block text (additive, legacy fields unchanged); `--mark-ids` transitions ONLY the listed queued ids (direct + board mention scoped), others stay queued; `--no-mark` fetch transitions nothing.
 - [x] 4.3 Peer-trust regression: `tests/test_peer_trust.py` (incl. `test_handoff_drops_passcode_proof`) green and untouched; `trust_state()` behavior unchanged (audit event `trust.trust`).
 - [x] 4.4 Pi adapter node-driver tests (fake ExtensionAPI): per-sender sequential prompts with sanitized preview + attested label; `unverified` and `first-contact` prompts offer exactly two options, show the terminal hint, never call `ctx.ui.input`, and Allow once records no grant; mixed batch Decline → trusted fast-path delivered, declined sender omitted, ui-decision line on accepted mail; `promptPending` coalescing (flush during prompt → no stacked select, one follow-up flush); abort/timeout leaves mail queued and the immediate follow-up flush does NOT re-prompt those ids (skipped-id set), while a later flush after new mail/new turn does; headless/no-UI → `--no-mark`, nothing injected, mail stays queued; non-prompting batch → no select, delivery unchanged.
-- [ ] 4.5 Run full pytest suite including `tests/test_audit_hygiene.py` and `openspec validate native-trust-mcq-ui --strict`.
+- [x] 4.5 Run full pytest suite including `tests/test_audit_hygiene.py` and `openspec validate native-trust-mcq-ui --strict`. (2026-12-16: Python full `python3 -m unittest discover -s tests` 686 OK; audit-hygiene included; `openspec validate native-trust-mcq-ui --strict` valid.)
