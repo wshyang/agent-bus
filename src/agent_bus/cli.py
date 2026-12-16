@@ -38,6 +38,7 @@ from .firewall import (
     check_artifact_discipline,
     format_coalesced_digest,
     format_untrusted_message,
+    read_outside_cwd_of,
     stage_artifact,
     staged_filename,
 )
@@ -242,6 +243,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--worktree", help="Explicit worktree path to bind for stall probing (default: auto-detect linked worktree at register)")
     sp.add_argument("--parent", help="Parent session id (<harness>:<native_id>) for spawned child sessions")
     sp.add_argument("--auto-compact", action=argparse.BooleanOptionalAction, default=None, help="Compact after each task.result (pi/opencode/claude-headless only)")
+    sp.add_argument("--read-outside-cwd", action=argparse.BooleanOptionalAction, default=None, help="Whether this session can read artifacts outside its cwd (default true; false for restricted sandboxes like agy; stored in session meta)")
 
     # deregister
     sp = sub.add_parser("deregister", help="Stop/offline this session and release claims")
@@ -354,6 +356,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--compact", action="store_true", help="Ask the worker to compact its context after it replies task.result (pi, opencode, claude-headless only)")
     sp.add_argument("--allow-offline", action="store_true", help="Queue for an offline/stopped/dead-pid direct recipient instead of failing with RECIPIENT_OFFLINE")
     sp.add_argument("--allow-self", action="store_true", help="Allow a direct send to self (SELF_REPLY guard override)")
+    sp.add_argument("--allow-unreadable-artifacts", action="store_true", help="Record an explicit bypass for ARTIFACT_OUTSIDE_RECIPIENT_CWD (artifact_guard_bypassed)")
     sp.add_argument("--attest-stdin", action="store_true", help="Read a structured-attestation token from stdin (adapter-minted; needs --body/--body-file)")
 
     # post (shared project board)
@@ -365,6 +368,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--priority", choices=ALLOWED_PRIORITIES)
     sp.add_argument("--mention", dest="mentions", action="append", default=[], help="Explicit @alias or <harness>:<sid> mention")
     sp.add_argument("--allow-unregistered-mentions", action="store_true")
+    sp.add_argument("--allow-unreadable-artifacts", action="store_true", help="Record an explicit bypass for ARTIFACT_OUTSIDE_RECIPIENT_CWD (artifact_guard_bypassed)")
     sp.add_argument("--artifact", dest="artifacts", action="append", default=[])
     sp.add_argument("--fork", dest="fork_ref", help="Attach a Context Pack by pack_id or @alias")
     sp.add_argument("--project")
@@ -400,6 +404,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--epoch", type=int)
     sp.add_argument("--allow-offline", action="store_true", help="Queue for an offline/stopped/dead-pid direct recipient instead of failing with RECIPIENT_OFFLINE")
     sp.add_argument("--allow-self", action="store_true", help="Allow a reply that resolves to self (SELF_REPLY guard override)")
+    sp.add_argument("--allow-unreadable-artifacts", action="store_true", help="Record an explicit bypass for ARTIFACT_OUTSIDE_RECIPIENT_CWD (artifact_guard_bypassed)")
     sp.add_argument("--attest-stdin", action="store_true", help="Read a structured-attestation token from stdin (adapter-minted; needs --body/--body-file)")
 
     # fanout
@@ -950,6 +955,7 @@ def main(argv: list[str] | None = None) -> int:
                     worktree_path=args.worktree,
                     parent_session_id=args.parent,
                     auto_compact=args.auto_compact,
+                    read_outside_cwd=args.read_outside_cwd,
                     root=root,
                 )
                 extra = f" reclaimed_slot={rec['resume_brief']['reclaimed_from']}" if rec.get("resume_brief") else ""
@@ -1098,6 +1104,10 @@ def main(argv: list[str] | None = None) -> int:
                     "detected_project": detect_project(),
                     "waiter_active": is_waiter_active(sid, root),
                 }
+                if row is not None:
+                    payload["session"]["read_outside_cwd"] = read_outside_cwd_of(
+                        row["meta_json"], str(row["harness"])
+                    )
                 _emit(
                     payload,
                     args.as_json,
@@ -1151,6 +1161,7 @@ def main(argv: list[str] | None = None) -> int:
                     compact=args.compact,
                     allow_offline=args.allow_offline,
                     allow_self=args.allow_self,
+                    allow_unreadable_artifacts=getattr(args, "allow_unreadable_artifacts", False),
                     caller_verified=trust.verify_caller(conn, sid),
                     attest_token=_read_attest_token(args),
                     root=root,
@@ -1186,6 +1197,7 @@ def main(argv: list[str] | None = None) -> int:
                     thread_id=args.thread_id,
                     mentions=args.mentions,
                     allow_unregistered_mentions=args.allow_unregistered_mentions,
+                    allow_unreadable_artifacts=getattr(args, "allow_unreadable_artifacts", False),
                     artifacts=args.artifacts,
                     fork_ref=args.fork_ref,
                     leader_epoch=args.epoch,
@@ -1247,6 +1259,7 @@ def main(argv: list[str] | None = None) -> int:
                     private=args.private,
                     allow_offline=args.allow_offline,
                     allow_self=args.allow_self,
+                    allow_unreadable_artifacts=getattr(args, "allow_unreadable_artifacts", False),
                     leader_epoch=args.epoch,
                     caller_verified=trust.verify_caller(conn, sid),
                     attest_token=_read_attest_token(args),

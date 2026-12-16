@@ -96,6 +96,76 @@ def extract_mentions(
 
 COMPACT_HARNESSES = frozenset({"pi", "opencode", "claude-headless"})
 
+# Harnesses whose sessions run in a sandbox that cannot read files outside
+# their registered cwd (artifact-readability-guard). Default for these is
+# read_outside_cwd=False; every other harness defaults to True.
+RESTRICTED_HARNESSES = frozenset({"agy"})
+
+
+def read_outside_cwd_of(meta_json: Any, harness: str) -> bool:
+    """Resolve the read_outside_cwd capability from meta_json + harness default."""
+    meta: dict[str, Any] = {}
+    if isinstance(meta_json, dict):
+        meta = meta_json
+    elif isinstance(meta_json, str) and meta_json.strip():
+        try:
+            parsed = json.loads(meta_json)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            meta = parsed
+    value = meta.get("read_outside_cwd")
+    if isinstance(value, bool):
+        return value
+    return harness not in RESTRICTED_HARNESSES
+
+
+def check_artifacts_readable(
+    recipients: Any,
+    artifacts: list[str] | None,
+    root: Path | None = None,
+    *,
+    sender_session: str | None = None,
+    extra_hint: str = "",
+) -> None:
+    """Raise ARTIFACT_OUTSIDE_RECIPIENT_CWD if a restricted recipient cannot
+    read an artifact. Recipients are session rows (mapping access by column
+    name: session_id, harness, cwd, meta_json, alias). Unrestricted
+    recipients and the sender itself are skipped; blank cwd fails closed
+    for the cwd clause only (artifacts_dir clause still applies)."""
+    if not artifacts:
+        return
+    resolved = [Path(a).expanduser().resolve() for a in artifacts]
+    staged_root = artifacts_dir(root).resolve()
+    for rec in recipients:
+        sid = str(rec["session_id"])
+        if sender_session is not None and sid == sender_session:
+            continue
+        keys = rec.keys()
+        harness = str(rec["harness"]) if "harness" in keys else parse_session_id(sid)[0]
+        if read_outside_cwd_of(rec["meta_json"] if "meta_json" in keys else None, harness):
+            continue
+        cwd_raw = str(rec["cwd"] or "").strip() if "cwd" in keys else ""
+        cwd = Path(cwd_raw).expanduser().resolve() if cwd_raw else None
+        unreadable = [
+            p for p in resolved
+            if not p.is_relative_to(staged_root) and not (cwd is not None and p.is_relative_to(cwd))
+        ]
+        if not unreadable:
+            continue
+        alias = str(rec["alias"]) if "alias" in keys and rec["alias"] else ""
+        who = f"{sid} (@{alias})" if alias else sid
+        cwd_display = cwd_raw if cwd_raw else "<unset>"
+        paths_display = ", ".join(str(p) for p in unreadable)
+        hint = f" {extra_hint}" if extra_hint else ""
+        raise FirewallError(
+            "ARTIFACT_OUTSIDE_RECIPIENT_CWD",
+            f"Recipient {who} cannot read artifact(s) outside its cwd "
+            f"{cwd_display}: {paths_display}. Copy into "
+            f"{cwd_display}/.agent-bus/handoff/ or run "
+            f"`agent-bus stage-artifact --name <slug> < <file>`, then resend.{hint}",
+        )
+
 
 def compact_claimable(compact_after: Any, harness: str) -> bool:
     """A queue task flagged compact may only be claimed (or woken for) by a compact-capable harness."""
