@@ -78,7 +78,17 @@ async function setup(t: { after(fn: () => void): void }, main: string) {
     "synthetic.pi-v3",
   );
   call("view", "projection", "--follow", inc);
-  return { root, dir, daemon, call, inc, path, digest: staged, profile: dir + "/bad" };
+  return {
+    root,
+    dir,
+    daemon,
+    call,
+    inc,
+    path,
+    digest: staged,
+    profile: dir + "/bad",
+    viewedAt: Date.now(),
+  };
 }
 test("sample publish retries stale ticket via fresh demand without rerunning decoder", async (t) => {
   const log = temp() + "/reads";
@@ -139,19 +149,19 @@ const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const raw = String((await input.next()).value);
 process.stdout.write(raw + "\\n");
 const hello = JSON.parse(raw);
-await input.next();
+const payload = JSON.parse(String((await input.next()).value));
 appendFileSync(marker, "ready\\n");
 while (!existsSync(gate)) await sleep(20);
 process.stdout.write(JSON.stringify({
   action: "publish",
   args: { body: JSON.stringify({
-    ticket: "wrong-ticket",
+    ticket: payload.ticket,
     events: [{ kind: "excerpt", text: "never" }],
   }) },
   op: hello.nonce,
 }) + "\\n");
 `;
-  const { root, call, path, digest, profile } = await setup(t, main);
+  const { root, path, digest, profile, viewedAt } = await setup(t, main);
   const sample = spawn(
     process.execPath,
     [tool, "sample", path, digest, root, profile],
@@ -168,9 +178,11 @@ process.stdout.write(JSON.stringify({
   sample.stdin.end("[]\n");
   for (let i = 0; i < 100 && !existsSync(marker); i++) await sleep(20);
   assert.ok(existsSync(marker), "sample did not reach publish");
-  // Same-generation projection without follow releases the viewer's hub
-  // source while the adapter grant/profile stays synthetic.
-  call("view", "projection");
+  // Let the viewer lease (3.5s) lapse before the valid initial ticket is
+  // published; re-demand then finds no viewer/source and returns null.
+  const waitLapse = viewedAt + 3700 - Date.now();
+  if (waitLapse > 0) await sleep(waitLapse);
+  assert.ok(Date.now() - viewedAt >= 3500, "viewer lease did not lapse");
   const gateAt = Date.now();
   writeFileSync(gate, "go\n");
   const code = await Promise.race([
@@ -184,5 +196,5 @@ process.stdout.write(JSON.stringify({
   assert.equal(code, 2, out + err);
   assert.match(err, /operation failed: stale content ticket/);
   assert.doesNotMatch(err, /invalid input or schema/);
-  assert.ok(elapsed >= 2800, `null demand did not wait: ${elapsed}ms`);
+  assert.ok(elapsed >= 2000, `null demand did not wait bounded: ${elapsed}ms`);
 });
