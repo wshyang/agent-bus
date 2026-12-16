@@ -103,6 +103,10 @@ _Avoid_: allowlist, whitelist, auth
 A secret of 16 or more characters that a sender chooses for one recipient (or `@trust` for its own grant commands). It is passed in `AGENT_BUS_PASSCODE`, stored only as a salted HMAC, and never shown to the recipient.
 _Avoid_: password, token, key
 
+**Solicited Reply**:
+A direct reply (kinds `reply`/`task.result`/`blocker`/`query`/`notice`) from a sender you initiated verified direct contact with within the last 2 hours. It renders as non-prompting untrusted data (`trust=solicited`) — never owner-authority trusted framing — and never overrides a deny grant, incarnation mismatch, or a sender filter.
+_Avoid_: auto-trusted, whitelisted
+
 **Sender Filter**:
 A per-Session rule deciding whether a sender may reach that Session at all: a **Blocklist** pattern (`<harness>:<sid>`, `@alias`, or `role:<role>`) rejects direct sends synchronously with `RECIPIENT_BLOCKED`, and an **Allow-list** in reject or mute mode admits only PID-attested senders (mute stores the message at low priority without waking). `human:*` senders bypass filters, a block beats an allow, and multi-recipient wakes skip filtered recipients silently. Repeated blocked attempts are audited and surface as a `BLOCKED_SENDER` status warning.
 _Avoid_: firewall rule, blacklist, whitelist, mute list
