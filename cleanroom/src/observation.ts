@@ -30,6 +30,7 @@ function realGrantActive(s: Context["s"], p: { id: string; source: string; grant
   const host = p.id.split(":")[0] ?? "";
   if (!isHarnessHost(host) || host === "agy") return false;
   if (!harnessEnabled(host)) return false;
+  if (readGrantBinding(s, p.grant) === null) return false;
   return readHarnessState(s)[host].rollout === "canary";
 }
 export function observe(
@@ -121,6 +122,10 @@ export function observe(
         const hs = readHarnessState(s)[hostPrefix];
         check(hs.rollout === "canary", `harness at hold: ${hostPrefix}`);
       }
+      check(
+        approvedStamp !== undefined,
+        "real-source content requires operator-approved handle #<stamp>@<eof>",
+      );
     }
     const old = p.grant;
     if (old) deleteGrantBinding(s, old);
@@ -222,18 +227,17 @@ export function observe(
         "real-source publish requires version and qualifying stats",
       );
       const binding = readGrantBinding(s, p.grant);
-      if (binding) {
-        check(
-          q.stamp === binding.stamp,
-          "source handle does not match operator-approved grant",
-        );
-        check(
-          q.cursor === binding.cursor &&
-            q.nextCursor !== undefined &&
-            q.nextCursor >= binding.cursor,
-          "stale source cursor",
-        );
-      }
+      check(binding !== null, "missing source handle binding");
+      check(
+        q.stamp === binding?.stamp,
+        "source handle does not match operator-approved grant",
+      );
+      check(
+        q.cursor === binding?.cursor &&
+          q.nextCursor !== undefined &&
+          q.nextCursor >= (binding?.cursor ?? 0),
+        "stale source cursor",
+      );
       const verOut = checkHarnessVersion(s, hostPrefix, q.version, at);
       if (verOut.reverted) {
         const grant = p.grant;
@@ -244,6 +248,12 @@ export function observe(
         });
         return { accepted: false, hold: true, error: "unverified version" };
       }
+      const parsedPreview = hub.parseEvents(q.events);
+      if (parsedPreview.some((e) => e.kind === "excerpt"))
+        check(
+          q.nextCursor > (binding?.cursor ?? 0),
+          "excerpt batch must advance source cursor",
+        );
       if (binding && q.nextCursor !== undefined)
         writeGrantBinding(s, p.grant, {
           stamp: binding.stamp,

@@ -166,13 +166,28 @@ test("6.2 & 6.6 independent gating, agy promotion refusal, missing managed evide
       session: "pi:one",
       project: "lab",
       state: "on",
-      source: "pi-v3",
+      source: "pi-v3#1:2:3@0",
     }),
     "root",
     [],
   );
   assert.equal(piRes["source"], "pi-v3");
   assert.equal(piRes["synthetic"], false);
+  // Unbound real-source content (without #<stamp>@<eof>) MUST be refused
+  assert.throws(
+    () =>
+      observe(
+        makeCtx({
+          session: "pi:one",
+          project: "lab",
+          state: "on",
+          source: "pi-v3",
+        }),
+        "root",
+        [],
+      ),
+    /real-source content requires operator-approved handle/,
+  );
   assert.throws(
     () =>
       observe(
@@ -774,7 +789,7 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "--state",
     "on",
     "--source",
-    "pi-v3@1.10.0",
+    `pi-v3@1.10.0#${piStamp}@${piEof}`,
   );
 
   // 2) Unverified version 1.11.0 on authenticated grant -> AUTO-REVERT to hold + audit
@@ -787,6 +802,9 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     JSON.stringify({
       ticket: String(dem2["ticket"]),
       grant: String(dem2["grant"]),
+      stamp: String(dem2["stamp"]),
+      cursor: Number(dem2["cursor"]),
+      nextCursor: Number(dem2["cursor"]),
       events: [],
       version: "1.11.0",
       stats: { events: 0, bytes: 2, records: 1, unknown: 0, flags: [false] },
@@ -943,7 +961,7 @@ test("6.2 & 6.3 end-to-end installed-package canary promotion, version revert, d
     "--state",
     "on",
     "--source",
-    "pi-v3@1.10.0",
+    `pi-v3@1.10.0#${piStamp}@${piEof}`,
   );
   d.kill();
   await new Promise((r) => d.once("close", r));

@@ -67,6 +67,7 @@ export async function host(
     let rawChunk = "";
     let nextCursor = offset;
     let headerLine: string | undefined;
+    let clippedGap = false;
     try {
       const st = fstatSync(fd);
       if (
@@ -85,18 +86,42 @@ export async function host(
           hbuf.subarray(0, hlf),
         );
       }
+      // Mid-record baseline check: if offset > 0 and byte at offset-1 is not LF,
+      // discard the partial tail up to the first LF (emitting a gap) rather than
+      // promoting a clipped suffix.
+      let midRecord = false;
+      if (offset > 0) {
+        const prev = Buffer.alloc(1);
+        if (readSync(fd, prev, 0, 1, offset - 1) === 1 && prev[0] !== 10)
+          midRecord = true;
+      }
       const maxRead = Math.min(65536, st.size - offset);
       const buf = Buffer.alloc(maxRead);
       const n = maxRead > 0 ? readSync(fd, buf, 0, maxRead, offset) : 0;
       const stAfter = fstatSync(fd);
       if (fileStamp(stAfter) !== approved || identity(path) !== approved)
         throw Error("source handle changed during read");
-      // SPEC.md:1790: LF-complete records ONLY; never parse unterminated JSON.
-      const lastLf = buf.subarray(0, n).lastIndexOf(10);
-      if (lastLf >= 0) {
-        rawChunk = new TextDecoder("utf8", { fatal: true }).decode(
-          buf.subarray(0, lastLf),
-        );
+      // SPEC.md:1790: LF-complete records ONLY; bounded discard-to-LF for
+      // oversized (>64 KiB) records so the reader never stalls indefinitely.
+      const slice = buf.subarray(0, n);
+      const lastLf = slice.lastIndexOf(10);
+      if (lastLf < 0) {
+        if (n === 65536) {
+          // Oversized record exceeding 64 KiB without LF: discard window + gap.
+          nextCursor = offset + n;
+          clippedGap = true;
+        }
+      } else {
+        let start = 0;
+        if (midRecord) {
+          const firstLf = slice.indexOf(10);
+          start = firstLf + 1;
+          clippedGap = true;
+        }
+        if (lastLf > start)
+          rawChunk = new TextDecoder("utf8", { fatal: true }).decode(
+            slice.subarray(start, lastLf),
+          );
         nextCursor = offset + lastLf + 1;
       }
     } finally {
@@ -115,6 +140,11 @@ export async function host(
     let unknown = 0;
     let crash = false;
     let privacyFail = false;
+    if (clippedGap) {
+      flags.push(true);
+      unknown++;
+      events.push({ kind: "gap" });
+    }
     for (const line of lines) {
       if (Buffer.byteLength(line) > 65536) {
         flags.push(true);
@@ -151,7 +181,7 @@ export async function host(
     const stats: Record<string, unknown> = {
       events: outEvents.length,
       bytes: Buffer.byteLength(JSON.stringify(outEvents)),
-      records: lines.length,
+      records: flags.length,
       unknown,
       flags,
     };

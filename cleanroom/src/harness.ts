@@ -283,7 +283,10 @@ export function revertHarness(
   const revokedGrants: string[] = [];
   for (const p of s.peers) {
     if (p.id.split(":")[0] !== host) continue;
-    if (p.grant) revokedGrants.push(p.grant);
+    if (p.grant) {
+      revokedGrants.push(p.grant);
+      deleteGrantBinding(s, p.grant);
+    }
     p.hold = true;
     p.source = "";
     p.grant = "";
