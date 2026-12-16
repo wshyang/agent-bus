@@ -7,7 +7,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "check": "tsc -p tsconfig.json --noEmit && node tests/audit.ts && node --test tests/cli-docs.test.ts",
+    "check": "tsc -p tsconfig.json --noEmit && node tests/audit.ts && node --test tests/cli-docs.test.ts && shasum -a 256 -c SHA256SUMS",
     "test": "node --test --test-concurrency=2 tests/*.test.ts",
     "build": "node bin/build.ts",
     "pretest": "node bin/build.ts"
