@@ -16,6 +16,7 @@ import {
 import { resolve } from "node:path";
 import {
   hash,
+  PACKAGE_ACTION_CEILING,
   file,
   check,
   fail,
@@ -80,6 +81,16 @@ function inspect(dir: string, staged = false) {
             registry.allowed(web ? "view" : "adapter").has(g),
           ),
     "grant outside catalogue",
+  );
+  // Messaging-only packages (cmd) carry a narrower ceiling than the shared
+  // adapter catalogue: reject excess or missing grants at inspect, stage and
+  // run, independently of the child hook parser and the per-action checks.
+  const ceiling = PACKAGE_ACTION_CEILING[m.name];
+  check(
+    !ceiling ||
+      (m.grants.length === ceiling.length &&
+        m.grants.every((g) => ceiling.includes(g))),
+    "package exceeds action ceiling",
   );
   check(
     JSON.stringify(m.argv) === JSON.stringify(pack ? [] : ["main.ts"]),

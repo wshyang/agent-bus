@@ -31,9 +31,16 @@ export const bytes = (s: string) => Buffer.byteLength(s);
 export const name = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/);
 export const sid = z
   .string()
-  .regex(/^(pi|agy|claude|opencode):[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/);
+  .regex(/^(pi|agy|claude|opencode|cmd):[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/);
 export const digest = z.string().regex(/^[0-9a-f]{64}$/);
 export const mode = z.enum(["standalone", "managed"]);
+// Messaging-only harness packages expose no content, bridge, sample or
+// metadata modes. Canonical build + supervisor ceiling; the staged child
+// SDK carries an inline copy because packages are self-contained. Keep in
+// sync with adapters/sdk/host.ts.
+export const PACKAGE_ACTION_CEILING: Record<string, readonly string[]> = {
+  cmd: ["status", "inbox", "ack", "heartbeat"],
+};
 export const marker = z.strictObject({
   // Schema 2 (task 5.6): State gained per-extension ext slices.
   schema: z.literal(2),

@@ -12,6 +12,8 @@ f7b6826b775bf471dfa62a5579f3f0d72ecbc11bdbfa5f33d56ffb5921652718  ./RELEASE.md
 72ec76b1e6879ac426bebde6a65faa459d0d20c6bcafcc60c1c3061c0d8c6bee  ./adapters/agy/main.ts
 fcba2ccd95d02a746111ebe9268031bac32d92687c3990ab1e949bf751fb2d88  ./adapters/claude/decoder.ts
 01d5a48c0b1695e52551e0b65e66cb3b1ca53c5fc8b81f5e0a5fd8853779c914  ./adapters/claude/main.ts
+062698f59ab3f4d2c3e9082c14ffbac6514b2242c7d899dde3637d6a9f2f8c58  ./adapters/cmd/decoder.ts
+5eff47bc681cfc24d614b1e2d891d8b8b784f87178576d3291b0972cdb6e8c42  ./adapters/cmd/main.ts
 a246f619737c8c1e06dd714298161596835596644383b3599d6bcc5eb0ef0384  ./adapters/opencode/decoder.ts
 752f9f7636b91dbb3687fb610f3676da23d273399d07a700f482949a7db193de  ./adapters/opencode/main.ts
 5bc8fb82e102f79cc0071901f527ea998e7a06f5df3d7f6151d1ccfb20cad407  ./adapters/pi/decoder.ts
@@ -25,9 +27,9 @@ ee1a114cfeb1c7cfb96bf91d39845e9cd832316fa117c7fc8ba9dbb8606277cc  ./adapters/web
 d7f37d369179a41aa20f3e693fc98c3364f2bbe5232c8a9c99c69ac4e1be201e  ./adapters/web/index.html
 89c06b5857db395fe8fdc4077e00d0dc36679597c06de14bff617c6edabd37a5  ./adapters/web/layout.ts
 7a054957d3604a9a558a90fcc6e9e89bfe473d70e282852c3570ca4709cab61d  ./adapters/web/main.ts
-61a2f1b70eebc7e4b1cff93b465a928b1e50e792bc43f8d260b70a92bc673790  ./bin/build.ts
+3998f49c3624c794f66221645e9129cb48d36664ef6e1efb9e7ad797db4f3d8f  ./bin/build.ts
 9e87541ce7277b33b058f1a76e05355b60be03353abda72ca44a68e265fe05d3  ./bin/bus.ts
-8dc69cc4023d5d06b97b3e6c914ca9769b7fbe06089ef1deccefbd5f50b39167  ./bin/extensions.ts
+f86fd12356188114e034d5e9c8261032195cc3c7d04339a1bdc5b0d4f7c8115e  ./bin/extensions.ts
 3b8b85247d316ce56f69849f1dd4c2016de2df65448ce63492a337e70fe71fe5  ./bin/skill-manager.ts
 0abe81b39d6aff08fd23e825e8599b928ddbfb1c7463bd607ca2e0d1fa899535  ./docs/adr/0001-in-process-extensions.md
 2139565eb454329eead3cb42b7f43d9efc571e3e491123ceab7a36f1eacf138d  ./docs/adr/0002-no-daemon-requests.md
@@ -95,6 +97,14 @@ d3319d88de8b7e37887dd4cae9869701b7a57344e8a61742fc08a7d420b20fd3  ./packages/agy
 3860dd31bab687f049b2815d9a3f31c7b14334990a860a2a980108b79b342e31  ./packages/claude/manifest.json
 d3319d88de8b7e37887dd4cae9869701b7a57344e8a61742fc08a7d420b20fd3  ./packages/claude/reader.ts
 8a048b228d77a8778511a007299d074652465637ae094464a4cf03dc6e254b18  ./packages/claude/safe.ts
+3f054808a07fc9d4f9a69be76734e057001d3952f8b2ca6b820f4e8986f88ef9  ./packages/cmd/activity.ts
+35d5635b0a961682013b32301e9876739b466ec8cfe1226e856df245b18b7760  ./packages/cmd/channel.ts
+acf0ccc5411daf839a723fb0210dafe95d96c57753d7bb3a2a607cf3a2c29b7b  ./packages/cmd/decoder.ts
+0eb178f72f34742215cf13f5375d4e5842fb4f21c6487c6dc293639b7ecbf084  ./packages/cmd/host.ts
+be5141ceef53b1abfae89b16f864054149223039b0ec42b99b60521e65442ea4  ./packages/cmd/main.ts
+245ddee17d98316981eca49d8d21e6d3616d09d1849f94b4908ef7e113c2b766  ./packages/cmd/manifest.json
+d3319d88de8b7e37887dd4cae9869701b7a57344e8a61742fc08a7d420b20fd3  ./packages/cmd/reader.ts
+8a048b228d77a8778511a007299d074652465637ae094464a4cf03dc6e254b18  ./packages/cmd/safe.ts
 3552871fceae9dcb60330f9f4aa9f6188dfbc87773fb4b603b78c42ef909bab8  ./packages/handoff-kit/deputy.md
 808a482fa6408a88107fc6bec81e96d86b1c2c986e4f20557c6e4501d8bc41c2  ./packages/handoff-kit/lead.md
 565eb36d2bf480da8ebc3fc0653a7e5beba39da174cf054ea9d7ddf67bd1cd25  ./packages/handoff-kit/manifest.json
@@ -142,7 +152,7 @@ af1f69c51097df2977fec5185282896a0903467d7f3ba8b4f91e65da1d457f63  ./src/builtin/
 e050d61a31abb88bc4c22a6512afdb2f2fc6d9c63e945d8445aaa5f39006127b  ./src/builtin/work.ts
 c7822d5eef6ed2f037499e1dad09a5b71f975279d0f35c676bb6a63e3dbb3b47  ./src/clock.ts
 1dcc3bae2d2966a89e15d92e63b049e57e405b679c7db6b4bf874f115ac7b8b0  ./src/commands.ts
-8b3b8d72084bf487c23a3fc95902bc43d2104543dc53c8e6b16ab5674cfa4db0  ./src/common.ts
+b98df0b0f44bb3661529f6958826f01ddc401ae66272afb40678e22634677d0e  ./src/common.ts
 d3f14de8a04f394566b65c7f6a1679b5997fdae2e74ee68cadbc5155b9517cec  ./src/describe.ts
 e9c436d7de477fb109fb5bf90dac0fede96d5a7099c6b6bdff0d86b7d80213b0  ./src/domain.ts
 0d25cb0abb9b4aa054d6ae9b8486ecbbcf82bef9fc3dc64f93508a8fa2469912  ./src/executor.ts
@@ -170,6 +180,7 @@ d9adfdadf092d7f27b876f491a858c73465e328b306d1b280d1fd969c987b064  ./tests/builti
 fb0fa8a6b64a32f59ac0cd58fe6a39fae525d6be4d6c04d2e3a84163d520beae  ./tests/capacity.test.ts
 e70f55abc279fc6c90a65fd1c6459f6ba1d3b7220dda7156928a45cbd659c36a  ./tests/cli-docs.test.ts
 d87638f09a17c1843340f0f6cc376b7eab889ee5f1837c6515eaadd425ea5ac7  ./tests/clock.test.ts
+beb24e3a6ab434ded742d71ae192889c4928076d2aab6bb4c8bcaab95020de9b  ./tests/cmd-harness.test.ts
 de422faf4ccab9316e5eb14ea8d207678c9c9ca66a66365b24ec4d91384dc4bf  ./tests/core.test.ts
 89b091a45424b33282666674fd73412450e341400a66a98facf93db740498280  ./tests/describe.test.ts
 accfbdf5aacf1f3fa263bb78f400dfff5f0456b34e068353429be1228e7f3085  ./tests/dirlock.test.ts

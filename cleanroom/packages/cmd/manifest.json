@@ -1,0 +1,27 @@
+{
+  "name": "cmd",
+  "version": "1.0.0",
+  "wire": 1,
+  "node": "v24.23.0",
+  "os": "darwin",
+  "argv": [
+    "main.ts"
+  ],
+  "kind": "adapter",
+  "grants": [
+    "status",
+    "inbox",
+    "ack",
+    "heartbeat"
+  ],
+  "files": {
+    "channel.ts": "35d5635b0a961682013b32301e9876739b466ec8cfe1226e856df245b18b7760",
+    "main.ts": "be5141ceef53b1abfae89b16f864054149223039b0ec42b99b60521e65442ea4",
+    "host.ts": "0eb178f72f34742215cf13f5375d4e5842fb4f21c6487c6dc293639b7ecbf084",
+    "activity.ts": "3f054808a07fc9d4f9a69be76734e057001d3952f8b2ca6b820f4e8986f88ef9",
+    "safe.ts": "8a048b228d77a8778511a007299d074652465637ae094464a4cf03dc6e254b18",
+    "reader.ts": "d3319d88de8b7e37887dd4cae9869701b7a57344e8a61742fc08a7d420b20fd3",
+    "decoder.ts": "acf0ccc5411daf839a723fb0210dafe95d96c57753d7bb3a2a607cf3a2c29b7b"
+  },
+  "maxFrame": 65536
+}
