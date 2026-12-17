@@ -24,6 +24,7 @@ const FROZEN_FORMS: Record<string, string> = {
   "peers": "",
   "status": "",
   "monitor": "",
+  "delivery.monitor": "mode",
   "watch": "",
   "archive": "",
   "escalations": "",
@@ -101,6 +102,7 @@ const FROZEN_READS = [
   "context.fork",
   "context.list",
   "context.show",
+  "delivery.monitor",
   "demand",
   "describe",
   "escalations",
@@ -181,6 +183,7 @@ const FLIPPED_2_3 = [
 const FROZEN_ADAPTER = [
   "ack",
   "attest.mint",
+  "delivery.monitor",
   "demand",
   "describe",
   "heartbeat",
@@ -196,6 +199,7 @@ const FROZEN_GROUPS = [
   "attest",
   "block",
   "context",
+  "delivery",
   "extensions",
   "grant",
   "leader",
@@ -226,7 +230,7 @@ test("derived managed fence after 2.3 equals legacy set minus flipped work/leade
     "model.set",
   ]);
   assert.deepEqual(sorted(registry.fenced("managed")), expected);
-  assert.deepEqual(sorted(registry.fenced("standalone")), []);
+  assert.deepEqual(sorted(registry.fenced("standalone")), ["delivery.monitor"]);
   for (const a of FLIPPED_2_3) {
     const d = registry.get(a);
     assert.ok(d?.owner === "builtin:work" || d?.owner === "builtin:leader", a);

@@ -1,0 +1,31 @@
+{
+  "name": "freehand",
+  "version": "1.0.0",
+  "wire": 1,
+  "node": "v24.23.0",
+  "os": "darwin",
+  "argv": [
+    "main.ts"
+  ],
+  "kind": "adapter",
+  "grants": [
+    "inbox",
+    "status",
+    "ack",
+    "send",
+    "heartbeat",
+    "signal",
+    "demand",
+    "publish"
+  ],
+  "files": {
+    "channel.ts": "35d5635b0a961682013b32301e9876739b466ec8cfe1226e856df245b18b7760",
+    "main.ts": "382aab2aece6b8aef7a667ad75357c68a52cf2892954c4280c0660c49db43ce4",
+    "host.ts": "0eb178f72f34742215cf13f5375d4e5842fb4f21c6487c6dc293639b7ecbf084",
+    "activity.ts": "3f054808a07fc9d4f9a69be76734e057001d3952f8b2ca6b820f4e8986f88ef9",
+    "safe.ts": "8a048b228d77a8778511a007299d074652465637ae094464a4cf03dc6e254b18",
+    "reader.ts": "d3319d88de8b7e37887dd4cae9869701b7a57344e8a61742fc08a7d420b20fd3",
+    "decoder.ts": "333da1034a8e76f09e73ed1e60ecd7c697c42a871e884982012b8211e6c9ac9e"
+  },
+  "maxFrame": 65536
+}

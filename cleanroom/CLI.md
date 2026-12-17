@@ -57,6 +57,7 @@ Generated registry inventory (every def's merged scopes/modes and MCP tool; do n
 | context.fork | owner=full, session=full | yes | yes | context_fork |
 | context.list | owner=full, session=full | yes | yes | context_list |
 | context.show | owner=full, session=full | yes | yes | context_show |
+| delivery.monitor | owner=full, session=full, adapter=full | no | yes | No |
 | demand | owner=full, session=full, adapter=full | yes | yes | No |
 | deregister | owner=full, session=full | yes | yes | No |
 | describe | owner=full, session=full, adapter=full, view=full | yes | yes | No |

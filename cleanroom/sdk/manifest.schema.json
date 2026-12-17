@@ -16,11 +16,17 @@
     },
     "node": {
       "type": "string",
-      "const": "v24.22.3"
+      "enum": [
+        "v24.22.3",
+        "v24.23.0"
+      ]
     },
     "os": {
       "type": "string",
-      "const": "linux"
+      "enum": [
+        "linux",
+        "darwin"
+      ]
     },
     "argv": {
       "type": "array",
@@ -71,5 +77,31 @@
     "files",
     "maxFrame"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "oneOf": [
+        {
+          "properties": {
+            "node": {
+              "const": "v24.22.3"
+            },
+            "os": {
+              "const": "linux"
+            }
+          }
+        },
+        {
+          "properties": {
+            "node": {
+              "const": "v24.23.0"
+            },
+            "os": {
+              "const": "darwin"
+            }
+          }
+        }
+      ]
+    }
+  ]
 }

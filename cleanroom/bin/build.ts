@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { hash, PACKAGE_ACTION_CEILING } from "../src/common.ts";
 import ts from "typescript";
-for (const h of ["pi", "agy", "opencode", "claude", "cmd", "web", "handoff-kit"]) {
+for (const h of ["pi", "agy", "opencode", "claude", "cmd", "freehand", "web", "handoff-kit"]) {
   const path = "packages/" + h + "/",
     web = h === "web",
     pack = h === "handoff-kit";

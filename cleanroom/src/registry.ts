@@ -217,6 +217,19 @@ const entries: (Omit<CommandDef, "modes" | "scopes"> &
     access: "read",
   },
   {
+    // Managed-only persistent delivery/wake stream (add-delivery-wake).
+    // Adapter-scoped, non-MCP; never authorizes content/Follow/send/ACK.
+    action: "delivery.monitor",
+    owner: "kernel",
+    args: z.strictObject({
+      "mode": z.enum(["wake", "digest"]).optional(),
+    }),
+    positional: ["mode"],
+    access: "read",
+    modes: { standalone: false, managed: true },
+    scopes: { adapter: "full" },
+  },
+  {
     action: "watch",
     owner: "kernel",
     args: z.strictObject({}),

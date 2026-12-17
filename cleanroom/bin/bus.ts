@@ -221,8 +221,11 @@ async function run() {
     });
   check(
     allowUnpinned() ||
-      (process.platform === "linux" && process.version === "v24.22.3"),
-    "requires pinned Linux Node 24.22.3 (or AIRLOCK_ALLOW_UNPINNED_RUNTIME=1)",
+      (process.platform === "linux" && process.version === "v24.22.3") ||
+      (process.platform === "darwin" &&
+        process.arch === "arm64" &&
+        process.version === "v24.23.0"),
+    "requires pinned Linux Node 24.22.3 or macOS arm64 Node 24.23.0 (or AIRLOCK_ALLOW_UNPINNED_RUNTIME=1)",
   );
   // Load-before-parse for standalone writers (design D9): prescan
   // argv for --root/--profile/--no-extensions, resolve credentials,

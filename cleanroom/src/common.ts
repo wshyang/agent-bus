@@ -14,8 +14,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { z } from "zod";
-// Cross-platform testability (see PORTING.md): production stays pinned to
-// Linux + Node v24.22.3 unless this env opt-in is set (tests set it).
+// Cross-platform testability (see PORTING.md): production is pinned to
+// Linux Node v24.22.3 or macOS arm64 Node v24.23.0 unless this env opt-in is set (tests set it).
 export const allowUnpinned = () =>
   process.env["AIRLOCK_ALLOW_UNPINNED_RUNTIME"] === "1";
 // Windows has no uid/mode bits; elsewhere ownership must match our uid.
@@ -31,7 +31,7 @@ export const bytes = (s: string) => Buffer.byteLength(s);
 export const name = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/);
 export const sid = z
   .string()
-  .regex(/^(pi|agy|claude|opencode|cmd):[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/);
+  .regex(/^(pi|agy|claude|opencode|cmd|freehand):[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/);
 export const digest = z.string().regex(/^[0-9a-f]{64}$/);
 export const mode = z.enum(["standalone", "managed"]);
 // Messaging-only harness packages expose no content, bridge, sample or

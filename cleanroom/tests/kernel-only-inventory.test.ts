@@ -131,10 +131,10 @@ function runLeg(
   }
 }
 
-test("catalogue non-vacuous: 82 defs = 31 kernel / 51 builtin (task 8.1)", () => {
+test("catalogue non-vacuous: 83 defs = 32 kernel / 51 builtin (task 8.1 + delivery.monitor)", () => {
   const defs = registry.all();
-  assert.equal(defs.length, 82);
-  assert.equal(defs.filter((d) => d.owner === "kernel").length, 31);
+  assert.equal(defs.length, 83);
+  assert.equal(defs.filter((d) => d.owner === "kernel").length, 32);
   assert.equal(
     defs.filter((d) => d.owner.startsWith("builtin:")).length,
     51,

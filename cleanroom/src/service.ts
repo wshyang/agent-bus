@@ -1,4 +1,10 @@
 import { hub } from "./hub.ts";
+import {
+  type DeliveryMode,
+  type MonitorBinding,
+  type MonitorMailItem,
+  type SnapshotResult,
+} from "./delivery.ts";
 import { catalogueFor } from "./describe.ts";
 import {
   mkdirSync,
@@ -497,6 +503,8 @@ function execute(store: Store, c: Context): Data {
         fingerprint: digest.parse(a["fingerprint"]),
       });
       return { expires: c.clock.mono + PROOF_TTL };
+    case "delivery.monitor":
+      return fail("managed stream required");
     default:
       return fail("unsupported profile");
   }
@@ -531,7 +539,10 @@ function flush({ db, m }: Store) {
 // loop exit; managed wire commit after response handoff). Never derived
 // from request args: a crafted wait request carrying a "confirm" arg is
 // just a plain snapshot and persists nothing.
-export type ServiceInternal = { confirmWait?: readonly string[] };
+export type ServiceInternal = {
+  confirmWait?: readonly string[];
+  onDeliveryCommit?: (project: string) => void;
+};
 export function service(
   store: Store,
   raw: unknown,
@@ -991,6 +1002,7 @@ export function service(
         /* durable hint remains */
       }
       deliverCommitted(pending);
+      if (invokeCtx) internal?.onDeliveryCommit?.(invokeCtx.who.project);
     }
     return { code: 0, data };
   } catch (e) {
@@ -1211,4 +1223,276 @@ export async function serviceWait(
     return { code: 0, data: { messages: collected } };
   }
   return { code: 1, data: { messages: [] } };
+}
+
+function approvedHosts(envName: string): ReadonlySet<string> {
+  const raw = process.env[envName] ?? "";
+  const out = new Set<string>();
+  for (const part of raw.split(",")) {
+    const h = part.trim();
+    // cmd injection stays hard-gated until Mod + 1.98.0 canary + policy amendment.
+    if (h && h !== "cmd") out.add(h);
+  }
+  return out;
+}
+
+function digestApprovedHosts(): ReadonlySet<string> {
+  return approvedHosts("AIRLOCK_DELIVERY_DIGEST_HOSTS");
+}
+
+function l3ApprovedHosts(): ReadonlySet<string> {
+  return approvedHosts("AIRLOCK_DELIVERY_L3_HOSTS");
+}
+
+function bindingStillValid(
+  store: Store,
+  m: MonitorBinding,
+): { ok: true; who: Binding } | { ok: false; reason: string } {
+  const principal = hash(JSON.stringify([m.project, "adapter", m.inc]));
+  const row = store.db
+    .prepare("SELECT scope FROM binding WHERE principal=?")
+    .get(principal);
+  if (!row || typeof row["scope"] !== "string") {
+    return { ok: false, reason: "grant revoked" };
+  }
+  const who = identity.parse(JSON.parse(row["scope"]));
+  if (
+    who.kind !== "adapter" ||
+    who.project !== m.project ||
+    who.session !== m.session ||
+    who.inc !== m.inc ||
+    who.generation !== m.generation
+  ) {
+    return { ok: false, reason: "stale grant generation" };
+  }
+  return { ok: true, who };
+}
+
+export function authenticateMonitor(
+  store: Store,
+  raw: unknown,
+  attestedPid?: number,
+  clockNow: () => Clock = systemClock,
+):
+  | { ok: true; binding: Omit<MonitorBinding, "ref"> }
+  | { ok: false; reply: Reply } {
+  try {
+    const { token, root, cmd } = request.parse(raw);
+    check(root === store.m.root, "wrong root");
+    check(store.m.mode === "managed", "managed only");
+    check(cmd.action === "delivery.monitor", "wrong action");
+    validate(cmd);
+    const who = scope(store, token, "");
+    check(who.kind === "adapter" && who.session !== "", "adapter scope");
+    const row = store.db
+      .prepare("SELECT body FROM project WHERE name=?")
+      .get(who.project);
+    check(row && typeof row["body"] === "string", "unknown project");
+    const s = decode(z.string().parse(row["body"]));
+    const me = s.peers.find((p) => p.inc === who.inc);
+    const at = clockNow().now;
+    check(
+      me &&
+        me.id === who.session &&
+        !me.stopped &&
+        me.adapter === who.generation &&
+        live(me, at) &&
+        verified(me),
+      "stale binding",
+    );
+    check(
+      !me.nested && me.role !== "subagent",
+      "subagent monitor disabled",
+    );
+    const caller = callerOf(who, me, attestedPid, store.m.mode);
+    check(caller.verified, "stale binding");
+    const requested: DeliveryMode =
+      cmd.args["mode"] === "digest" ? "digest" : "wake";
+    const host = me.id.split(":")[0] ?? "";
+    if (requested === "digest") {
+      check(
+        digestApprovedHosts().has(host),
+        "digest mode requires approved host injection policy",
+      );
+    }
+    return {
+      ok: true,
+      binding: {
+        project: who.project,
+        session: me.id,
+        inc: me.inc,
+        generation: who.generation,
+        mode: requested,
+        l3: requested === "digest" && l3ApprovedHosts().has(host),
+        peerPid: attestedPid,
+      },
+    };
+  } catch (e) {
+    return { ok: false, reply: error(e) };
+  }
+}
+
+export function snapshotMonitor(
+  store: Store,
+  m: MonitorBinding,
+  clockNow: () => Clock = systemClock,
+): SnapshotResult {
+  const valid = bindingStillValid(store, m);
+  if (!valid.ok) return { status: "revoked", reason: valid.reason };
+  const row = store.db
+    .prepare("SELECT body FROM project WHERE name=?")
+    .get(m.project);
+  if (!row || typeof row["body"] !== "string") {
+    return { status: "revoked", reason: "project missing" };
+  }
+  const s = decode(z.string().parse(row["body"]));
+  const me = s.peers.find((p) => p.inc === m.inc);
+  const at = clockNow().now;
+  if (
+    !me ||
+    me.id !== m.session ||
+    me.stopped ||
+    me.adapter !== m.generation ||
+    !live(me, at) ||
+    !verified(me)
+  ) {
+    return { status: "revoked", reason: "stale binding" };
+  }
+  if (me.nested || me.role === "subagent") {
+    return { status: "revoked", reason: "subagent monitor disabled" };
+  }
+  if (!callerOf(valid.who, me, m.peerPid, store.m.mode).verified) {
+    return { status: "revoked", reason: "connector ancestry mismatch" };
+  }
+  if (!me.listen || me.paused) return { status: "silent" };
+  const items: MonitorMailItem[] = [];
+  for (const mail of s.messages) {
+    if (
+      !mail.recipients.includes(me.id) ||
+      mail.ack.includes(me.id) ||
+      mail.delivered.includes(me.id) ||
+      mail.priority === "low" ||
+      mail.cancelled
+    ) {
+      continue;
+    }
+    const provenance = mail.muted.includes(me.id)
+      ? "muted"
+      : mail.granted.includes(me.id)
+        ? "granted"
+        : mail.attested
+          ? "attested"
+          : "unverified";
+    const envelope: Data = {
+      id: mail.id,
+      at: mail.at,
+      thread: mail.thread,
+      parent: mail.parent,
+      kind: mail.kind,
+      from: mail.from,
+      to: mail.to,
+      priority: mail.priority,
+      subject: mail.subject,
+      data: { untrustedText: mail.body, artifact: mail.artifact || null },
+      provenance,
+      cancelled: mail.cancelled,
+    };
+    items.push({
+      id: mail.id,
+      priority: mail.priority,
+      from: mail.from,
+      subject: mail.subject,
+      kind: mail.kind,
+      provenance,
+      body: mail.body,
+      artifact: mail.artifact || null,
+      envelope,
+    });
+  }
+  return { status: "ok", items };
+}
+
+export function confirmMonitorDelivered(
+  store: Store,
+  m: MonitorBinding,
+  ids: readonly string[],
+  clockNow: () => Clock = systemClock,
+): { ok: true } | { ok: false; reason: string } {
+  const valid = bindingStillValid(store, m);
+  if (!valid.ok) return valid;
+  return transaction(store.db, () => {
+    const row = store.db
+      .prepare("SELECT body FROM project WHERE name=?")
+      .get(m.project);
+    if (!row || typeof row["body"] !== "string") {
+      return { ok: false, reason: "project missing" };
+    }
+    const s = decode(z.string().parse(row["body"]));
+    const me = s.peers.find((p) => p.inc === m.inc);
+    const at = clockNow().now;
+    if (
+      !me ||
+      me.id !== m.session ||
+      me.stopped ||
+      me.adapter !== m.generation ||
+      !live(me, at) ||
+      !verified(me)
+    ) {
+      return { ok: false, reason: "stale binding" };
+    }
+    const idSet = new Set(ids);
+    let mutated = false;
+    for (const mail of s.messages) {
+      if (
+        idSet.has(mail.id) &&
+        mail.recipients.includes(me.id) &&
+        !mail.delivered.includes(me.id)
+      ) {
+        mail.delivered.push(me.id);
+        mutated = true;
+      }
+    }
+    if (mutated) {
+      store.db
+        .prepare("UPDATE project SET body=? WHERE name=?")
+        .run(JSON.stringify(s), m.project);
+    }
+    return { ok: true };
+  });
+}
+
+export function renewMonitorSeen(
+  store: Store,
+  m: MonitorBinding,
+  clockNow: () => Clock = systemClock,
+): { ok: true } | { ok: false; reason: string } {
+  const valid = bindingStillValid(store, m);
+  if (!valid.ok) return valid;
+  return transaction(store.db, () => {
+    const row = store.db
+      .prepare("SELECT body FROM project WHERE name=?")
+      .get(m.project);
+    if (!row || typeof row["body"] !== "string") {
+      return { ok: false, reason: "project missing" };
+    }
+    const s = decode(z.string().parse(row["body"]));
+    const me = s.peers.find((p) => p.inc === m.inc);
+    const at = clockNow().now;
+    if (
+      !me ||
+      me.id !== m.session ||
+      me.stopped ||
+      me.adapter !== m.generation ||
+      !live(me, at) ||
+      !verified(me) ||
+      !callerOf(valid.who, me, m.peerPid, store.m.mode).verified
+    ) {
+      return { ok: false, reason: "stale binding" };
+    }
+    me.seen = at;
+    store.db
+      .prepare("UPDATE project SET body=? WHERE name=?")
+      .run(JSON.stringify(s), m.project);
+    return { ok: true };
+  });
 }

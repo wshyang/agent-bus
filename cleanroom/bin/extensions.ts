@@ -32,7 +32,8 @@ import {
   type Reply,
 } from "../src/common.ts";
 import { credentials } from "../src/storage.ts";
-import { lines, rpc } from "../src/wire.ts";
+import { lines, openMonitorStream, rpc } from "../src/wire.ts";
+import { monitorClientFrame, type DeliveryMode } from "../src/delivery.ts";
 import { validate } from "../src/commands.ts";
 import { registry } from "../src/registry.ts";
 import { observeHostVersion } from "../src/bridge.ts";
@@ -143,10 +144,11 @@ async function main() {
   }
   const metadata = action === "metadata",
     sample = action === "sample",
-    bridge = action === "bridge";
+    bridge = action === "bridge",
+    monitor = action === "monitor";
   check(
     (action === "run" ||
-      ((metadata || sample || bridge) && m.kind === "adapter")) &&
+      ((metadata || sample || bridge || monitor) && m.kind === "adapter")) &&
       sha === third &&
       path.endsWith("/" + sha) &&
       !(lstatSync(path).mode & 0o222),
@@ -197,6 +199,47 @@ async function main() {
     check(preset && proof.data["observation"], "observation grant required");
   const grants = m.grants.filter((g) => registry.allowed(c.kind).has(g));
   check(grants.length === m.grants.length, "grant outside catalogue");
+  if (monitor) {
+    const requestedMode: DeliveryMode =
+      preset === "digest" ? "digest" : "wake";
+    check(
+      !(m.name === "cmd" && requestedMode === "digest"),
+      "digest mode requires approved host injection policy",
+    );
+    const opened = await openMonitorStream(c, requestedMode, (frame) => {
+      write(frame);
+    });
+    if (!opened.ok) {
+      process.stderr.write(JSON.stringify(opened.reply.data) + "\n");
+      process.exitCode = opened.reply.code || 1;
+      return;
+    }
+    const { handle } = opened;
+    const shutdown = () => {
+      handle.close();
+    };
+    process.once("SIGTERM", shutdown);
+    process.once("SIGINT", shutdown);
+    const readStdin = (async () => {
+      try {
+        for await (const line of lines(process.stdin)) {
+          const parsed = monitorClientFrame.safeParse(JSON.parse(line));
+          if (!parsed.success) {
+            handle.close();
+            break;
+          }
+          handle.send(parsed.data);
+          if (parsed.data.type === "close") break;
+        }
+      } catch {
+        handle.close();
+      }
+    })();
+    await handle.done;
+    process.stdin.destroy();
+    await readStdin.catch(() => undefined);
+    return;
+  }
   const h = {
     metadata,
     sample,

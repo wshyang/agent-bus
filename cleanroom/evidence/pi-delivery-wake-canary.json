@@ -1,0 +1,79 @@
+{
+  "schema": "pi-delivery-wake-canary.v1",
+  "capturedAt": "2026-12-17T09:16:51.742Z",
+  "platform": "darwin-arm64",
+  "nodeVersion": "v24.23.0",
+  "piVersion": "1.10.0",
+  "redacted": true,
+  "pass": true,
+  "standalone": {
+    "direct_monitor_exit": 2,
+    "direct_monitor_stderr": "{\"error\":\"managed grant required\"}",
+    "monitor_helper_invocations": 1,
+    "no_reconnect_loop": true,
+    "host_alive_before_probe": true,
+    "get_state_success": true,
+    "host_alive_after_refusal": true,
+    "inbox_pull_count": 1,
+    "inbox_pull_subject_ok": true,
+    "model_turn_events": 0,
+    "event_types": {
+      "response": 1
+    },
+    "rpc_prompt_commands_sent": 0,
+    "host_exit_before_cleanup": false,
+    "cleanup_exit": {
+      "code": 0,
+      "sig": null
+    },
+    "monitor_invocations_after_shutdown": 1
+  },
+  "managed": {
+    "grant_ok": true,
+    "monitor_ready": true,
+    "monitor_helper_invocations_before_send": 1,
+    "model_turn_events_before_send": 0,
+    "rpc_prompt_commands_sent": 0,
+    "host_alive_before_send": true,
+    "notify_received": true,
+    "notify_message": "agent-bus: 1 unread (normal) from pi:sender — run inbox to read",
+    "notify_type": "info",
+    "notify_count": 1,
+    "model_turn_events_after_send": 0,
+    "rpc_prompt_commands_sent_after_send": 0,
+    "event_types": {
+      "extension_ui_request": 1
+    },
+    "monitor_helper_invocations_after_notify": 1,
+    "no_reconnect_loop": true,
+    "secret_in_wake_notify": false,
+    "secret_leaked_in_logs": false,
+    "secret_leak_log_names": [],
+    "privacy_canary_suppressed": true,
+    "inbox_unread_after_wake": 1,
+    "inbox_subject_ok": true,
+    "inbox_unread_after_ack": 0,
+    "explicit_ack_cleared": true,
+    "monitor_helper_invocations_at_end": 1,
+    "host_alive_at_end": true,
+    "host_exit_before_cleanup": false,
+    "cleanup_exit": {
+      "code": 0,
+      "sig": null
+    }
+  },
+  "assertions": {
+    "standalone_direct_refusal_exit_2": true,
+    "standalone_no_reconnect": true,
+    "standalone_host_alive": true,
+    "standalone_zero_turns": true,
+    "standalone_inbox_pull": true,
+    "managed_monitor_ready": true,
+    "managed_wake_notify_metadata_only": true,
+    "managed_zero_polling_turns": true,
+    "managed_no_reconnect": true,
+    "managed_no_auto_ack": true,
+    "managed_explicit_ack": true
+  },
+  "errors": []
+}

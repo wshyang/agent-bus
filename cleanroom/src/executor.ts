@@ -4,7 +4,15 @@ import { parentPort, workerData } from "node:worker_threads";
 import { z } from "zod";
 import { name, digest, hash, id, check, error, request } from "./common.ts";
 import { open } from "./storage.ts";
-import { service, serviceWait } from "./service.ts";
+import {
+  authenticateMonitor,
+  confirmMonitorDelivered,
+  renewMonitorSeen,
+  service,
+  serviceWait,
+  snapshotMonitor,
+} from "./service.ts";
+import { DeliveryMonitorRegistry, type MonitorTimings } from "./delivery.ts";
 import { loadExtensions, loadKernelOnly } from "./ext/load.ts";
 import { deliverCommitted } from "./ext/events.ts";
 const x = z
@@ -42,14 +50,95 @@ const waitProposals = new Map<
 const waitBatch = z.looseObject({
   messages: z.array(z.looseObject({ id: name })),
 });
+function envMs(key: string): number | undefined {
+  const raw = process.env[key];
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+}
+function monitorTimings(): MonitorTimings {
+  const t: MonitorTimings = {};
+  const c = envMs("AIRLOCK_MONITOR_COALESCE_MS");
+  const pi = envMs("AIRLOCK_MONITOR_PING_MS");
+  const po = envMs("AIRLOCK_MONITOR_PONG_MS");
+  const cf = envMs("AIRLOCK_MONITOR_CONFIRM_MS");
+  const bs = envMs("AIRLOCK_MONITOR_BACKSTOP_MS");
+  if (c !== undefined) t.coalesceMs = c;
+  if (pi !== undefined) t.pingMs = pi;
+  if (po !== undefined) t.pongTimeoutMs = po;
+  if (cf !== undefined) t.confirmTimeoutMs = cf;
+  if (bs !== undefined) t.backstopMs = bs;
+  return t;
+}
+const delivery = new DeliveryMonitorRegistry(
+  {
+    snapshot: (m) => snapshotMonitor(store, m),
+    confirmDelivered: (m, ids) => confirmMonitorDelivered(store, m, ids),
+    renewSeen: (m) => renewMonitorSeen(store, m),
+  },
+  monitorTimings(),
+);
+const onDeliveryCommit = (project: string) => delivery.notifyProject(project);
 port.on("message", (v: unknown) => {
   if (v === "stop") {
+    delivery.stopAll();
     waitProposals.clear();
     deliverCommitted([
       { event: "daemon.stop", payload: { generation } },
     ]);
     store.close();
     port.close();
+    return;
+  }
+  const monitorOpen = z
+    .strictObject({
+      ref: name,
+      monitorOpen: z.literal(true),
+      r: request,
+      peerPid: z.int().positive().optional(),
+    })
+    .safeParse(v);
+  if (monitorOpen.success) {
+    const { ref, r, peerPid } = monitorOpen.data;
+    const auth = authenticateMonitor(store, r, peerPid);
+    if (!auth.ok) {
+      port.postMessage({ ref, monitorReject: auth.reply });
+      return;
+    }
+    const opened = delivery.open(
+      { ...auth.binding, l3: auth.binding.l3 === true, ref },
+      (frame) => port.postMessage({ ref, monitorSend: frame }),
+      () => port.postMessage({ ref, monitorEnd: true }),
+    );
+    if (!opened.ok) {
+      port.postMessage({
+        ref,
+        monitorReject: { code: 2, data: { error: opened.error } },
+      });
+    }
+    return;
+  }
+  const monitorFrameMsg = z
+    .strictObject({
+      ref: name,
+      monitorFrame: z.unknown(),
+    })
+    .safeParse(v);
+  if (monitorFrameMsg.success) {
+    delivery.handleClientFrame(
+      monitorFrameMsg.data.ref,
+      monitorFrameMsg.data.monitorFrame,
+    );
+    return;
+  }
+  const monitorCloseMsg = z
+    .strictObject({
+      ref: name,
+      monitorClose: z.literal(true),
+    })
+    .safeParse(v);
+  if (monitorCloseMsg.success) {
+    delivery.close(monitorCloseMsg.data.ref);
     return;
   }
   const cancelled = z
@@ -124,7 +213,9 @@ port.on("message", (v: unknown) => {
   }
   port.postMessage({
     ref,
-    response: service(store, r, undefined, undefined, peerPid, generation),
+    response: service(store, r, undefined, undefined, peerPid, generation, {
+      onDeliveryCommit,
+    }),
   });
 });
 port.postMessage("ready");

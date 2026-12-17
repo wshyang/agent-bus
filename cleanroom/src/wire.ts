@@ -16,6 +16,13 @@ import {
   type Reply,
 } from "./common.ts";
 import { attestSocket, verifyHelper } from "./identity.ts";
+import {
+  MAX_MONITORS,
+  monitorServerFrame,
+  type DeliveryMode,
+  type MonitorClientFrame,
+  type MonitorServerFrame,
+} from "./delivery.ts";
 import type { Readable } from "node:stream";
 export async function* lines(stream: Readable, max = 65536) {
   let buf = Buffer.alloc(0);
@@ -110,7 +117,8 @@ export async function daemon(p: Profile, noExtensions = false) {
     workerData: { path: p.path, root: p.root, token: p.token, noExtensions },
   });
   const path = p.path + "/bus.sock",
-    pending = new Map<string, (v: Reply) => void>();
+    pending = new Map<string, (v: Reply) => void>(),
+    monitors = new Map<string, Socket>();
   await new Promise<void>((resolve, reject) => {
     worker.once("message", (v: unknown) =>
       v === "ready" ? resolve() : reject(Error()),
@@ -118,7 +126,48 @@ export async function daemon(p: Profile, noExtensions = false) {
     worker.once("error", reject);
     worker.once("exit", () => reject(Error()));
   });
+  const monitorSendMsg = z.strictObject({
+    ref: name,
+    monitorSend: monitorServerFrame,
+  });
+  const monitorEndMsg = z.strictObject({
+    ref: name,
+    monitorEnd: z.literal(true),
+  });
+  const monitorRejectMsg = z.strictObject({
+    ref: name,
+    monitorReject: reply,
+  });
   worker.on("message", (v: unknown) => {
+    const ms = monitorSendMsg.safeParse(v);
+    if (ms.success) {
+      const sock = monitors.get(ms.data.ref);
+      if (sock && !sock.destroyed) {
+        const line = JSON.stringify(ms.data.monitorSend) + "\n";
+        if (bytes(line) > 220000 || sock.writableLength > 220000) {
+          sock.destroy();
+        } else {
+          sock.write(line);
+        }
+      }
+      return;
+    }
+    const me = monitorEndMsg.safeParse(v);
+    if (me.success) {
+      const sock = monitors.get(me.data.ref);
+      monitors.delete(me.data.ref);
+      if (sock && !sock.destroyed) sock.end();
+      return;
+    }
+    const mr = monitorRejectMsg.safeParse(v);
+    if (mr.success) {
+      const sock = monitors.get(mr.data.ref);
+      monitors.delete(mr.data.ref);
+      if (sock && !sock.destroyed) {
+        sock.end(JSON.stringify(mr.data.monitorReject) + "\n");
+      }
+      return;
+    }
     const m = z.strictObject({ ref: name, response: reply }).parse(v);
     pending.get(m.ref)?.(m.response);
     pending.delete(m.ref);
@@ -158,6 +207,39 @@ export async function daemon(p: Profile, noExtensions = false) {
       r.cmd.action === "wait" ? waitMs(r.cmd, 10000) : 3000,
     );
     const peerPid = await attesting;
+    if (r.cmd.action === "delivery.monitor") {
+      clearTimeout(timer.t);
+      if (monitors.size >= MAX_MONITORS) {
+        socket.end(
+          JSON.stringify({ code: 1, data: { error: "monitor limit" } }) + "\n",
+        );
+        return;
+      }
+      const ref = id();
+      monitors.set(ref, socket);
+      socket.once("close", () => {
+        if (monitors.delete(ref)) {
+          worker.postMessage({ ref, monitorClose: true });
+        }
+      });
+      worker.postMessage({ ref, monitorOpen: true, r, peerPid });
+      try {
+        for await (const rawLine of incoming) {
+          if (!monitors.has(ref)) break;
+          worker.postMessage({
+            ref,
+            monitorFrame: JSON.parse(rawLine),
+          });
+        }
+      } catch {
+        socket.destroy();
+      } finally {
+        if (monitors.delete(ref)) {
+          worker.postMessage({ ref, monitorClose: true });
+        }
+      }
+      return;
+    }
     const control = ["status", "ack", "heartbeat"].includes(r.cmd.action);
     if (pending.size >= (control ? 32 : 24)) {
       socket.end(JSON.stringify({ code: 1, data: { error: "busy" } }) + "\n");
@@ -236,7 +318,7 @@ export async function daemon(p: Profile, noExtensions = false) {
     socket.once("close", () => clearTimeout(timer.t));
     void handle(socket, timer).catch(() => socket.destroy());
   });
-  server.maxConnections = 64;
+  server.maxConnections = 96;
   server.once("error", () => {
     worker.postMessage("stop");
     process.exitCode = 1;
@@ -255,4 +337,97 @@ export async function daemon(p: Profile, noExtensions = false) {
 }
 export function bad(): never {
   return fail("protocol error");
+}
+
+export interface MonitorStreamHandle {
+  send(frame: MonitorClientFrame): void;
+  close(): void;
+  done: Promise<void>;
+}
+
+export async function openMonitorStream(
+  p: Profile,
+  mode: DeliveryMode,
+  onFrame: (frame: MonitorServerFrame) => void,
+): Promise<{ ok: true; handle: MonitorStreamHandle } | { ok: false; reply: Reply }> {
+  const socket = createConnection(p.path + "/bus.sock");
+  const handshakeTimer = setTimeout(() => socket.destroy(), 5000);
+  let submitted = false;
+  const op = id();
+  try {
+    const challenge = JSON.stringify({ wire: 1, root: p.root, nonce: id() });
+    socket.write(challenge + "\n");
+    const incoming = lines(socket, 220000);
+    const proof = z
+      .strictObject({ signature: z.string().max(128) })
+      .parse(JSON.parse((await incoming.next()).value ?? ""));
+    check(
+      verify(
+        null,
+        Buffer.from(challenge),
+        p.peer,
+        Buffer.from(proof.signature, "base64"),
+      ),
+      "wrong endpoint",
+    );
+    const cmd: Command = {
+      action: "delivery.monitor",
+      op,
+      args: { mode },
+    };
+    const frame = JSON.stringify({ token: p.token, root: p.root, cmd });
+    check(bytes(frame) <= 65536, "frame limit");
+    submitted = true;
+    socket.write(frame + "\n");
+    const firstRaw = (await incoming.next()).value;
+    clearTimeout(handshakeTimer);
+    if (firstRaw === undefined) {
+      socket.destroy();
+      return { ok: false, reply: managedFailure(op, submitted, Error("eof")) };
+    }
+    const firstJson: unknown = JSON.parse(firstRaw);
+    const rep = reply.safeParse(firstJson);
+    if (rep.success) {
+      socket.destroy();
+      return { ok: false, reply: rep.data };
+    }
+    const firstFrame = monitorServerFrame.parse(firstJson);
+    onFrame(firstFrame);
+    const done = (async () => {
+      try {
+        for await (const line of incoming) {
+          onFrame(monitorServerFrame.parse(JSON.parse(line)));
+        }
+      } catch {
+        /* stream closed */
+      } finally {
+        socket.destroy();
+      }
+    })();
+    return {
+      ok: true,
+      handle: {
+        send(clientFrame: MonitorClientFrame) {
+          if (!socket.destroyed) {
+            socket.write(JSON.stringify(clientFrame) + "\n");
+          }
+        },
+        close() {
+          if (!socket.destroyed) {
+            try {
+              socket.write(JSON.stringify({ type: "close" }) + "\n");
+            } catch {
+              /* ignore */
+            }
+            socket.end();
+          }
+        },
+        done,
+      },
+    };
+  } catch (e) {
+    clearTimeout(handshakeTimer);
+    socket.destroy();
+    return { ok: false, reply: managedFailure(op, submitted, e) };
+  }
 }

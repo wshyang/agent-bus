@@ -1,35 +1,36 @@
 ## 1. Kernel delivery monitor substrate
 
-- [ ] 1.1 Add a managed-only `delivery.monitor` (or equivalent) registry action/connector scope authorized only for an approved session/connector; mode-fence it, keep `wait`/`listen` owner/session and heartbeat non-MCP; do not grant content/Follow/transcript/`demand`/`publish`/`signal`/`observe`, send-as-authority, or auto-ACK.
-- [ ] 1.2 Implement the daemon-held long-lived subscription over `waitMail`/long-poll + hub: 1.5 s coalesce, delivery-marks, listen hints, `off`/`mute`/`reject`, block/allow, `@mention`, subagent/non-UI `listen=off`, `low` never auto-wakes; framed `wake`/`digest`/`heartbeat`/`revoke`/`eof`.
-- [ ] 1.3 Bind profile + session/handle + private nonce/generation/digest, connector handle-fence/ancestry, one stream per binding, lease/EOF/stale-generation/revoke/timeout, hub source/queue caps; supervisor-side credentials, empty-env helper, no operator token to the shim.
-- [ ] 1.4 Keep the existing one-shot `run`/`bridge`/`sample`/`metadata` paths, grants, ceilings and 4 s lifecycle unchanged; delivery monitor is additive and parallel.
+- [x] 1.1 Register managed-only, non-MCP `delivery.monitor` in `src/registry.ts` (adapter scope, `modes: { standalone: false, managed: true }`, mode option `wake | digest` with daemon policy enforcement refusing `digest` on unverified/hold hosts); keep `wait`/`listen` owner/session and `heartbeat` non-MCP; do not grant content/Follow/transcript/`demand`/`publish`/`signal`/`observe`, send-as-authority, or auto-ACK.
+- [x] 1.2 Add dedicated streaming socket pool + bidirectional JSONL frame routing in `src/wire.ts` and `src/executor.ts`: route `delivery.monitor` into a separate `monitors` map (`MAX_MONITORS = 32`, `server.maxConnections = 96`) so persistent streams never consume the 24-slot non-control RPC `pending` pool; lift the 3 s single-RPC timer in favor of active `ping` (30 s) / `pong` (10 s) liveness.
+- [x] 1.3 Implement `src/delivery.ts` (`DeliveryMonitorRegistry`, completely separate from `src/hub.ts`): event-driven wake hooked to `send()` commit in `executor.ts`/`service.ts` (no 50 ms DB polling; 5 s / idle-transition backstop only), 1.5 s coalesce window for `normal` (0 ms for `urgent` when idle), `WAIT_BATCH_BYTES = 60000` batch cap with `truncated`/`remaining`, `busy: true` deferral, and confirm-gated `delivered` mark commits (`confirm {batchId}` within 5 s before marking `delivered`).
+- [x] 1.4 Enforce cleanroom policy mapping with zero storage migration: `peer.listen === false || peer.paused` (`off`), `mail.muted` downgraded to `low` (`mute`), `peer.block` (`reject`), `@mention` board wake, `peer.nested || role === "subagent"` (`listen=off`, refused/no watcher), `low` never auto-wakes, dynamic `listen` off → on re-evaluation, metadata-only `wake` frames (no bodies) vs canonical daemon-framed `digest` frames (`[agent-bus untrusted-message …]` + `owner > dispatcher > agent`).
+- [x] 1.5 Bind profile + session/handle + private nonce/generation/digest, connector handle-fence/ancestry, one active stream per `(project, session)` binding (duplicate live open refused fail-closed), active `pong`-gated `peer.seen` updates, and terminal `revoke`/stale-generation teardown; keep existing one-shot `run`/`bridge`/`sample`/`metadata` paths, grants, ceilings and 4 s lifecycle unchanged.
 
-## 2. Supervisor/SDK connector + synthetic tests
+## 2. Supervisor helper, SDK connector + synthetic tests
 
-- [ ] 2.1 Add the thin host-shim connector protocol + SDK client (`adapters/sdk` or a monitor module) and `bin/extensions.ts` monitor/stream launcher + grant/ceiling/inspect validation; no long-lived broad adapter child.
-- [ ] 2.2 Synthetic daemon + fake connector tests: free wait with no model turn; coalesce; urgent/normal/low policy; listen off/mute/reject; block/allow; subagent `listen=off`; untrusted framing + no authority; no auto-ACK; monitor cannot content/Follow/transcript/publish/demand/signal/send/ACK; grant/generation/EOF/revoke; one stream per binding; one-shot adapter + no-extensions/kernel-only fallback unchanged; standalone `wait`/`listen` unchanged.
-- [ ] 2.3 `openspec validate add-delivery-wake --strict`; `npm run check` (`tsc`, `tests/audit.ts`, `cli-docs`, `shasum -a 256 -c SHA256SUMS`); `node bin/build.ts` + checksum refresh if package/SDK inputs change.
+- [x] 2.1 Add trusted `bin/extensions.ts monitor` stdio helper (reads supervisor-side `credentials(...)`, authenticates to `bus.sock`, relays only framed JSONL `wake`/`digest`/`ping`/`revoke`/`eof` ↔ `state`/`confirm`/`pong`/`close`, never exposes tokens/root/grants to the host shim; no long-lived untrusted adapter child) plus a thin `adapters/sdk` connector client with bounded backoff reconnect on transient EOF and terminal stop on `revoke`/stale-generation.
+- [x] 2.2 Synthetic daemon + fake connector tests (`tests/delivery-wake.test.ts`): zero polling turns + event-driven wake on `send` commit; 1.5 s `normal` coalesce + 0 ms `urgent` at idle; `low` & allowlist-muted never wake; `listen=off`/`paused`, `block`, `@mention`, dynamic `listen` off→on, subagent `nested` refused; `busy: true` hold + disconnect-before-`confirm` leaves `delivered` unmarked and re-offers on reconnect; `wake` metadata-only (no bodies) vs `digest` canonical untrusted framing + no authority; no auto-ACK; monitor cannot content/Follow/transcript/publish/demand/signal/send/ACK; `src/hub.ts` untouched; 32 monitors do not starve 24-slot RPC `pending` pool; active `pong` required for `peer.seen`; `revoke`/stale-generation terminal no-reconnect; one stream per binding; standalone no-spawn; one-shot adapter + no-extensions/kernel-only fallback unchanged.
+- [x] 2.3 `openspec validate add-delivery-wake --strict`; `npm run check` (`tsc`, `tests/audit.ts`, `cli-docs`, `shasum -a 256 -c SHA256SUMS`); `node bin/build.ts` + checksum refresh if package/SDK inputs change.
 
 ## 3. pi reference host shim (first)
 
-- [ ] 3.1 Port `adapters/pi/index.ts` watcher/delivery to the cleanroom stream: offset/cursor, urgent `steer` / normal 1.5 s `followUp` at idle, `low` never, listen-off/subagent/non-UI no watcher, `/bus-listen`, idle/compaction hooks; untrusted framing, no auto-ACK.
-- [ ] 3.2 Synthetic connector coverage for the pi shim; real pi native inject recorded only behind host evidence/hold.
+- [x] 3.1 Port `adapters/pi/index.ts` watcher/delivery to the `extensions.ts monitor` stdio helper + SDK client: send `state {busy}` on turn start/end, `confirm {batchId}` on enqueue, `pong` on `ping`; deliver `urgent` immediately at idle (`followUp`, deferring mid-turn `steer` to L3), `normal` 1.5 s coalesced `followUp` at idle, `low` never, subagent/non-UI no monitor, `/bus-listen` toggle, idle/compaction hooks; use daemon-framed `digest` text, no auto-ACK.
+- [x] 3.2 Synthetic connector coverage for the pi shim; real pi native inject recorded only behind host evidence/hold.
 
 ## 4. cmd / Mod shim
 
-- [ ] 4.1 Mod holds the delivery stream via timer/process/local command; notify/badge + explicit `inbox`/`ack`/`heartbeat` first (current 4-op ceiling); no background inbox read or model turn.
-- [ ] 4.2 Framed idle/turn-end digest/inject for cmd only after the in-process Mod, `command-code@1.98.0` native-id/ancestry/reload canary, owner injection-policy amendment (see `add-commandcode-harness`), and hold/evidence; no headless/ACP/content/Follow.
+- [x] 4.1 v1.5 notify-only: Mod spawns `extensions.ts monitor --mode wake` (metadata-only `wake` frames, zero body reads, zero model turns); renders local notification/badge and relies on explicit `inbox`/`ack`/`heartbeat` (existing 4-op ceiling).
+- [ ] 4.2 v2 `digest` inject for cmd only after the in-process Mod, `command-code@1.98.0` native-id/ancestry/reload canary, owner injection-policy amendment (see `add-commandcode-harness`), and hold/evidence; no headless/ACP/content/Follow.
 
 ## 5. claude + opencode shims
 
-- [ ] 5.1 Port `bus_monitor.py`/`session-hook.py`/`monitors.json`/owners and the ESM `fs.watch`+`promptAsync` plugin to the cleanroom stream + idle/turn-end digest; preserve owners/PID survival and subagent isolation; real-host evidence/hold; zero MCP.
+- [x] 5.1 Port OpenCode ESM plugin (`promptAsync`, idle/busy `state`, compaction) to `extensions.ts monitor`. For Claude Code, explicitly verify and document the idle-wake seam (background monitor + host-native idle input/notify seam vs. turn-boundary `SessionStart`/`Stop` hook fallback, since hooks alone do not fire while idle); preserve owners/PID survival and subagent isolation; real-host evidence/hold; zero MCP.
 
 ## 6. agy shim
 
-- [ ] 6.1 Port `hooks/bus-hook.py` + blocking `wait --once --heartbeat --coalesce-ms`/kqueue + Stop `decision:"continue"` to the cleanroom stream; subagent/`listen=off` returns no waiter; interactive agy hold, headless-only evidence.
+- [x] 6.1 Port `hooks/bus-hook.py` + `Stop` `decision:"continue"` blocking wait to the cleanroom monitor/wait path; subagent/`listen=off` returns no waiter; document turn-end blocking semantics vs interactive `agy` `hold` (headless-only evidence).
 
 ## 7. L3 live interrupt + qualification/docs
 
-- [ ] 7.1 After the digest path is proven and owner policy/evidence allows, add urgent mid-turn steer/interrupt with the same framing, grant, revoke and evidence model.
+- [x] 7.1 After idle `digest` delivery is proven and owner policy/evidence allows, add L3 urgent mid-turn interrupt (`deliverAs: "steer"` on Pi and equivalent host seams) with the same canonical framing, `confirm`, grant, revoke and evidence model. Implemented behind explicit opt-in `AIRLOCK_DELIVERY_L3_HOSTS` (default empty, `cmd` hard-excluded): busy urgent emits `digest` with `interrupt: true`, and Pi routes `interrupt` mid-turn to `steer`; synthetic tests cover disabled hold vs enabled steer + confirm/no-auto-ACK.
 - [ ] 7.2 Per-host qualification: exact-version canary, owner opt-in, ticket-16/Linux smoke, standalone/managed and privacy evidence; default `hold`; do not weaken canary/content gates. Update `HOSTS.md`/`RELEASE.md` and separate evidence; refresh `SHA256SUMS`.

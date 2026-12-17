@@ -5,7 +5,9 @@ alongside the original Python implementation and its TS port. As shipped in
 the zip it only ran on Linux x86-64 with Node exactly `v24.22.3`. The goal of
 these tweaks: **the test suite runs on macOS and Linux** (Windows is
 unsupported in both standalone and managed modes; see limits below), with
-production behavior on the pinned Linux runtime unchanged.
+production behavior on the pinned Linux runtime unchanged. The runtime pin now
+explicitly allows Linux x86-64 Node `v24.22.3` and macOS arm64 Node `v24.23.0`;
+other runtimes still need the env opt-in.
 
 ## How to run the tests anywhere
 
@@ -30,7 +32,7 @@ gated on platform or on the env opt-in above.
 
 | Site | Before | Now |
 |---|---|---|
-| `bin/bus.ts` runtime pin | hard `linux && v24.22.3` | same check, bypassed only when `AIRLOCK_ALLOW_UNPINNED_RUNTIME=1`; default root via `realpath(tmpdir())` (macOS `/tmp` is a symlink) |
+| `bin/bus.ts` runtime pin | hard `linux && v24.22.3` | exact `linux && v24.22.3` or `darwin arm64 && v24.23.0`, plus `AIRLOCK_ALLOW_UNPINNED_RUNTIME=1`; default root via `realpath(tmpdir())` (macOS `/tmp` is a symlink) |
 | `src/common.ts` `owner()` | `/proc/<pid>/stat` + `/proc/sys/.../boot_id` | Linux unchanged; macOS: `/bin/ps -o state=,uid=,lstart=`; Windows: PowerShell `StartTime.Ticks`. Same hash-of-incarnation contract, still fail-closed (`unverified host`) |
 | `src/common.ts` `dirLock()` (new) | `/usr/bin/flock` on dir fd, inline in storage/skill-manager | Linux: identical flock-via-fd. macOS (Darwin): sibling `dir + ".lock"` opened with Darwin `O_EXLOCK` kernel lock (mode 0600), released only on close or process exit, never unlinked; 5s wait / 0s no-wait like `flock -w`. Other platforms: unsupported (`unsupported platform for dirLock`) |
 | `src/storage.ts` | flock spawn, linux statfs whitelist, uid/mode checks | lock via `dirLock()` (returns a release fn); statfs whitelist applies on Linux only; uid/mode checks skipped where the OS has no uid/mode bits (Windows) via `uidOk`/`modeOk` in `common.ts` |
