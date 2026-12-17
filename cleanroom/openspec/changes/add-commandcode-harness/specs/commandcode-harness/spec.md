@@ -69,3 +69,14 @@ The shared rollout gate SHALL own the Command Code profile, initially at `hold`.
 #### Scenario: Missing or mismatched activation evidence keeps the profile at hold
 - **WHEN** version or artifact evidence is missing or mismatched at activation or rebind, or the operator plans a host or Mod change
 - **THEN** normal native admission stays or returns to audited `hold` until the exact version and artifact are verified again; authorized CLI access and other hosts continue without mail loss
+
+### Requirement: Command Code delivery wake and model injection are phased and gated
+The v1 Command Code messaging adapter and Mod SHALL surface only status, manual inbox pull, explicit ACK and heartbeat, with no model injection, turn start or background watcher. Framed idle digest/inject via the `delivery-wake` Mod shim is a SEPARATE later phase requiring the connector/Mod, an owner-approved injection-policy amendment, and `command-code@1.98.0` canary evidence; until then cmd is notify/badge plus explicit pull, and headless/ACP/content/Follow stay non-goals.
+
+#### Scenario: No wake or model injection in the messaging slice
+- **WHEN** mail arrives for a cmd session with only the v1 messaging adapter/Mod heartbeat active and no approved delivery-wake injection phase
+- **THEN** no background watcher pulls or injects mail, no model turn is started, and the operator sees at most a local notification/badge until the inbox is explicitly opened
+
+#### Scenario: Future digest inject stays gated
+- **WHEN** a delivery-wake Mod shim proposes idle digest injection before owner policy approval or the 1.98.0 Mod canary/evidence is complete
+- **THEN** injection is refused and cmd stays on notify/badge plus explicit pull; the generic delivery stream grants no content, Follow, transcript, send-authority or automatic ACK
