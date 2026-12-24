@@ -36,7 +36,7 @@ fba13761147d6dd059249d1f4e02b650af98848e5ffaf5c269811c98941b3fed  ./bin/extensio
 3b8b85247d316ce56f69849f1dd4c2016de2df65448ce63492a337e70fe71fe5  ./bin/skill-manager.ts
 231dc15b922f654db848f01dd279aafa6f8845a18655b0c66e11e4a85bd5eef2  ./connectors/agy/index.ts
 18c63afe2fd0e5816742005c8431801ec0a704bf378edaeae9f52cb1aec0a30e  ./connectors/claude/index.ts
-2038452f9b8b567f8fb250678fdd4797086dbd87ac815a14d8804a3d3cb2abe9  ./connectors/cmd/index.ts
+5f68266d4b8f6ee32caee391850ca7be03d80c6520b6dae9d5259e9293291949  ./connectors/cmd/index.ts
 69b30e82a99152f6e24cd23d57b6d826ab9183d86c9f77995508392d01b0fb20  ./connectors/freehand/index.ts
 4245bc7cdc826da9bc6f5ffd87ce46e14e47652c36ba13d5fd6391f9cf483c10  ./connectors/opencode/index.ts
 41c6d0c615ca93997e46030f2c47510150e1ad843ae9a7e171cb3041b50f5619  ./connectors/pi/index.ts
@@ -273,7 +273,7 @@ f6e42f6410edfd1f4d3eb583072fb9d5a3b7c27dde6ef82dd36fada05b194396  ./tests/freeha
 7d98f055ee7a6fa3e6f4676dad87e3c7f6917c3824a54e60bdf43303e7f37080  ./tests/generation.test.ts
 6dc1e023a72ec616d19da97c951fed77b52f93c1ec8af712d20a8d2d2dd25812  ./tests/harness-extensions.test.ts
 46bc5c21d4c68aa1e422ab0c8eff330dbceed01aec1b5e8889a643e1d63b43c5  ./tests/heartbeat.test.ts
-0617291ef4081c3e4c04814c00608b3d0e487cd294731a72128314f4b75b4bd2  ./tests/host-shims.test.ts
+8b95ae335bd65b76e3daaa3420c969bda07c637fbd3de42c4d68a61cc5d61c8e  ./tests/host-shims.test.ts
 cc79295bb2c6fbebc67b688f13e63201863447d363ac00372de589115844c83c  ./tests/host.test.ts
 f66ae67ba5f87c1843d1b732b2b1f48bd788002504cf828ebe1b3b94a3275872  ./tests/identity.test.ts
 79be2e0ce2d52522d73e7949fb27c5c978e01d0eef1cd97a355618ccee396bf8  ./tests/kernel-only-inventory.test.ts

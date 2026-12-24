@@ -20,7 +20,8 @@
 ## 4. cmd / Mod shim
 
 - [x] 4.1 v1.5 notify-only: Mod spawns `extensions.ts monitor --mode wake` (metadata-only `wake` frames, zero body reads, zero model turns); renders local notification/badge and relies on explicit `inbox`/`ack`/`heartbeat` (existing 4-op ceiling).
-- [ ] 4.2 v2 `digest` inject for cmd only after the in-process Mod, `command-code@1.98.0` native-id/ancestry/reload canary, owner injection-policy amendment (see `add-commandcode-harness`), and hold/evidence; no headless/ACP/content/Follow.
+- [x] 4.2a cmd v2 digest **shim client + owner amendment** (2026-12-24): owner injection-policy amendment granted; `connectors/cmd` implements `mode:"digest"` framed idle/turn-end injection (`sendUserMessage`/`prompt.submit`), `busy`/`confirm`, lease/reload teardown, wake default, and a fake-client unit test; OpenSpec `add-commandcode-harness` amendment recorded. Synthetic client only — the managed runtime gate stays fail-closed (4.2b).
+- [ ] 4.2b cmd managed runtime activation: remove the `AIRLOCK_DELIVERY_DIGEST_HOSTS`/`extensions.ts` cmd digest refusal and promote only after the in-process flat `mod.js` + `command-code@1.98.0` native-id/ancestry/reload canary, standalone/Linux/privacy + zero-model-run evidence, and explicit owner hold-to-canary promotion; no headless/ACP/content/Follow; L3 stays cmd-excluded.
 
 ## 5. claude + opencode shims
 
