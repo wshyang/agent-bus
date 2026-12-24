@@ -229,6 +229,43 @@ export function detect_identity(
         }
     }
 
+    // Generic Command Code / `cmd` harness: Command Code does not export a
+    // harness-native *_SESSION_ID to its tool shells (the SessionStart hook
+    // learns the id from its JSON payload / COMMANDCODE_SESSION_ID, see
+    // adapters/cmd/hooks/cmd-hook.py). A plain agent shell only carries the
+    // per-conversation scratchpad path, e.g.
+    // /private/tmp/commandcode-<uid>/<session-uuid>/scratchpad. Recover the
+    // registered `cmd:<uuid>` identity. This is the lowest-precedence agent
+    // identity (explicit --session, AGENT_BUS_SESSION_ID and the four harness
+    // env vars all win) but it resolves before the human fallback: a Command
+    // Code tool shell is an attested agent tree (owner pid matches the cmd
+    // registration), not the bare operator terminal. It only selects the id;
+    // pid+start/ancestry attestation is unchanged.
+    if (!(harness && validate_harness(harness) !== "cmd")) {
+        let ccNative = (process.env["COMMANDCODE_SESSION_ID"] ?? "").trim().replace(/^cmd:/, "");
+        if (!ccNative) {
+            const scratch = (process.env["COMMANDCODE_SCRATCHPAD"] ?? "").trim();
+            if (scratch) {
+                const parts = scratch.split(/[\\/]+/).filter((p): boolean => p.length > 0);
+                const tail = (parts[parts.length - 1] ?? "").toLowerCase();
+                let cand =
+                    tail === "scratchpad" && parts.length >= 2 ? (parts[parts.length - 2] ?? "") : "";
+                if (!cand) {
+                    const m =
+                        /([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/.exec(
+                            scratch,
+                        );
+                    cand = m === null ? "" : (m[1] ?? "");
+                }
+                ccNative = cand.trim();
+            }
+        }
+        if (ccNative) {
+            const n = validate_native_id(ccNative);
+            return [`cmd:${n}`, "cmd", n];
+        }
+    }
+
     if (allowHumanFallback && !harness) {
         const user = _human_username();
         return [`human:${user}`, "human", user];
@@ -237,7 +274,8 @@ export function detect_identity(
     throw new Error(
         "Could not auto-detect harness session id. Set PI_SESSION_ID / " +
             "CLAUDE_CODE_SESSION_ID / ANTIGRAVITY_CONVERSATION_ID / OPENCODE_SESSION_ID / " +
-            "AGENT_BUS_SESSION_ID, or pass --session <harness>:<native_id>.",
+            "COMMANDCODE_SESSION_ID / AGENT_BUS_SESSION_ID, or pass --session <harness>:<native_id> " +
+            "(Command Code/cmd: the hook registers cmd:<id>; COMMANDCODE_SCRATCHPAD is auto-parsed).",
     );
 }
 
