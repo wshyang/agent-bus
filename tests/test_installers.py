@@ -5,8 +5,10 @@ Runs against a temp HOME, a temp bus dir, and fake harness CLIs that only log th
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -220,6 +222,123 @@ class InstallerTest(unittest.TestCase):
         proc = self.run_script("adapters/claude/install.sh")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("runtime missing", proc.stderr)
+
+    def test_agy_install_merges_sandbox_allowlist_idempotently_and_uninstall_cleans_only_managed(self) -> None:
+        self.fake_cli("agy")
+        settings = self.home / ".gemini/antigravity-cli/settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(
+            json.dumps(
+                {
+                    "toolPermission": "proceed-in-sandbox",
+                    "permissions": {
+                        "allow": ["command(git)"],
+                        "deny": ["write_file(/home/user/.ssh)"],
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        settings.chmod(0o600)
+
+        bus_dir = Path(self.env["AGENT_BUS_DIR"])
+        raw_root = os.path.abspath(str(bus_dir))
+        real_root = os.path.realpath(raw_root)
+        expected_rules = (
+            [f"write_file({raw_root})"]
+            if real_root == raw_root
+            else [f"write_file({real_root})", f"write_file({raw_root})"]
+        )
+
+        first = self.run_script("install.sh", "--harnesses", "agy")
+        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
+        self.assertIn("agy server restart", first.stdout)
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual(data["toolPermission"], "proceed-in-sandbox")
+        self.assertEqual(data["permissions"]["allow"], ["command(git)", *expected_rules])
+        self.assertEqual(data["permissions"]["deny"], ["write_file(/home/user/.ssh)"])
+        self.assertEqual(stat.S_IMODE(settings.lstat().st_mode), 0o600)
+        backups = list(settings.parent.glob("settings.json.bak.agent-bus-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(stat.S_IMODE(backups[0].lstat().st_mode), 0o600)
+
+        # Second run is a clean idempotent no-op (no duplicate entries, no second backup).
+        second = self.run_script("install.sh", "--harnesses", "agy")
+        self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
+        self.assertIn("already up to date", second.stdout)
+        data2 = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual(data2["permissions"]["allow"], ["command(git)", *expected_rules])
+        self.assertEqual(len(list(settings.parent.glob("settings.json.bak.agent-bus-*"))), 1)
+
+        # Uninstall removes only agent-bus rules and leaves all user keys/rules intact.
+        un = self.run_script("adapters/agy/uninstall.sh")
+        self.assertEqual(un.returncode, 0, un.stderr + un.stdout)
+        data3 = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual(data3["toolPermission"], "proceed-in-sandbox")
+        self.assertEqual(data3["permissions"]["allow"], ["command(git)"])
+        self.assertEqual(data3["permissions"]["deny"], ["write_file(/home/user/.ssh)"])
+        self.assertEqual(stat.S_IMODE(settings.lstat().st_mode), 0o600)
+
+        # Repeating uninstall is a safe no-op.
+        un2 = self.run_script("adapters/agy/uninstall.sh")
+        self.assertEqual(un2.returncode, 0, un2.stderr + un2.stdout)
+
+    def test_agy_install_opt_out_invalid_json_and_deny_conflict_warning(self) -> None:
+        self.fake_cli("agy")
+        settings = self.home / ".gemini/antigravity-cli/settings.json"
+
+        # Opt-out leaves settings.json untouched.
+        self.env["AGENT_BUS_AGY_TOUCH_SETTINGS"] = "0"
+        proc = self.run_script("install.sh", "--harnesses", "agy")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertFalse(settings.exists())
+        del self.env["AGENT_BUS_AGY_TOUCH_SETTINGS"]
+
+        # Invalid/JSONC settings warns with manual snippet and leaves file intact.
+        settings.parent.mkdir(parents=True)
+        bad_text = "// comment\n{\n  \"permissions\": {}\n}\n"
+        settings.write_text(bad_text, encoding="utf-8")
+        proc = self.run_script("install.sh", "--harnesses", "agy")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("invalid or non-strict JSON", proc.stderr)
+        self.assertIn("write_file(", proc.stderr)
+        self.assertEqual(settings.read_text(encoding="utf-8"), bad_text)
+        self.assertTrue((self.home / ".gemini/config/plugins/agent-bus/hooks.json").is_file())
+
+        # Conflicting permissions.deny prints warning without removing user's deny rule.
+        deny_parent = os.path.dirname(os.path.abspath(self.env["AGENT_BUS_DIR"]))
+        deny_rule = f"write_file({deny_parent})"
+        settings.write_text(
+            json.dumps({"permissions": {"deny": [deny_rule]}}) + "\n",
+            encoding="utf-8",
+        )
+        proc = self.run_script("install.sh", "--harnesses", "agy")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("overrides sandbox allowlist", proc.stderr)
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual(data["permissions"]["deny"], [deny_rule])
+
+    def test_agy_install_and_uninstall_reject_symlinked_settings(self) -> None:
+        self.fake_cli("agy")
+        # First stage runtime once with opt-out so adapters/agy/install.sh can be invoked directly.
+        self.env["AGENT_BUS_AGY_TOUCH_SETTINGS"] = "0"
+        self.assertEqual(self.run_script("install.sh", "--harnesses", "agy").returncode, 0)
+        del self.env["AGENT_BUS_AGY_TOUCH_SETTINGS"]
+
+        outside = self.home.parent / "outside-agy-settings.json"
+        outside.write_text('{"keep": true}\n', encoding="utf-8")
+        settings_dir = self.home / ".gemini/antigravity-cli"
+        settings_dir.mkdir(parents=True)
+        link = settings_dir / "settings.json"
+        link.symlink_to(outside)
+
+        for script in ("adapters/agy/install.sh", "adapters/agy/uninstall.sh"):
+            proc = self.run_script(script)
+            self.assertNotEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            self.assertIn("symlink", proc.stderr)
+            self.assertEqual(outside.read_text(encoding="utf-8"), '{"keep": true}\n')
 
 
 if __name__ == "__main__":
