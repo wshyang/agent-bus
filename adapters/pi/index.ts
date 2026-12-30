@@ -601,8 +601,11 @@ export default function (pi: ExtensionAPI) {
 		process.env.AGENT_BUS_SESSION_ID = sessionId;
 		process.env.AGENT_BUS_OWNER_PID = String(process.pid);
 
+		const envParent = (process.env.AGENT_BUS_PARENT_SESSION ?? "").trim();
 		const isSubagent =
-			/^(1|true|yes)$/i.test(process.env.AGENT_BUS_SUBAGENT ?? "") || !ctx.hasUI;
+			/^(1|true|yes|on)$/i.test(process.env.AGENT_BUS_SUBAGENT ?? "") ||
+			Boolean(envParent) ||
+			!ctx.hasUI;
 		const explicitListen = (process.env.AGENT_BUS_LISTEN ?? "").trim().toLowerCase();
 		listenMode =
 			explicitListen === "off" || explicitListen === "normal" || explicitListen === "all"
@@ -631,7 +634,6 @@ export default function (pi: ExtensionAPI) {
 			"--pid",
 			String(process.pid),
 		];
-		const envParent = (process.env.AGENT_BUS_PARENT_SESSION ?? "").trim();
 		if (envParent) regArgs.push("--parent", envParent);
 		const envAlias = (process.env.AGENT_BUS_ALIAS ?? "").trim();
 		if (envAlias) regArgs.push("--alias", envAlias);

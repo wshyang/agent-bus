@@ -11,6 +11,80 @@ import sys
 from pathlib import Path
 
 _SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9._:\/-]{1,128}$")
+_ALLOWED_LISTEN = frozenset({"off", "normal", "all"})
+_ALLOWED_MODES = frozenset({"peer", "orchestrator", "subagent-host"})
+_SUBAGENT_PAYLOAD_KEYS = (
+    "is_subagent",
+    "isSubagent",
+    "subagent",
+    "parent_session_id",
+    "parentSessionId",
+    "parentConversationId",
+    "agent_id",
+    "agentId",
+    "agent_type",
+    "agentType",
+    "subagent_type",
+    "subagentType",
+)
+_PARENT_PAYLOAD_KEYS = ("parent_session_id", "parentSessionId", "parentConversationId")
+
+
+def _parent_session_id(payload: dict) -> str | None:
+    env_parent = os.environ.get("AGENT_BUS_PARENT_SESSION", "").strip()
+    if env_parent:
+        return env_parent
+    for key in _PARENT_PAYLOAD_KEYS:
+        val = str(payload.get(key) or "").strip()
+        if val:
+            return val if ":" in val else f"claude:{val}"
+    return None
+
+
+def _is_subagent(payload: dict) -> bool:
+    if os.environ.get("AGENT_BUS_SUBAGENT", "").strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    if os.environ.get("AGENT_BUS_PARENT_SESSION", "").strip():
+        return True
+    return any(payload.get(key) for key in _SUBAGENT_PAYLOAD_KEYS)
+
+
+def _register_args(
+    session_id: str,
+    cwd: str,
+    payload: dict,
+    is_subagent: bool,
+    parent_session_id: str | None,
+) -> list[str]:
+    args = ["--session", session_id, "--json", "register", "--cwd", cwd]
+    env_listen = os.environ.get("AGENT_BUS_LISTEN", "").strip().lower()
+    if env_listen in _ALLOWED_LISTEN:
+        args.extend(["--listen", env_listen])
+    elif is_subagent:
+        args.extend(["--listen", "off"])
+    env_role = os.environ.get("AGENT_BUS_ROLE", "").strip()
+    if env_role:
+        args.extend(["--role", env_role])
+    elif is_subagent:
+        args.extend(["--role", "subagent"])
+    env_mode = os.environ.get("AGENT_BUS_MODE", "").strip().lower()
+    if env_mode in _ALLOWED_MODES:
+        args.extend(["--mode", env_mode])
+    if parent_session_id:
+        args.extend(["--parent", parent_session_id])
+    env_alias = os.environ.get("AGENT_BUS_ALIAS", "").strip()
+    if env_alias:
+        args.extend(["--alias", env_alias])
+    hook_model = payload.get("model")
+    env_model = (os.environ.get("AGENT_BUS_MODEL") or "").strip()
+    chosen_model = ""
+    if isinstance(hook_model, str) and _SAFE_MODEL_RE.match(hook_model.strip()):
+        chosen_model = hook_model.strip()
+    elif _SAFE_MODEL_RE.match(env_model):
+        chosen_model = env_model
+    if chosen_model:
+        args.extend(["--model", chosen_model])
+    return args
 
 
 def _bus_bin() -> str:
@@ -80,20 +154,14 @@ def main() -> int:
 
     session_id = f"claude:{raw_sid}"
     cwd = str(payload.get("cwd") or os.getcwd())
+    is_subagent = _is_subagent(payload)
+    parent_session_id = _parent_session_id(payload)
 
     if event == "session_start":
-        reg_args = ["--session", session_id, "--json", "register", "--cwd", cwd]
-        _hook_model = payload.get("model")
-        _env_model = (os.environ.get("AGENT_BUS_MODEL") or "").strip()
-        _chosen_model = ""
-        if isinstance(_hook_model, str) and _SAFE_MODEL_RE.match(_hook_model.strip()):
-            _chosen_model = _hook_model.strip()
-        elif _SAFE_MODEL_RE.match(_env_model):
-            _chosen_model = _env_model
-        if _chosen_model:
-            reg_args += ["--model", _chosen_model]
-        raw = _run_bus(reg_args)
-        _write_owner_pointer(raw, session_id)
+        raw = _run_bus(_register_args(session_id, cwd, payload, is_subagent, parent_session_id))
+        # Subagents share the host process; never let them steal the parent's monitor pointer.
+        if not is_subagent:
+            _write_owner_pointer(raw, session_id)
         print("{}")
         return 0
 
@@ -104,20 +172,21 @@ def main() -> int:
         return 0
 
     if event == "stop":
-        if payload.get("stop_hook_active"):
+        if payload.get("stop_hook_active") or is_subagent:
             print("{}")
             return 0
         _run_bus(["--session", session_id, "heartbeat", "--status", "idle"])
         raw_who = _run_bus(["--session", session_id, "--json", "whoami"])
         listen_mode = "off"
+        role = "peer"
         if raw_who:
             try:
-                listen_mode = str(
-                    (json.loads(raw_who).get("session") or {}).get("listen_mode") or "off"
-                )
+                sess = json.loads(raw_who).get("session") or {}
+                listen_mode = str(sess.get("listen_mode") or "off")
+                role = str(sess.get("role") or "peer")
             except ValueError:
                 pass
-        if listen_mode == "off":
+        if listen_mode == "off" or role == "subagent":
             print("{}")
             return 0
         raw_inbox = _run_bus(

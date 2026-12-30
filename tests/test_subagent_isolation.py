@@ -14,6 +14,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
 AGY_HOOK = REPO_ROOT / "adapters" / "agy" / "hooks" / "bus-hook.py"
+CLAUDE_HOOK = REPO_ROOT / "adapters" / "claude" / "hooks" / "session-hook.py"
+OPENCODE_V1 = REPO_ROOT / "adapters" / "opencode" / "index.js"
 PI_ADAPTER = REPO_ROOT / "adapters" / "pi" / "index.ts"
 
 if str(SRC_DIR) not in sys.path:
@@ -85,6 +87,7 @@ class SubagentIsolationTests(unittest.TestCase):
         )
         for key in (
             "AGENT_BUS_SESSION_ID",
+            "AGENT_BUS_PARENT_SESSION",
             "AGENT_BUS_SUBAGENT",
             "AGENT_BUS_LISTEN",
             "AGENT_BUS_ROLE",
@@ -92,6 +95,7 @@ class SubagentIsolationTests(unittest.TestCase):
             "AGENT_BUS_ALIAS",
             "AGENT_BUS_BRIDGE",
             "AGENT_BUS_AGY_AUTO_WAIT",
+            "AGENT_BUS_AGY_BRAIN_DIR",
         ):
             self.base_env.pop(key, None)
         self.driver = base / "pi_driver.mjs"
@@ -334,6 +338,170 @@ class SubagentIsolationTests(unittest.TestCase):
         )
         row4 = self._row("pi:piuissub")
         self.assertEqual((row4["role"], row4["listen_mode"]), ("subagent", "off"))
+
+        self._run_pi_adapter(
+            has_ui=True,
+            native_id="pichild1",
+            extra_env={"AGENT_BUS_PARENT_SESSION": "pi:piui1"},
+        )
+        row5 = self._row("pi:pichild1")
+        self.assertEqual((row5["role"], row5["listen_mode"]), ("subagent", "off"))
+        self.assertEqual(row5["parent_session_id"], "pi:piui1")
+
+    def test_agy_detects_subagent_from_brain_descriptor_without_false_positives(self) -> None:
+        brain = Path(self.tmp.name) / "agy-brain"
+        parent_id = "parent-conv-1"
+        child_id = "child-conv-1"
+        sibling_id = "sibling-conv-2"
+        sub_dir = brain / parent_id / ".system_generated" / "subagents"
+        sub_dir.mkdir(parents=True)
+        (sub_dir / f"{child_id}.json").write_text(
+            json.dumps({"conversationId": child_id}), encoding="utf-8"
+        )
+        (brain / child_id / ".system_generated" / "logs").mkdir(parents=True)
+        (brain / sibling_id).mkdir(parents=True)
+
+        # Child has NO isSubagent field in payload — detected solely from brain/<parent>/.system_generated/subagents/.
+        out = self._run_agy_hook(
+            {
+                "hookEventName": "SessionStart",
+                "conversationId": child_id,
+                "artifactDirectoryPath": str(brain / child_id),
+                "cwd": str(self.root),
+            }
+        )
+        self.assertEqual(out, {})
+        row = self._row(f"agy:{child_id}")
+        self.assertIsNotNone(row)
+        self.assertEqual((row["role"], row["listen_mode"]), ("subagent", "off"))
+        self.assertEqual(row["parent_session_id"], f"agy:{parent_id}")
+
+        # Stop never prompts `agent-bus wait` even when resolved via transcriptPath alone.
+        out_stop = self._run_agy_hook(
+            {
+                "hookEventName": "Stop",
+                "conversationId": child_id,
+                "transcriptPath": str(brain / child_id / ".system_generated" / "logs" / "transcript.jsonl"),
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+                "cwd": str(self.root),
+            }
+        )
+        self.assertEqual(out_stop, {})
+
+        # Independent top-level conversation in the same brain root stays peer/normal.
+        self._run_agy_hook(
+            {
+                "hookEventName": "SessionStart",
+                "conversationId": sibling_id,
+                "artifactDirectoryPath": str(brain / sibling_id),
+                "cwd": str(self.root),
+            }
+        )
+        sib = self._row(f"agy:{sibling_id}")
+        self.assertEqual((sib["role"], sib["listen_mode"]), ("peer", "normal"))
+        self.assertIsNone(sib["parent_session_id"])
+
+    def _run_hook(
+        self, script: Path, args: list[str], payload: dict[str, object], extra_env: dict[str, str] | None = None
+    ) -> dict[str, object]:
+        env = dict(self.base_env)
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.run(
+            [sys.executable, str(script), *args],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_claude_subagent_registers_silent_preserves_parent_pointer_and_escapes_stop(self) -> None:
+        # Parent registers first and writes owners/claude-<pid>.
+        self._run_hook(
+            CLAUDE_HOOK,
+            ["session_start"],
+            {"session_id": "claude-main", "cwd": str(self.root)},
+        )
+        owners = list((self.root / "owners").glob("claude-*"))
+        self.assertEqual(len(owners), 1)
+        self.assertEqual(owners[0].read_text(encoding="utf-8").strip(), "claude:claude-main")
+
+        # Subagent carries agent_type / parent_session_id: must register subagent/off and NOT steal owner pointer.
+        self._run_hook(
+            CLAUDE_HOOK,
+            ["session_start"],
+            {
+                "session_id": "claude-sub-1",
+                "parent_session_id": "claude-main",
+                "agent_type": "Explore",
+                "cwd": str(self.root),
+            },
+        )
+        sub_row = self._row("claude:claude-sub-1")
+        self.assertIsNotNone(sub_row)
+        self.assertEqual((sub_row["role"], sub_row["listen_mode"]), ("subagent", "off"))
+        self.assertEqual(sub_row["parent_session_id"], "claude:claude-main")
+        self.assertEqual(owners[0].read_text(encoding="utf-8").strip(), "claude:claude-main")
+
+        # Even if urgent mail is queued and listen flipped on, Stop stays silent for role=subagent.
+        set_listen_mode(self.conn, session_id="claude:claude-sub-1", listen_mode="normal")
+        send_message(
+            self.conn,
+            from_session="claude:claude-main",
+            to_target="claude:claude-sub-1",
+            kind="blocker",
+            priority="urgent",
+            subject="Urgent ping",
+            body="Do not trap subagent",
+            project=sub_row["project"],
+            allow_offline=True,
+            root=self.root,
+        )
+        out_stop = self._run_hook(
+            CLAUDE_HOOK,
+            ["stop"],
+            {"session_id": "claude-sub-1", "cwd": str(self.root)},
+        )
+        self.assertEqual(out_stop, {})
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_opencode_isolates_subagents_and_ignores_child_events(self) -> None:
+        v1_driver = Path(self.tmp.name) / "oc_v1_driver.mjs"
+        v1_driver.write_text(
+            """
+import { pathToFileURL } from "node:url";
+const mod = await import(pathToFileURL(process.argv[2]).href);
+let prompts = 0;
+const hooks = await mod.AgentBusPlugin({
+  client: { session: { promptAsync: async () => { prompts += 1; } } },
+  directory: process.argv[3],
+});
+// Child event (non-session.*) must be ignored and never bind.
+await hooks.event({ event: { type: "message.updated", properties: { sessionID: "oc-child", parentID: "oc-parent" } } });
+await hooks.event({ event: { type: "session.created", properties: { info: { id: "oc-main" } } } });
+console.log(JSON.stringify({ prompts }));
+process.exit(0);
+""",
+            encoding="utf-8",
+        )
+        env = dict(self.base_env)
+        env["AGENT_BUS_SUBAGENT"] = "1"
+        env["AGENT_BUS_PARENT_SESSION"] = "opencode:oc-root"
+        proc = subprocess.run(
+            ["node", str(v1_driver), str(OPENCODE_V1), str(self.root)],
+            capture_output=True, text=True, env=env, timeout=30, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIsNone(self._row("opencode:oc-child"))
+        row = self._row("opencode:oc-main")
+        self.assertIsNotNone(row)
+        self.assertEqual((row["role"], row["listen_mode"]), ("subagent", "off"))
+        self.assertEqual(row["parent_session_id"], "opencode:oc-root")
 
 
 if __name__ == "__main__":

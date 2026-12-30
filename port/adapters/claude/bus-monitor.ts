@@ -203,15 +203,19 @@ export function _parent_alive(ppid: number): boolean {
     }
 }
 
-export function _session_state(session_id: string): [string, string] {
+export function _session_state(session_id: string): [string, string, string] {
     const raw = _run_bus(["--session", session_id, "--json", "whoami"]);
-    if (!raw) return ["off", "peer"];
+    if (!raw) return ["off", "peer", "peer"];
     const parsed = _parse_record(raw);
-    if (parsed === null) return ["off", "peer"];
+    if (parsed === null) return ["off", "peer", "peer"];
     const sess: unknown = parsed["session"];
-    if (!_truthy(sess)) return ["off", "peer"];
-    if (!_is_record(sess)) return ["off", "peer"];
-    return [_or_str(sess["listen_mode"], "off"), _or_str(sess["mode"], "peer")];
+    if (!_truthy(sess)) return ["off", "peer", "peer"];
+    if (!_is_record(sess)) return ["off", "peer", "peer"];
+    return [
+        _or_str(sess["listen_mode"], "off"),
+        _or_str(sess["mode"], "peer"),
+        _or_str(sess["role"], "peer"),
+    ];
 }
 
 export async function main(): Promise<number> {
@@ -282,11 +286,8 @@ export async function main(): Promise<number> {
         const q_wakes = pending_queues;
         pending_queues = [];
 
-        const [listen_mode, mode] = _session_state(session_id);
-        if (listen_mode === "off" && !(urgent && mode === "subagent-host")) {
-            return;
-        }
-        if (listen_mode === "off") {
+        const [listen_mode, mode, role] = _session_state(session_id);
+        if (role === "subagent" || listen_mode === "off") {
             return;
         }
 

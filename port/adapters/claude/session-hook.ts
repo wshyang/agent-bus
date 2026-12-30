@@ -15,6 +15,78 @@ import { pathToFileURL } from "node:url";
 
 type Dict = Record<string, unknown>;
 
+const _ALLOWED_LISTEN: ReadonlySet<string> = new Set(["off", "normal", "all"]);
+const _ALLOWED_MODES: ReadonlySet<string> = new Set(["peer", "orchestrator", "subagent-host"]);
+const _SUBAGENT_PAYLOAD_KEYS = [
+    "is_subagent",
+    "isSubagent",
+    "subagent",
+    "parent_session_id",
+    "parentSessionId",
+    "parentConversationId",
+    "agent_id",
+    "agentId",
+    "agent_type",
+    "agentType",
+    "subagent_type",
+    "subagentType",
+] as const;
+const _PARENT_PAYLOAD_KEYS = [
+    "parent_session_id",
+    "parentSessionId",
+    "parentConversationId",
+] as const;
+
+export function _parent_session_id(payload: Dict): string | null {
+    const env_parent = (process.env["AGENT_BUS_PARENT_SESSION"] ?? "").trim();
+    if (env_parent) return env_parent;
+    for (const key of _PARENT_PAYLOAD_KEYS) {
+        const val = _or_str(payload[key], "").trim();
+        if (val) return val.includes(":") ? val : `claude:${val}`;
+    }
+    return null;
+}
+
+export function _is_subagent(payload: Dict): boolean {
+    const flag = (process.env["AGENT_BUS_SUBAGENT"] ?? "").trim().toLowerCase();
+    if (flag === "1" || flag === "true" || flag === "yes" || flag === "on") return true;
+    if ((process.env["AGENT_BUS_PARENT_SESSION"] ?? "").trim()) return true;
+    return _SUBAGENT_PAYLOAD_KEYS.some((key) => _truthy(payload[key]));
+}
+
+function _register_args(
+    session_id: string,
+    cwd: string,
+    is_subagent: boolean,
+    parent_session_id: string | null,
+): string[] {
+    const args = ["--session", session_id, "--json", "register", "--cwd", cwd];
+    const env_listen = (process.env["AGENT_BUS_LISTEN"] ?? "").trim().toLowerCase();
+    if (_ALLOWED_LISTEN.has(env_listen)) {
+        args.push("--listen", env_listen);
+    } else if (is_subagent) {
+        args.push("--listen", "off");
+    }
+    const env_role = (process.env["AGENT_BUS_ROLE"] ?? "").trim();
+    if (env_role) {
+        args.push("--role", env_role);
+    } else if (is_subagent) {
+        args.push("--role", "subagent");
+    }
+    const env_mode = (process.env["AGENT_BUS_MODE"] ?? "").trim().toLowerCase();
+    if (_ALLOWED_MODES.has(env_mode)) {
+        args.push("--mode", env_mode);
+    }
+    if (parent_session_id) {
+        args.push("--parent", parent_session_id);
+    }
+    const env_alias = (process.env["AGENT_BUS_ALIAS"] ?? "").trim();
+    if (env_alias) args.push("--alias", env_alias);
+    const env_model = (process.env["AGENT_BUS_MODEL"] ?? "").trim();
+    if (env_model) args.push("--model", env_model);
+    return args;
+}
+
 function _expanduser(p: string): string {
     // shortcut: "~user" long form is left unexpanded (Node stdlib has no pwd
     // lookup); "~" and "~/..." are covered. Upgrade if a caller passes ~user.
@@ -146,10 +218,14 @@ export function main(): number {
 
     const session_id = `claude:${raw_sid}`;
     const cwd = _or_str(payload["cwd"], process.cwd());
+    const is_subagent = _is_subagent(payload);
+    const parent_session_id = _parent_session_id(payload);
 
     if (event === "session_start") {
-        const raw = _run_bus(["--session", session_id, "--json", "register", "--cwd", cwd]);
-        _write_owner_pointer(raw, session_id);
+        const raw = _run_bus(_register_args(session_id, cwd, is_subagent, parent_session_id));
+        if (!is_subagent) {
+            _write_owner_pointer(raw, session_id);
+        }
         process.stdout.write("{}\n");
         return 0;
     }
@@ -162,21 +238,23 @@ export function main(): number {
     }
 
     if (event === "stop") {
-        if (_truthy(payload["stop_hook_active"])) {
+        if (_truthy(payload["stop_hook_active"]) || is_subagent) {
             process.stdout.write("{}\n");
             return 0;
         }
         _run_bus(["--session", session_id, "heartbeat", "--status", "idle"]);
         const raw_who = _run_bus(["--session", session_id, "--json", "whoami"]);
         let listen_mode = "off";
+        let role = "peer";
         if (raw_who) {
             const parsed = _parse_record(raw_who);
             const sess: unknown = parsed === null ? undefined : parsed["session"];
             if (_is_record(sess)) {
                 listen_mode = _or_str(sess["listen_mode"], "off");
+                role = _or_str(sess["role"], "peer");
             }
         }
-        if (listen_mode === "off") {
+        if (listen_mode === "off" || role === "subagent") {
             process.stdout.write("{}\n");
             return 0;
         }

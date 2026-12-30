@@ -102,15 +102,19 @@ def _parent_alive(ppid: int) -> bool:
         return True
 
 
-def _session_state(session_id: str) -> tuple[str, str]:
+def _session_state(session_id: str) -> tuple[str, str, str]:
     raw = _run_bus(["--session", session_id, "--json", "whoami"])
     if not raw:
-        return "off", "peer"
+        return "off", "peer", "peer"
     try:
         sess = json.loads(raw).get("session") or {}
-        return str(sess.get("listen_mode") or "off"), str(sess.get("mode") or "peer")
+        return (
+            str(sess.get("listen_mode") or "off"),
+            str(sess.get("mode") or "peer"),
+            str(sess.get("role") or "peer"),
+        )
     except ValueError:
-        return "off", "peer"
+        return "off", "peer", "peer"
 
 
 def main() -> int:
@@ -172,10 +176,8 @@ def main() -> int:
         q_wakes = pending_queues
         pending_queues = []
 
-        listen_mode, mode = _session_state(session_id)
-        if listen_mode == "off" and not (urgent and mode == "subagent-host"):
-            return
-        if listen_mode == "off":
+        listen_mode, mode, role = _session_state(session_id)
+        if role == "subagent" or listen_mode == "off":
             return
 
         raw = _run_bus(["--session", session_id, "--json", "inbox", "--unread-only", "--auto-ack-info"])

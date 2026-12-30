@@ -31,13 +31,36 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const _ALLOWED_LISTEN: ReadonlySet<string> = new Set(["off", "normal", "all"]);
 export const _ALLOWED_MODES: ReadonlySet<string> = new Set(["peer", "orchestrator", "subagent-host"]);
+const _SAFE_CONV_ID_RE = /^[A-Za-z0-9._-]+$/;
+const _SUBAGENT_PAYLOAD_KEYS = [
+    "isSubagent",
+    "is_subagent",
+    "parentConversationId",
+    "parent_conversation_id",
+    "parentSessionId",
+    "parent_session_id",
+    "subagent",
+    "subagentDescriptor",
+    "agent_id",
+    "agentId",
+    "agent_type",
+    "agentType",
+    "subagent_type",
+    "subagentType",
+] as const;
+const _PARENT_PAYLOAD_KEYS = [
+    "parentConversationId",
+    "parent_conversation_id",
+    "parentSessionId",
+    "parent_session_id",
+] as const;
 
 type Rec = Record<string, unknown>;
 
@@ -158,19 +181,112 @@ export function _run_bus(args: readonly string[]): string | null {
     }
 }
 
-export function _is_subagent(payload: Rec): boolean {
-    const env_flag = _env("AGENT_BUS_SUBAGENT").trim().toLowerCase();
-    if (env_flag === "1" || env_flag === "true" || env_flag === "yes") {
-        return true;
-    }
-    return (
-        _truthy(payload["isSubagent"]) ||
-        _truthy(payload["parentConversationId"]) ||
-        _truthy(payload["subagent"])
-    );
+function _expand_home(raw: string): string {
+    if (raw === "~") return homedir();
+    if (raw.startsWith("~/")) return join(homedir(), raw.slice(2));
+    return raw;
 }
 
-export function _register_args(session_id: string, cwd: string, is_subagent: boolean = false): string[] {
+function _is_dir(p: string): boolean {
+    try {
+        return statSync(p).isDirectory();
+    } catch {
+        return false;
+    }
+}
+
+function _is_file(p: string): boolean {
+    try {
+        return statSync(p).isFile();
+    } catch {
+        return false;
+    }
+}
+
+function _brain_roots(payload: Rec, conv_id: string): string[] {
+    const roots: string[] = [];
+    const seen = new Set<string>();
+    const add = (candidate: string | null): void => {
+        if (!candidate || seen.has(candidate) || !_is_dir(candidate)) return;
+        seen.add(candidate);
+        roots.push(candidate);
+    };
+
+    const artifact_dir = _or_str(payload["artifactDirectoryPath"], "").trim();
+    if (artifact_dir) {
+        const expanded = _expand_home(artifact_dir);
+        if (basename(expanded) === conv_id) add(dirname(expanded));
+    }
+    const transcript = _or_str(payload["transcriptPath"], "").trim();
+    if (transcript) {
+        let cur = dirname(_expand_home(transcript));
+        while (true) {
+            if (basename(cur) === conv_id) {
+                add(dirname(cur));
+                break;
+            }
+            const up = dirname(cur);
+            if (up === cur) break;
+            cur = up;
+        }
+    }
+    const env_brain = _env("AGENT_BUS_AGY_BRAIN_DIR").trim();
+    if (env_brain) add(_expand_home(env_brain));
+    if (roots.length === 0) {
+        for (const app_dir of ["antigravity-cli", "antigravity", "antigravity-ide"]) {
+            add(join(homedir(), ".gemini", app_dir, "brain"));
+        }
+    }
+    return roots;
+}
+
+export function _find_agy_parent(payload: Rec, conv_id: string): string | null {
+    const env_parent = _env("AGENT_BUS_PARENT_SESSION").trim();
+    if (env_parent) return env_parent;
+    for (const key of _PARENT_PAYLOAD_KEYS) {
+        const val = _or_str(payload[key], "").trim();
+        if (val) return val.includes(":") ? val : `agy:${val}`;
+    }
+    if (!conv_id || !_SAFE_CONV_ID_RE.test(conv_id)) return null;
+    const marker = `${conv_id}.json`;
+    for (const root of _brain_roots(payload, conv_id)) {
+        try {
+            for (const entry of readdirSync(root, { withFileTypes: true })) {
+                if (entry.name === conv_id || entry.isSymbolicLink() || !entry.isDirectory()) {
+                    continue;
+                }
+                const sub_path = join(root, entry.name, ".system_generated", "subagents", marker);
+                if (_is_file(sub_path)) {
+                    return `agy:${entry.name}`;
+                }
+            }
+        } catch {
+            continue;
+        }
+    }
+    return null;
+}
+
+export function _is_subagent(payload: Rec, conv_id: string = ""): boolean {
+    const env_flag = _env("AGENT_BUS_SUBAGENT").trim().toLowerCase();
+    if (env_flag === "1" || env_flag === "true" || env_flag === "yes" || env_flag === "on") {
+        return true;
+    }
+    if (_env("AGENT_BUS_PARENT_SESSION").trim()) {
+        return true;
+    }
+    for (const key of _SUBAGENT_PAYLOAD_KEYS) {
+        if (_truthy(payload[key])) return true;
+    }
+    return _find_agy_parent(payload, conv_id) !== null;
+}
+
+export function _register_args(
+    session_id: string,
+    cwd: string,
+    is_subagent: boolean = false,
+    parent_session_id: string | null = null,
+): string[] {
     const reg_args: string[] = ["--session", session_id, "register", "--cwd", cwd];
     const env_listen = _env("AGENT_BUS_LISTEN").trim().toLowerCase();
     if (_ALLOWED_LISTEN.has(env_listen)) {
@@ -187,6 +303,9 @@ export function _register_args(session_id: string, cwd: string, is_subagent: boo
     const env_mode = _env("AGENT_BUS_MODE").trim().toLowerCase();
     if (_ALLOWED_MODES.has(env_mode)) {
         reg_args.push("--mode", env_mode);
+    }
+    if (parent_session_id) {
+        reg_args.push("--parent", parent_session_id);
     }
     const env_alias = _env("AGENT_BUS_ALIAS").trim();
     if (env_alias) {
@@ -283,10 +402,11 @@ export function main(): number {
     const event = _or_str(payload["hookEventName"], "");
     const cwd_raw: unknown = payload["cwd"];
     const cwd = _truthy(cwd_raw) ? _py_str(cwd_raw) : process.cwd();
-    const is_subagent = _is_subagent(payload);
+    const parent_session_id = _find_agy_parent(payload, conv_id);
+    const is_subagent = _is_subagent(payload, conv_id) || parent_session_id !== null;
 
     if (event === "SessionStart") {
-        _run_bus(_register_args(session_id, cwd, is_subagent));
+        _run_bus(_register_args(session_id, cwd, is_subagent, parent_session_id));
         _print({});
         return 0;
     }
@@ -294,12 +414,13 @@ export function main(): number {
     if (event === "PreInvocation") {
         // Register lazily if SessionStart did not run (e.g., resumed conversation).
         if (_run_bus(["--session", session_id, "heartbeat", "--status", "busy"]) === null) {
-            _run_bus(_register_args(session_id, cwd, is_subagent));
+            _run_bus(_register_args(session_id, cwd, is_subagent, parent_session_id));
         }
         const state = _session_state(session_id);
         const listen_mode = state[0] ?? "off";
+        const role = state[2] ?? "peer";
         const waiter_active = state[3] ?? false;
-        if (listen_mode === "off") {
+        if (listen_mode === "off" || role === "subagent" || (is_subagent && !_env("AGENT_BUS_LISTEN").trim())) {
             _print({});
             return 0;
         }

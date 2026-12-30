@@ -23,6 +23,7 @@ import { SessionStores } from "../src/tombstone.ts";
 
 const CLI_PATH = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const AGY_HOOK = fileURLToPath(new URL("../adapters/agy/bus-hook.ts", import.meta.url));
+const CLAUDE_HOOK = fileURLToPath(new URL("../adapters/claude/session-hook.ts", import.meta.url));
 const PI_ADAPTER = fileURLToPath(new URL("../adapters/pi/index.ts", import.meta.url));
 const PROJ = "proj-iso";
 type Row = Record<string, SQLOutputValue>;
@@ -89,8 +90,9 @@ class SubagentIsolationTests {
     this.baseEnv["PATH"] = `${shimDir}:${process.env["PATH"] ?? ""}`;
     this.baseEnv["HOME"] = path.join(this.base, "fakehome");
     for (const key of [
-      "AGENT_BUS_SESSION_ID", "AGENT_BUS_SUBAGENT", "AGENT_BUS_LISTEN", "AGENT_BUS_ROLE",
-      "AGENT_BUS_MODE", "AGENT_BUS_ALIAS", "AGENT_BUS_BRIDGE", "AGENT_BUS_AGY_AUTO_WAIT",
+      "AGENT_BUS_SESSION_ID", "AGENT_BUS_PARENT_SESSION", "AGENT_BUS_SUBAGENT",
+      "AGENT_BUS_LISTEN", "AGENT_BUS_ROLE", "AGENT_BUS_MODE", "AGENT_BUS_ALIAS",
+      "AGENT_BUS_BRIDGE", "AGENT_BUS_AGY_AUTO_WAIT", "AGENT_BUS_AGY_BRAIN_DIR",
     ]) {
       delete this.baseEnv[key];
     }
@@ -254,5 +256,101 @@ describe("SubagentIsolationTests", () => {
     c._run_pi_adapter({ has_ui: true, native_id: "piuissub", extra_env: { AGENT_BUS_SUBAGENT: "1" } });
     const row4 = c._row("pi:piuissub");
     assert.deepEqual([row4!["role"], row4!["listen_mode"]], ["subagent", "off"]);
+
+    c._run_pi_adapter({
+      has_ui: true,
+      native_id: "pichild1",
+      extra_env: { AGENT_BUS_PARENT_SESSION: "pi:piui1" },
+    });
+    const row5 = c._row("pi:pichild1");
+    assert.deepEqual([row5!["role"], row5!["listen_mode"]], ["subagent", "off"]);
+    assert.equal(row5!["parent_session_id"], "pi:piui1");
+  });
+
+  test("test_agy_detects_subagent_from_brain_descriptor_without_false_positives", () => {
+    const brain = path.join(c.base, "agy-brain");
+    const parentId = "parent-conv-1";
+    const childId = "child-conv-1";
+    const siblingId = "sibling-conv-2";
+    const subDir = path.join(brain, parentId, ".system_generated", "subagents");
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.writeFileSync(path.join(subDir, `${childId}.json`), JSON.stringify({ conversationId: childId }), "utf8");
+    fs.mkdirSync(path.join(brain, childId, ".system_generated", "logs"), { recursive: true });
+    fs.mkdirSync(path.join(brain, siblingId), { recursive: true });
+
+    const out = c._run_agy_hook({
+      hookEventName: "SessionStart",
+      conversationId: childId,
+      artifactDirectoryPath: path.join(brain, childId),
+      cwd: c.root,
+    });
+    assert.deepEqual(out, {});
+    const row = c._row(`agy:${childId}`);
+    assert.ok(row !== undefined);
+    assert.deepEqual([row!["role"], row!["listen_mode"]], ["subagent", "off"]);
+    assert.equal(row!["parent_session_id"], `agy:${parentId}`);
+
+    const outStop = c._run_agy_hook({
+      hookEventName: "Stop",
+      conversationId: childId,
+      transcriptPath: path.join(brain, childId, ".system_generated", "logs", "transcript.jsonl"),
+      continuationActive: false,
+      terminationReason: "NO_TOOL_CALL",
+      cwd: c.root,
+    });
+    assert.deepEqual(outStop, {});
+
+    c._run_agy_hook({
+      hookEventName: "SessionStart",
+      conversationId: siblingId,
+      artifactDirectoryPath: path.join(brain, siblingId),
+      cwd: c.root,
+    });
+    const sib = c._row(`agy:${siblingId}`);
+    assert.deepEqual([sib!["role"], sib!["listen_mode"]], ["peer", "normal"]);
+    assert.equal(sib!["parent_session_id"], null);
+  });
+
+  test("test_claude_ts_subagent_isolates_and_preserves_owner_pointer", () => {
+    const runClaude = (event: string, payload: Dict): Dict => {
+      const proc = spawnSync(process.execPath, [CLAUDE_HOOK, event], {
+        input: JSON.stringify(payload), env: c.baseEnv, encoding: "utf8", timeout: 30_000,
+      });
+      assert.equal(proc.status, 0, proc.stderr);
+      return JSON.parse(proc.stdout ?? "{}") as Dict;
+    };
+    runClaude("session_start", { session_id: "claude-main", cwd: c.root });
+    const ownersDir = path.join(c.root, "owners");
+    const owners = fs.readdirSync(ownersDir).filter((n) => n.startsWith("claude-"));
+    assert.equal(owners.length, 1);
+    const ownerFile = path.join(ownersDir, owners[0]!);
+    assert.equal(fs.readFileSync(ownerFile, "utf8").trim(), "claude:claude-main");
+
+    runClaude("session_start", {
+      session_id: "claude-sub-1",
+      parent_session_id: "claude-main",
+      agent_type: "Explore",
+      cwd: c.root,
+    });
+    const subRow = c._row("claude:claude-sub-1");
+    assert.ok(subRow !== undefined);
+    assert.deepEqual([subRow!["role"], subRow!["listen_mode"]], ["subagent", "off"]);
+    assert.equal(subRow!["parent_session_id"], "claude:claude-main");
+    assert.equal(fs.readFileSync(ownerFile, "utf8").trim(), "claude:claude-main");
+
+    set_listen_mode(c.conn, { session_id: "claude:claude-sub-1", listen_mode: "normal" });
+    send_message(c.conn, {
+      from_session: "claude:claude-main",
+      to_target: "claude:claude-sub-1",
+      kind: "blocker",
+      priority: "urgent",
+      subject: "Urgent ping",
+      body: "Do not trap subagent",
+      project: String(subRow!["project"]),
+      allow_offline: true,
+      root: c.root,
+    });
+    const outStop = runClaude("stop", { session_id: "claude-sub-1", cwd: c.root });
+    assert.deepEqual(outStop, {});
   });
 });

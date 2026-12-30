@@ -57,6 +57,13 @@ interface SessionInfo {
   id?: string | undefined;
   sessionID?: string | undefined;
   parentID?: string | undefined;
+  parentId?: string | undefined;
+  parent_id?: string | undefined;
+  parentSessionId?: string | undefined;
+  parent_session_id?: string | undefined;
+  isSubagent?: unknown;
+  is_subagent?: unknown;
+  subagent?: unknown;
   role?: string | undefined;
   providerID?: string | undefined;
   modelID?: string | undefined;
@@ -66,6 +73,14 @@ interface OpenCodeEvent {
   type?: string | undefined;
   properties?: {
     sessionID?: string | undefined;
+    parentID?: string | undefined;
+    parentId?: string | undefined;
+    parent_id?: string | undefined;
+    parentSessionId?: string | undefined;
+    parent_session_id?: string | undefined;
+    isSubagent?: unknown;
+    is_subagent?: unknown;
+    subagent?: unknown;
     info?: SessionInfo | undefined;
     status?: { type?: string | undefined } | undefined;
   } | undefined;
@@ -82,6 +97,7 @@ interface PluginHooks {
 interface BusState {
   listenMode: string;
   mode: string;
+  role: string;
 }
 
 interface SpoolRecord {
@@ -217,10 +233,34 @@ export const AgentBusPlugin = async ({ client, directory }: PluginInput): Promis
     watcher = undefined;
   }
 
+  function isChildSessionEvent(event: OpenCodeEvent | undefined): boolean {
+    if (!event || typeof event !== "object") return false;
+    const props = event.properties;
+    const info = props?.info;
+    return Boolean(
+      props?.parentID ||
+        props?.parentId ||
+        props?.parent_id ||
+        props?.parentSessionId ||
+        props?.parent_session_id ||
+        props?.isSubagent ||
+        props?.is_subagent ||
+        props?.subagent ||
+        info?.parentID ||
+        info?.parentId ||
+        info?.parent_id ||
+        info?.parentSessionId ||
+        info?.parent_session_id ||
+        info?.isSubagent ||
+        info?.is_subagent ||
+        info?.subagent,
+    );
+  }
+
   function fetchState(): BusState {
-    if (!sessionId) return { listenMode: "off", mode: "peer" };
+    if (!sessionId) return { listenMode: "off", mode: "peer", role: "peer" };
     const raw = runBusSync(["--session", sessionId, "--json", "whoami"]);
-    if (!raw) return { listenMode: "off", mode: "peer" };
+    if (!raw) return { listenMode: "off", mode: "peer", role: "peer" };
     try {
       const parsed: unknown = JSON.parse(raw);
       const sess: Record<string, unknown> =
@@ -228,9 +268,10 @@ export const AgentBusPlugin = async ({ client, directory }: PluginInput): Promis
       return {
         listenMode: String(sess["listen_mode"] || "off"),
         mode: String(sess["mode"] || "peer"),
+        role: String(sess["role"] || "peer"),
       };
     } catch {
-      return { listenMode: "off", mode: "peer" };
+      return { listenMode: "off", mode: "peer", role: "peer" };
     }
   }
 
@@ -246,8 +287,8 @@ export const AgentBusPlugin = async ({ client, directory }: PluginInput): Promis
     pendingQueueWakes = [];
 
     if (!sessionId || !nativeSessionId) return;
-    const { listenMode, mode } = fetchState();
-    if (listenMode === "off") return;
+    const { listenMode, mode, role } = fetchState();
+    if (listenMode === "off" || role === "subagent") return;
 
     runBusAsync(["--session", sessionId, "--json", "inbox", "--unread-only", "--auto-ack-info"], async (raw) => {
       let content = "";
@@ -401,9 +442,18 @@ export const AgentBusPlugin = async ({ client, directory }: PluginInput): Promis
     process.env["AGENT_BUS_SESSION_ID"] = sessionId;
     process.env["AGENT_BUS_OWNER_PID"] = String(process.pid);
 
-    const envListen = (process.env["AGENT_BUS_LISTEN"] || "normal").trim().toLowerCase();
-    const listen = envListen === "off" || envListen === "all" ? envListen : "normal";
-    const envRole = (process.env["AGENT_BUS_ROLE"] || "peer").trim() || "peer";
+    const envParent = (process.env["AGENT_BUS_PARENT_SESSION"] || "").trim();
+    const isSubagent =
+      /^(1|true|yes|on)$/i.test(process.env["AGENT_BUS_SUBAGENT"] ?? "") || Boolean(envParent);
+    const explicitListen = (process.env["AGENT_BUS_LISTEN"] || "").trim().toLowerCase();
+    const listen =
+      explicitListen === "off" || explicitListen === "normal" || explicitListen === "all"
+        ? explicitListen
+        : isSubagent
+          ? "off"
+          : "normal";
+    const explicitRole = (process.env["AGENT_BUS_ROLE"] || "").trim();
+    const envRole = explicitRole || (isSubagent ? "subagent" : "peer");
     const envMode = (process.env["AGENT_BUS_MODE"] || "peer").trim();
     const mode = envMode === "orchestrator" || envMode === "subagent-host" ? envMode : "peer";
 
@@ -422,6 +472,7 @@ export const AgentBusPlugin = async ({ client, directory }: PluginInput): Promis
       "--pid",
       String(process.pid),
     ];
+    if (envParent) regArgs.push("--parent", envParent);
     const envAlias = (process.env["AGENT_BUS_ALIAS"] || "").trim();
     if (envAlias) regArgs.push("--alias", envAlias);
     const envModel = (process.env["AGENT_BUS_MODEL"] || "").trim();
@@ -434,16 +485,20 @@ export const AgentBusPlugin = async ({ client, directory }: PluginInput): Promis
     } catch {
       offset = 0;
     }
-    try {
-      watcher = fs.watch(spoolFile, () => drainSpool());
-    } catch {
-      // poll timer handles creation and missed events
+    if (listen !== "off" && envRole !== "subagent") {
+      try {
+        watcher = fs.watch(spoolFile, () => drainSpool());
+      } catch {
+        // poll timer handles creation and missed events
+      }
+      pollTimer = setInterval(drainSpool, POLL_MS);
     }
-    pollTimer = setInterval(drainSpool, POLL_MS);
     hbTimer = setInterval(() => {
       if (sessionId) runBusAsync(["--session", sessionId, "heartbeat"]);
     }, HEARTBEAT_MS);
-    flushDeliveries(false); // offset starts at spool end: push unread mail that arrived before binding
+    if (listen !== "off" && envRole !== "subagent") {
+      flushDeliveries(false); // offset starts at spool end: push unread mail that arrived before binding
+    }
   }
 
   const onExit = (): void => {
@@ -458,9 +513,7 @@ export const AgentBusPlugin = async ({ client, directory }: PluginInput): Promis
       if (!sid) return;
       const info = event?.properties?.info;
       // Child/subagent sessions (task tool) emit events too; they must not steal the bus identity.
-      // shortcut: a child first seen via a non-session.* event (plugin loaded mid-task) can still bind;
-      // check parentID via client.session.get if that ever shows up.
-      if (String(event?.type || "").startsWith("session.") && info?.parentID) childSessions.add(sid);
+      if (isChildSessionEvent(event)) childSessions.add(sid);
       if (childSessions.has(sid)) {
         if (event?.type === "session.deleted") childSessions.delete(sid);
         return;

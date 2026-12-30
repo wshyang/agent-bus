@@ -3,9 +3,10 @@
 
 Handles SessionStart, PreInvocation, and Stop events using camelCase protojson payloads:
 - SessionStart: registers `agy:<conversationId>` with workspace `cwd` and optional AGENT_BUS_* env.
-  Subagent conversations (payload `isSubagent`/`parentConversationId`/`subagent`, or
-  `AGENT_BUS_SUBAGENT=1`) register as `--role subagent --listen off` unless explicitly
-  overridden via `AGENT_BUS_ROLE` / `AGENT_BUS_LISTEN`.
+  Subagent conversations (payload subagent/parent/agent fields, Antigravity's on-disk
+  `<brain>/<parent>/.system_generated/subagents/<conv_id>.json` record, or
+  `AGENT_BUS_SUBAGENT=1` / `AGENT_BUS_PARENT_SESSION`) register as `--role subagent --listen off`
+  (plus `--parent` when known) unless explicitly overridden via `AGENT_BUS_ROLE` / `AGENT_BUS_LISTEN`.
 - PreInvocation: reads session state FIRST under one shared deadline (never heartbeat-first:
   that flips a reaped `offline+off` row to `busy+off` and strands it deaf). Tri-state rules:
   `missing` -> lazy-register; live + `listen=off` -> still heartbeat (stays alive, stays deaf);
@@ -32,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -42,6 +44,29 @@ _ALLOWED_LISTEN = frozenset({"off", "normal", "all"})
 _ALLOWED_MODES = frozenset({"peer", "orchestrator", "subagent-host"})
 _DEAD_STATUS = frozenset({"offline", "stopped"})
 _LOG_MAX_BYTES = 256 * 1024
+_SAFE_CONV_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SUBAGENT_PAYLOAD_KEYS = (
+    "isSubagent",
+    "is_subagent",
+    "parentConversationId",
+    "parent_conversation_id",
+    "parentSessionId",
+    "parent_session_id",
+    "subagent",
+    "subagentDescriptor",
+    "agent_id",
+    "agentId",
+    "agent_type",
+    "agentType",
+    "subagent_type",
+    "subagentType",
+)
+_PARENT_PAYLOAD_KEYS = (
+    "parentConversationId",
+    "parent_conversation_id",
+    "parentSessionId",
+    "parent_session_id",
+)
 
 
 def _deadline() -> float:
@@ -163,17 +188,78 @@ def _run_bus(args: list[str], deadline: float) -> tuple[str | None, int | None, 
     return proc.stdout.strip() or None, proc.returncode, tail
 
 
-def _is_subagent(payload: dict) -> bool:
-    if os.environ.get("AGENT_BUS_SUBAGENT", "").strip().lower() in ("1", "true", "yes"):
+def _brain_roots(payload: dict, conv_id: str) -> list[Path]:
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(candidate: Path | None) -> None:
+        if candidate is None:
+            return
+        key = str(candidate)
+        if key not in seen and candidate.is_dir():
+            seen.add(key)
+            roots.append(candidate)
+
+    artifact_dir = str(payload.get("artifactDirectoryPath") or "").strip()
+    if artifact_dir:
+        p = Path(artifact_dir).expanduser()
+        _add(p.parent if p.name == conv_id else None)
+    transcript = str(payload.get("transcriptPath") or "").strip()
+    if transcript:
+        for parent in Path(transcript).expanduser().parents:
+            if parent.name == conv_id:
+                _add(parent.parent)
+                break
+    env_brain = os.environ.get("AGENT_BUS_AGY_BRAIN_DIR", "").strip()
+    if env_brain:
+        _add(Path(env_brain).expanduser())
+    if not roots:
+        for app_dir in ("antigravity-cli", "antigravity", "antigravity-ide"):
+            _add(Path.home() / ".gemini" / app_dir / "brain")
+    return roots
+
+
+def _find_agy_parent(payload: dict, conv_id: str) -> str | None:
+    env_parent = os.environ.get("AGENT_BUS_PARENT_SESSION", "").strip()
+    if env_parent:
+        return env_parent
+    for key in _PARENT_PAYLOAD_KEYS:
+        val = str(payload.get(key) or "").strip()
+        if val:
+            return val if ":" in val else f"agy:{val}"
+    if not conv_id or not _SAFE_CONV_ID_RE.fullmatch(conv_id):
+        return None
+    marker = f"{conv_id}.json"
+    for root in _brain_roots(payload, conv_id):
+        try:
+            with os.scandir(root) as it:
+                for entry in it:
+                    if entry.name == conv_id or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    sub_path = os.path.join(entry.path, ".system_generated", "subagents", marker)
+                    if os.path.isfile(sub_path):
+                        return f"agy:{entry.name}"
+        except OSError:
+            continue
+    return None
+
+
+def _is_subagent(payload: dict, conv_id: str = "") -> bool:
+    if os.environ.get("AGENT_BUS_SUBAGENT", "").strip().lower() in ("1", "true", "yes", "on"):
         return True
-    return bool(
-        payload.get("isSubagent")
-        or payload.get("parentConversationId")
-        or payload.get("subagent")
-    )
+    if os.environ.get("AGENT_BUS_PARENT_SESSION", "").strip():
+        return True
+    if any(payload.get(key) for key in _SUBAGENT_PAYLOAD_KEYS):
+        return True
+    return _find_agy_parent(payload, conv_id) is not None
 
 
-def _register_args(session_id: str, cwd: str, is_subagent: bool = False) -> list[str]:
+def _register_args(
+    session_id: str,
+    cwd: str,
+    is_subagent: bool = False,
+    parent_session_id: str | None = None,
+) -> list[str]:
     reg_args = ["--session", session_id, "register", "--cwd", cwd]
     env_listen = os.environ.get("AGENT_BUS_LISTEN", "").strip().lower()
     if env_listen in _ALLOWED_LISTEN:
@@ -188,6 +274,8 @@ def _register_args(session_id: str, cwd: str, is_subagent: bool = False) -> list
     env_mode = os.environ.get("AGENT_BUS_MODE", "").strip().lower()
     if env_mode in _ALLOWED_MODES:
         reg_args.extend(["--mode", env_mode])
+    if parent_session_id:
+        reg_args.extend(["--parent", parent_session_id])
     env_alias = os.environ.get("AGENT_BUS_ALIAS", "").strip()
     if env_alias:
         reg_args.extend(["--alias", env_alias])
@@ -260,8 +348,9 @@ def _main() -> int:
         return finish("bail:no-conversation-id", None, {})
 
     session_id = f"agy:{conv_id}"
-    is_subagent = _is_subagent(payload)
-    register_args = _register_args(session_id, cwd, is_subagent)
+    parent_session_id = _find_agy_parent(payload, conv_id)
+    is_subagent = _is_subagent(payload, conv_id) or parent_session_id is not None
+    register_args = _register_args(session_id, cwd, is_subagent, parent_session_id)
 
     if event == "SessionStart":
         _out, rc, tail = _run_bus(register_args, deadline)
@@ -308,6 +397,11 @@ def _main() -> int:
         if status not in _DEAD_STATUS and listen_mode == "off":
             # Deliberately deaf but live: heartbeated above so reap_stale leaves it alone.
             return finish("deaf-live", rc, {})
+        role = state.get("role", "peer")
+        if role == "subagent" or (
+            is_subagent and not os.environ.get("AGENT_BUS_LISTEN", "").strip()
+        ):
+            return finish("bail:subagent", rc, {})
         waiter_active = bool(state.get("waiter_active"))
         try:
             invocation_num = int(payload.get("invocationNum") or 0)
